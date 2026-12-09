@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.14.5](https://img.shields.io/badge/version-0.14.5-4c6ef5)](CHANGELOG.md)
+[![version 0.14.6](https://img.shields.io/badge/version-0.14.6-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -73,9 +73,9 @@ The eight [Insights tools](INSIGHTS.md) use scan results, recorded drive reading
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.14.5-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.14.6-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
-Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Each account’s saved reports and settings stay in its Desktop folder.
+Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Uninstalling leaves the Data folder in place. Reinstall in the same location to use those files again.
 
 To explore the app with fictional files and simulated cleanup, open PowerShell in the application folder and run
 
@@ -87,7 +87,9 @@ Choose **Scan My PC**, wait for **Scan Complete**, then select **View Results**.
 
 ## Storage and privacy
 
-SpaceClarity saves settings, history and reports in the `spaceclarity` folder on your Windows Desktop. It reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
+SpaceClarity saves settings, history and reports under `Data\<SID>` inside its installation folder. Windows assigns each account a security identifier (SID). Run `whoami /user` to find yours. Paste the complete path in Explorer, replacing `<SID>` in `%ProgramFiles%\SpaceClarity\Data\<SID>` with your identifier. For a custom installation, use that installation’s path instead. SpaceClarity reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
+
+On upgrade from 0.14.5, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. A conflicting filename stays on the Desktop. Text and PNG exports also stay there and can be copied separately.
 
 Reports can contain personal file and folder names. To share cleanup totals without exposing those paths, use the [PNG result card](docs/08-share-card.png). See [Storage and privacy](REFERENCE.md#storage-and-privacy) for file locations, permissions and naming conventions.
 
@@ -126,7 +128,7 @@ To build the Windows installer, install NSIS 3.11 or newer and run the packaging
 .\installer\build.ps1
 ```
 
-The setup executable is written to `target\installer\SpaceClarity-0.14.5-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\SpaceClarity-0.14.6-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

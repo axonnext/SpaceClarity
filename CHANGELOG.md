@@ -4,9 +4,13 @@
 
 These notes cover the 0.14 development series. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
 
+## 0.14.6
+
+SpaceClarity now saves settings, reports, history and exported cards in a separate folder for each Windows account under the installed application’s `Data` directory. Upgrades and uninstalls preserve saved data. The app checks the previous Desktop location for settings, history and scan reports when it starts using the new folder. [Storage and privacy](REFERENCE.md#storage-and-privacy) explains which files move and where to find them.
+
 ## 0.14.5
 
-The Windows x64 installer installs SpaceClarity for all Windows accounts. Settings, history and saved reports now go in each account’s `Desktop\spaceclarity`.
+The Windows x64 installer installs SpaceClarity for all Windows accounts. In 0.14.5, settings, history and saved reports went into each account’s `Desktop\spaceclarity`.
 
 SpaceClarity uses four Rust modules that match the [source layout](README.md#source-layout). Core handles scanning, cleanup and storage. ViewModels tracks the state of each screen. Controls draws the shared interface elements. MainWindow handles the desktop window, tray and confirmation prompts.
 

@@ -1,4 +1,4 @@
-# SpaceClarity 0.14.5 reference and development history
+# SpaceClarity 0.14.6 reference and development history
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
@@ -10,9 +10,9 @@ SpaceClarity shows what occupies a Windows drive and lets you review cleanup act
 
 Choose **About → Open Help** to open the [illustrated guide](SpaceClarity-Help.html) in your default browser. The guide works offline. Select any screenshot to enlarge it.
 
-Run `SpaceClarity-0.14.5-Windows-x64-Setup.exe` and approve the administrator prompt. Setup installs the app for all accounts in `%ProgramFiles%\SpaceClarity` by default. It creates a desktop shortcut and a Start menu folder with application and uninstaller shortcuts. [Installation instructions and downloads](README.md#install-on-windows).
+Run `SpaceClarity-0.14.6-Windows-x64-Setup.exe` and approve the administrator prompt. Setup installs the app for all accounts in `%ProgramFiles%\SpaceClarity` by default. It creates a desktop shortcut and a Start menu folder with application and uninstaller shortcuts. [Installation instructions and downloads](README.md#install-on-windows).
 
-Settings, history, reports, text copies and exported result cards go in `Desktop\spaceclarity` for the current account. Uninstall SpaceClarity through Windows Settings to remove the application files. Your Desktop data stays available. See [Storage and privacy](#storage-and-privacy).
+Settings, history, reports, text copies and exported result cards go in `Data\<SID>` beneath the installation folder. Each Windows account uses its own directory. Uninstalling through Windows Settings keeps these files, and reinstalling at the same location reuses them. See [Storage and privacy](#storage-and-privacy).
 
 The Windows workflow produces an unsigned test installer. Published releases use the protected signing workflow. See [Build and signing notes](packaging/SIGNING.md).
 
@@ -28,11 +28,15 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 
 SpaceClarity uses **major.minor.bugfix**. Major releases advance the first number, new features advance the second, and fixes advance the third. Version 0.5.0 added the unreadable entry list and saved its details in new map reports. Version 0.5.1 removed the first path from the map banner. Version 0.5.2 explained the skipped entries in Application Storage Footprint. Version 0.5.3 explains partial readings in Install Tracker and Live Activity.
 
+## What changed in 0.14.6
+
+The installed app stores each account’s documents under `Data\<SID>`. Use `whoami /user` to find the current account’s Windows security identifier. See [Storage and privacy](#storage-and-privacy) for upgrade and backup instructions.
+
 ## What changed in 0.14.5
 
 The [entry point](src/SpaceClarity/main.rs) now loads the four modules directly from their own folders. The [core](src/SpaceClarity/Core/mod.rs) can run independently of Slint. The [view models](src/SpaceClarity/ViewModels/mod.rs) pass decisions from the [desktop window](src/SpaceClarity/MainWindow/mod.rs) to the engine. The [controls](src/SpaceClarity/Controls/mod.rs) render the spinner and result card. The 21 named Windows checks use the new module paths.
 
-Use a disposable Windows account to test separately from your own settings and reports. Open **About** to check that the version reads **0.14.5**. Use `spaceclarity.exe --demo` to explore a simulated session.
+Use a disposable Windows account to test separately from your own settings and reports. Open **About** to check the installed version. Use `spaceclarity.exe --demo` to explore a simulated session.
 
 ## What changed in 0.14.4
 
@@ -339,7 +343,7 @@ Select **Insights** to switch between the eight views. To see them with fictiona
 4. Choose **Review Cleanup**. Read the [confirmation list](docs/04b-confirm.png), including the actions for permanent deletion, recycling and opening another application. Choose **Cancel** to revise the selection or **Clean Selected Items** to proceed.
 5. Follow the [cleanup progress](docs/06-cleaning.png). Quick cleanups take about five seconds. **Stop Cleanup** stops further work where possible. Changes already made stay in effect. The [finished screen](docs/06b-cleanup-complete.png) stays open until you choose **View Cleanup Results**.
 6. Check [Cleanup Results](docs/07-done.png). If anything was skipped, choose [View Skipped Items](docs/07b-skipped-items.png) to see what happened and whether another attempt makes sense. A file in use may be removable after you close its app. Leave protected items alone. Choose **Scan Again** to check what is still eligible and review the new selection before confirming. The list does not delete or retry anything.
-7. Choose **Preview Result Card** to copy the [PNG receipt](docs/08-share-card.png) or save a dated copy in the Desktop data folder. The card contains totals and drive capacity readings. It omits usernames, paths and the private list of skipped items.
+7. Choose **Preview Result Card** to copy the [PNG receipt](docs/08-share-card.png) or save a dated copy in the account data folder. The card contains totals and drive capacity readings. It omits usernames, paths and the private list of skipped items.
 
 If SpaceClarity cannot identify the Windows scan locations or verify the application folder, the scan stops and shows an error. Failed or cancelled scans skip the summary.
 
@@ -403,7 +407,7 @@ You can read the entire document in SpaceClarity without saving a copy. Once a r
 * **Save Report** creates another `.axn2` copy of the open scan report. The original stays intact. The `created` field records the instant of the scan. Saving a copy changes the time in the filename only.
 * **Save Text Copy** writes a readable `.txt` copy of the open document for use outside SpaceClarity. Check for private paths and account details before sharing either format.
 
-SpaceClarity saves copies in the [Desktop data folder](#storage-and-privacy). The original scan time stays in the report.
+SpaceClarity saves copies in the [account data folder](#storage-and-privacy). The original scan time stays in the report.
 
 ### Report filenames
 
@@ -429,9 +433,13 @@ A normal launch creates a missing `settings.axn2` with the initial preferences b
 
 SpaceClarity uses [serde_axon 1.2.0](https://crates.io/crates/serde_axon/1.2.0) from crates.io for settings and scan reports. `Cargo.lock` pins the package and registry checksum.
 
-SpaceClarity uses the Windows Desktop location for the current account and stores user documents in a subfolder named `spaceclarity`. Open Desktop in Explorer to find it, including when Windows has redirected your Desktop. To back up settings and history, exit the app and copy this folder. The installed `Languages` directory, offline help and bundled report stay in the installation folder.
+Setup creates `Data` inside the chosen installation folder. Each account uses a subfolder named with its Windows security identifier (SID). To find yours, run `whoami /user` and paste the full path into Explorer, replacing `<SID>` in `%ProgramFiles%\SpaceClarity\Data\<SID>` with the displayed identifier. For a custom installation, use its path in place of `%ProgramFiles%\SpaceClarity`. You can also open the installation folder, choose `Data` and open the folder matching your SID. Each account can read and write its own files. The installed `Languages` folder, offline help and bundled report sit alongside `Data`.
 
-Reports can contain private file paths. Review who has access to your Desktop, especially if it is shared or synced. A full drive, an unavailable Desktop or restricted write permissions can prevent a save.
+On upgrade from 0.14.5, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. A conflicting filename stays on the Desktop. Text and PNG exports also stay there and can be copied separately.
+
+Before backing up, fully exit SpaceClarity and copy your SID folder. Uninstalling preserves the Data directory. Install SpaceClarity again in the same location to reuse it.
+
+Reports can contain private file paths. Windows limits access to each account’s data folder. A full drive or damaged folder permissions can prevent a save. If the installation’s Data folder is missing, run Setup again and choose the same installation folder.
 
 Copying documents can change their permissions. On drives with Windows file permissions, choose **Settings → Protect Existing Files**, read the scope and confirm with **Protect Files**. This checks settings, both history files and automatically named scan and map reports in the active data directory only. It skips linked, offline, invalid, inaccessible and other users’ files. The result counts changed and skipped documents. Already protected files need no change. The tool leaves the folder permissions, document contents, custom filenames, bundled example and all other directories alone.
 
@@ -455,7 +463,7 @@ created: ^2026-12-05T17:54:48-06:00
 
 Scan reports have a specific document type and schema. You can also read [settings and history](docs/09b-document.png) in **View Reports**. Choose **Close** to leave that view. **Saved Reports** excludes the bundled document and the three files containing private application state. **Open Report** can read a report from another location without changing the original.
 
-Scan reports save automatically in ordinary and administrator sessions when the Desktop data folder is writable. Demo preferences stay in memory. Reports and history can include personal folder names and paths. Review them before sharing or share just the result card.
+Scan reports save automatically in ordinary and administrator sessions when the account data folder is writable. Demo preferences stay in memory. Reports and history can include personal folder names and paths. Review them before sharing or share just the result card.
 
 ## Settings and background checks
 
@@ -481,7 +489,7 @@ When periodic readings and low-space reminders are both on, a sufficiently relia
 
 Open [How to Translate SpaceClarity](Languages/SpaceClarity-Translation-Guide.html) to try a short German translation, check your progress and learn how to create your own language file.
 
-Open the installation’s `Languages` folder. Settings and reports are kept in a separate folder on your Desktop. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
+Open the installation’s `Languages` folder. Settings and reports are kept separately in `Data\<SID>`. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
 
 1. To change a translation, open its file in a UTF-8 text editor. To add a language, copy `en.axn2` to a new file in the same folder. For German, use `de.axn2`, set `code` to `"de"` and set `name` to `"Deutsch"`. You can add your name under `translator`.
 2. Keep `axondoc{` at the start, preserve the section and entry names and edit the text in quotation marks. Keep every `{}` placeholder where its value belongs. In `common.item_number`, for instance, `"Item {}"` could become `"Eintrag {}"`.
@@ -498,7 +506,7 @@ This test build contains no update client, release feed, or updater preferences.
 
 ## Command line
 
-Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo]` with a new `.axn2` or `.txt` output name. The command saves cleanup findings and maps the system drive by default. Supply `--map DIRECTORY` to change the mapping location. With `--demo`, both the findings and the map are fictional. For `--export-text`, give the path to an existing AXON Next document and a new `.txt` output name. A full output path must point inside the Desktop data folder. SpaceClarity rejects other output directories, reserved document names and existing files. A bare output name always refers to this data folder, even if the command runs from elsewhere.
+Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo]` with a new `.axn2` or `.txt` output name. The command saves cleanup findings and maps the system drive by default. Supply `--map DIRECTORY` to change the mapping location. With `--demo`, both the findings and the map are fictional. For `--export-text`, give the path to an existing AXON Next document and a new `.txt` output name. A full output path must point inside the account data folder. SpaceClarity rejects other output directories, reserved document names and existing files. A bare output name always refers to this data folder, even if the command runs from elsewhere.
 
 | Command | Result |
 | --- | --- |
@@ -541,7 +549,7 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Install NSIS 3.11 or newer. After building the release executable on Windows, run `.\installer\build.ps1` from the repository root. The resulting `target\installer\SpaceClarity-0.14.5-Windows-x64-Setup.exe` includes the program, the help pages, the bundled report, languages and licence files. See the [release signing guide](packaging/SIGNING.md) to verify a signed installer.
+Install NSIS 3.11 or newer. After building the release executable on Windows, run `.\installer\build.ps1` from the repository root. The resulting `target\installer\SpaceClarity-0.14.6-Windows-x64-Setup.exe` includes the program, the help pages, the bundled report, languages and licence files. See the [release signing guide](packaging/SIGNING.md) to verify a signed installer.
 
 ## Dependency changes in 0.2.3
 
@@ -549,7 +557,7 @@ Slint and its build tools now use 1.19.1. The Windows bindings share one version
 
 ## Verification
 
-### Verification for 0.14.5
+### Verification for 0.14.6
 
 The Windows workflow runs the native unit and CLI integration tests, builds the executable and packages the installer. Consult the [workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml) for the result of a specific commit. The [Windows checks](docs/WINDOWS-VERIFICATION.md) describe the interactive checks for the installed app.
 

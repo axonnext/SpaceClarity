@@ -78,7 +78,7 @@ A process can overwrite existing bytes or write to a device or network. Even a h
 
 ## Local data and controls
 
-SpaceClarity keeps settings, history, reports and exported result cards in `Desktop\spaceclarity` for the Windows account using the app. See [Storage and privacy](README.md#storage-and-privacy). If the data folder is unavailable, session-only preferences expire on exit. To back up your documents, exit the app and copy the data folder.
+SpaceClarity keeps settings, history, reports and exported result cards in `Data\<SID>` in the installation folder, where SID identifies the Windows account using the app. See [Storage and privacy](README.md#storage-and-privacy). If the data folder is unavailable, session-only preferences expire on exit. To back up your documents, exit the app and copy the data folder.
 
 To read a saved history or installation document, open its `.axn2` file in **Reports**. The in-app viewer shows plain text. Viewing a file leaves the original document and your current preferences unchanged.
 
