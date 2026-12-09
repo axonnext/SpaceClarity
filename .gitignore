@@ -1,4 +1,4 @@
-# Cargo output and portable build artefacts
+# Cargo output, Windows installers and local verification builds
 /target/
 /spaceclarity.exe
 /verification/*.exe
@@ -6,8 +6,9 @@
 /SHA256SUMS.txt
 /SHA256SUMS.txt.p7s
 /SpaceClarity-*.zip
+/SpaceClarity-*-Setup.exe
 
-# Local sessions and exports beside a portable executable
+# Local settings, reports and exports
 /Data/
 /*.axn2
 !/demo-sample_report.axn2
