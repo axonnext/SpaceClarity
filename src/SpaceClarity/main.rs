@@ -27,7 +27,7 @@ const HELP: &str = "SpaceClarity — Windows disk analyser and cleaner\n\n\
 spaceclarity                        Open the desktop app\n\
 spaceclarity --demo                 Open the app with fictional data\n\
 spaceclarity --background           Start in the tray if enabled\n\
-spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in the portable data location\n\
+spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in the spaceclarity folder on your Desktop\n\
 spaceclarity --scan-report NAME.txt [--map DIRECTORY] [--demo]  Save a readable report\n\
     Reports map the system drive unless --map specifies a directory.\n\
 spaceclarity --export-text FILE.axn2 NAME.txt   Create a readable copy\n\
@@ -329,6 +329,57 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_dispatch_saves_and_reopens_only_in_desktop_data() {
+        let dir = storage::app_dir().unwrap();
+        let report = dir.join("cli test report.axn2");
+        let text = dir.join("cli test export.txt");
+        let scan_text = dir.join("cli test scan.txt");
+        let outside = dir.parent().unwrap().join("cli outside report.axn2");
+        let command =
+            |args: &[&std::ffi::OsStr]| run(args.iter().copied().map(OsString::from).collect());
+        let save =
+            |name: &std::ffi::OsStr| command(&["--scan-report".as_ref(), name, "--demo".as_ref()]);
+
+        save(report.file_name().unwrap()).unwrap();
+        let original = std::fs::read(&report).unwrap();
+        let scan = storage::read_report(&report).unwrap();
+        assert!(
+            scan.findings
+                .iter()
+                .any(|finding| finding.bytes > u32::MAX.into())
+        );
+        command(&["--compare".as_ref(), report.as_os_str(), report.as_os_str()]).unwrap();
+        assert!(save(report.as_os_str()).is_err());
+        assert!(save("settings.axn2".as_ref()).is_err());
+        assert!(save(outside.as_os_str()).is_err());
+        assert!(!outside.exists());
+        let export = || {
+            command(&[
+                "--export-text".as_ref(),
+                report.as_os_str(),
+                text.file_name().unwrap(),
+            ])
+        };
+        export().unwrap();
+        assert!(
+            std::fs::read_to_string(&text)
+                .unwrap()
+                .contains("Archive.zip")
+        );
+        assert!(export().is_err());
+        save(scan_text.file_name().unwrap()).unwrap();
+        assert!(
+            std::fs::read_to_string(&scan_text)
+                .unwrap()
+                .contains("Archive.zip")
+        );
+        assert_eq!(std::fs::read(&report).unwrap(), original);
+        for file in [text, scan_text, report] {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
     #[test]
     fn switches_never_fall_through_to_live_cleanup() {
         assert!(run(vec!["--clean".into()]).is_err());

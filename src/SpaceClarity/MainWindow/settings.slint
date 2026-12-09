@@ -455,7 +455,7 @@ export component SettingsPage inherits Rectangle {
                 height: parent.height;
                 color: Ui.dark ? Ui.amber : #7b4908;
                 font-size: 14px;
-                text: SettingsData.folder-blocked ? Ui.tr("Changes last until you exit. To save them, reopen SpaceClarity in a writable folder.")
+                text: SettingsData.folder-blocked ? Ui.tr("Changes last until you exit. To save them, check that you can write to the spaceclarity folder on your Desktop.")
                     : root.unreadable ? Ui.tr("Your settings file could not be read. You can replace it with the preferences shown here.")
                     : Ui.tr("Folder privacy could not be verified. Other users may be able to read or change your saved files.");
                 wrap: word-wrap; vertical-alignment: center;

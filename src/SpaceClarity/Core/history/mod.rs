@@ -408,7 +408,7 @@ impl History {
                 if dir.join("history.axn2") != *path {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
-                        "The portable history folder changed. Reopen SpaceClarity.",
+                        "The history folder changed. Reopen SpaceClarity.",
                     ));
                 }
                 self.data.save(path)

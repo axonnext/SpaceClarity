@@ -984,7 +984,7 @@ fn check() {
     // A save confirmation neither hides a persistent error permanently nor
     // lets navigation clicks leak through the overlay.
     let saved =
-        std::path::Path::new(r"D:\Portable\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2");
+        std::path::Path::new(r"D:\Users\Demo\Desktop\spaceclarity\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2");
     report_saved(&w, saved);
     assert!(w.get_save_popup_visible() && w.get_notice().is_empty());
     assert_eq!(w.get_saved_report_path().as_str(), saved.to_str().unwrap());

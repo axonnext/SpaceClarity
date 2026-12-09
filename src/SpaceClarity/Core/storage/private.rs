@@ -1,5 +1,5 @@
 //! Request owner-only access at creation when the filesystem supports it.
-//! The portable folder, other applications and previously saved files are untouched.
+//! Apply the requested permissions only to newly created data files and directories.
 use std::{
     fs::File,
     io,

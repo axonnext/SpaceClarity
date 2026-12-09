@@ -1,4 +1,4 @@
-mod portable;
+mod user_data;
 mod pretty;
 #[cfg(windows)]
 mod private;
@@ -125,8 +125,7 @@ use std::time::UNIX_EPOCH;
 
 const SETTINGS_TYPE: &str = "spaceclarity/settings";
 pub(crate) const REPORT_TYPE: &str = "spaceclarity/scan-report";
-#[cfg(test)]
-const APP_FOLDER: &str = "SpaceClarity";
+const APP_FOLDER: &str = "spaceclarity";
 // Reserve room for the indented field labels on top of the old 64 KiB.
 const SETTINGS_LIMIT: usize = 65 * 1024;
 // A Rust String cannot occupy more than isize::MAX bytes on this host.
@@ -437,44 +436,24 @@ pub(crate) fn encode<T: Serialize>(data: &T, kind: &str, limit: usize) -> io::Re
     Ok(text)
 }
 
-/// Prefer the matching desktop token for portable I/O. A portable copy also
-/// works when started by another account or without Explorer. In those cases
-/// use the launching account for this copy only, never another user's profile.
+/// Prefer the matching desktop token for data access. A launch by another
+/// account or without Explorer uses the launching account's own Desktop.
 /// Never repeat an operation under higher privileges after a failed write.
 pub(crate) fn in_user_scope<T>(run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     #[cfg(windows)]
-    if crate::Core::platform::elevation()? && !crate::Core::catalog::user_access_active() {
-        // Choose once, before doing the requested operation. A directory
-        // writable only by the launching administrator must remain usable.
-        // app_dir probes creation of a fresh, delete-on-close file and pins
-        // the destination. No report or preference is written by this probe.
-        static PREFER_DESKTOP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let prefer_desktop = PREFER_DESKTOP.get().copied().unwrap_or_else(|| {
-            let usable = matches!(crate::Core::catalog::with_user_access(app_dir), Ok(Ok(_)));
-            *PREFER_DESKTOP.get_or_init(|| usable)
-        });
-        if prefer_desktop {
-            return crate::Core::catalog::with_user_access(run)?;
-        }
+    if crate::Core::platform::elevation()?
+        && !crate::Core::catalog::user_access_active()
+        && crate::Core::catalog::user_access_available()
+    {
+        // Once the same-account desktop token is selected, respect any I/O
+        // failure. Never repeat a denied operation under elevated rights.
+        return crate::Core::catalog::with_user_access(run)?;
     }
     run()
 }
 
 pub fn app_dir() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| invalid("The executable has no parent directory."))?;
-    #[cfg(windows)]
-    {
-        portable::resolve(dir)
-    }
-    #[cfg(not(windows))]
-    {
-        let guards = storage_parents(dir)?;
-        revalidate_read_directories(&guards)?;
-        Ok(dir.to_owned())
-    }
+    user_data::resolve()
 }
 
 // Pin every component without denying a compatible writer on an ancestor
@@ -522,7 +501,7 @@ fn report_paths_from(dir: &Path) -> io::Result<Vec<PathBuf>> {
     revalidate_read_directories(&guards)?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if portable::report_name(&entry.file_name())
+        if user_data::report_name(&entry.file_name())
             && entry.metadata().is_ok_and(|meta| regular_document(&meta))
         {
             paths.push(path);
@@ -683,25 +662,15 @@ fn settings_from(root: &Path) -> io::Result<Settings> {
     }
 }
 
-// A standalone viewer may inherit appearance and language only. Do not
-// probe for write access, create Data or adopt preferences from a report.
+// A standalone viewer may read existing display preferences without
+// creating a data directory or probing write permissions.
 pub fn saved_display() -> (String, String) {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(saved_display_in))
-        .unwrap_or_else(|| ("light".into(), "auto".into()))
+    in_user_scope(|| Ok(saved_display_in(&user_data::desktop()?)))
+        .unwrap_or_else(|_| ("light".into(), "auto".into()))
 }
 
-fn saved_display_in(root: &Path) -> (String, String) {
-    let data = root.join("Data");
-    if let Ok(_guard) = DirGuard::open_read(&data) {
-        match read_settings_in(&data) {
-            Ok(s) => return (s.theme, s.language),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(_) => return ("light".into(), "auto".into()),
-        }
-    }
-    let s = settings_from(root).unwrap_or_default();
+fn saved_display_in(desktop: &Path) -> (String, String) {
+    let s = settings_from(&desktop.join(APP_FOLDER)).unwrap_or_default();
     (s.theme, s.language)
 }
 
@@ -800,7 +769,7 @@ pub(crate) fn add_removed(delta: u64) -> io::Result<u64> {
 
 #[cfg(windows)]
 pub(crate) fn private_storage() -> bool {
-    portable::private_storage()
+    user_data::private_storage()
 }
 
 fn write_settings_in(dir: &Path, settings: &Settings) -> io::Result<()> {
@@ -833,7 +802,7 @@ pub const SAMPLE_NAME: &str = "demo-sample_report.axn2";
 /// The standalone demonstration and screenshot session never need to write
 /// documents or depend on a loose file in the application directory.
 pub fn sample_report() -> io::Result<Report> {
-    let report: Report = decode_doc(portable::EXAMPLE, REPORT_TYPE, REPORT_LIMIT)?;
+    let report: Report = decode_doc(user_data::EXAMPLE, REPORT_TYPE, REPORT_LIMIT)?;
     validate_report(report)
 }
 
@@ -845,7 +814,7 @@ pub(crate) fn write_text_copy(path: &Path, text: &str) -> io::Result<PathBuf> {
         {
             return Err(invalid("Choose a new .txt file name."));
         }
-        let dest = portable::text_destination(&app_dir()?, path)?;
+        let dest = user_data::text_destination(&app_dir()?, path)?;
         atomic_write(&dest, text, false)?;
         Ok(dest)
     })
@@ -860,7 +829,7 @@ pub fn write_cli_report(path: &Path, report: &Report) -> io::Result<PathBuf> {
         {
             return write_text_copy(path, &crate::Core::document::report_text(report)?);
         }
-        let dest = portable::destination(&app_dir()?, path)?;
+        let dest = user_data::destination(&app_dir()?, path)?;
         atomic_write(&dest, &encode_report(report)?, false)?;
         Ok(dest)
     })
@@ -1328,9 +1297,9 @@ mod tests {
     use super::*;
     use crate::Core::spacemap::Folder;
 
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
                 "spaceclarity-storage-{}-{}",
                 std::process::id(),
@@ -1388,7 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn portable_reports_cannot_escape_or_replace_the_state_files() {
+    fn report_names_cannot_escape_or_replace_the_state_files() {
         let tmp = Fixture::new();
         let dir = tmp.0.join("app");
         fs::create_dir(&dir).unwrap();
@@ -1404,13 +1373,13 @@ mod tests {
             "stream:report.axn2",
         ] {
             assert!(
-                portable::destination(&dir, Path::new(name)).is_err(),
+                user_data::destination(&dir, Path::new(name)).is_err(),
                 "{name}"
             );
         }
-        assert!(portable::destination(&dir, &tmp.0.join("outside.axn2")).is_err());
+        assert!(user_data::destination(&dir, &tmp.0.join("outside.axn2")).is_err());
         assert_eq!(
-            portable::destination(&dir, Path::new("file.axn2")).unwrap(),
+            user_data::destination(&dir, Path::new("file.axn2")).unwrap(),
             dir.join("file.axn2")
         );
         let report = sample_report().unwrap();
@@ -1476,8 +1445,9 @@ mod tests {
 
     #[test]
     fn saved_auto_theme_opens_as_light_without_overwriting_preferences() {
-        let dir = Fixture::new();
-        let path = dir.0.join("settings.axn2");
+        let desktop = Fixture::new();
+        let dir = ensure_child_dir(&desktop.0, APP_FOLDER).unwrap();
+        let path = dir.join("settings.axn2");
         let original = Settings {
             theme: "auto".into(),
             language: "fr-CA".into(),
@@ -1486,13 +1456,13 @@ mod tests {
         };
         let text = encode(&original, SETTINGS_TYPE, SETTINGS_LIMIT).unwrap();
         fs::write(&path, &text).unwrap();
-        assert_eq!(saved_display_in(&dir.0), ("light".into(), "fr-CA".into()));
+        assert_eq!(saved_display_in(&desktop.0), ("light".into(), "fr-CA".into()));
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        let loaded = read_settings_in(&dir.0).unwrap();
+        let loaded = read_settings_in(&dir).unwrap();
         assert_eq!(loaded.theme, "light");
         assert_eq!(loaded.language, "fr-CA");
         assert_eq!(loaded.threshold_gb, 42);
-        write_settings_in(&dir.0, &loaded).unwrap();
+        write_settings_in(&dir, &loaded).unwrap();
         assert!(
             fs::read_to_string(path)
                 .unwrap()
@@ -1502,34 +1472,25 @@ mod tests {
     }
 
     #[test]
-    fn viewer_theme_is_read_only_and_prefers_existing_portable_data() {
-        let dir = Fixture::new();
-        assert_eq!(saved_display_in(&dir.0).0, "light");
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    fn viewer_theme_is_read_only_and_uses_desktop_data() {
+        let desktop = Fixture::new();
+        assert_eq!(saved_display_in(&desktop.0).0, "light");
+        assert_eq!(fs::read_dir(&desktop.0).unwrap().count(), 0);
+        let child = desktop.0.join(APP_FOLDER);
+        fs::create_dir(&child).unwrap();
         let mut s = Settings {
             theme: "dark".into(),
+            language: "fr-CA".into(),
             ..Settings::default()
         };
-        write_settings_in(&dir.0, &s).unwrap();
-        assert_eq!(saved_display_in(&dir.0).0, "dark");
-        let child = dir.0.join("Data");
-        fs::create_dir(&child).unwrap();
-        assert_eq!(saved_display_in(&dir.0).0, "dark");
-        assert_eq!(fs::read_dir(&child).unwrap().count(), 0);
-        s.theme = "light".into();
-        s.language = "fr-CA".into();
         write_settings_in(&child, &s).unwrap();
-        assert_eq!(saved_display_in(&dir.0), ("light".into(), "fr-CA".into()));
+        assert_eq!(saved_display_in(&desktop.0), ("dark".into(), "fr-CA".into()));
         s.theme = "unknown".into();
-        assert!(s.validate().is_err());
         write_settings_in(&child, &s).unwrap();
         let path = child.join("settings.axn2");
         let before = fs::read(&path).unwrap();
-        assert_eq!(saved_display_in(&dir.0).0, "light");
-        assert!(matches!(
-            load_from_directory(Ok(child)),
-            SettingsLoad::Unreadable(_)
-        ));
+        assert_eq!(saved_display_in(&desktop.0).0, "light");
+        assert!(matches!(load_from_directory(Ok(child)), SettingsLoad::Unreadable(_)));
         assert_eq!(fs::read(path).unwrap(), before);
     }
 

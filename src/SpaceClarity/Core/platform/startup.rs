@@ -101,8 +101,8 @@ impl Snapshot {
             _ if !self.allowed => {
                 t("Windows has disabled startup. Enable SpaceClarity in Settings → Apps → Startup.")
             }
-            Entry::Moved(_) => t("This copy moved. Turn startup on to update its location."),
-            _ => t("Open this copy in the tray when I sign in. Turn this off before moving it."),
+            Entry::Moved(_) => t("The startup entry points to an earlier location. Turn startup on to update it."),
+            _ => t("Open SpaceClarity in the tray when I sign in."),
         }
     }
 
@@ -122,7 +122,7 @@ impl Snapshot {
             _ => return Err(changed()),
         };
         let after = enable.then_some(here.as_str());
-        // The Run value can outlive deleted portable settings. A fresh
+        // The Run value can outlive deleted user settings. A fresh
         // opt-in may just need to restore the local tray preference.
         if before == after {
             verify()?;
@@ -345,7 +345,7 @@ mod native {
         enable: bool,
         save: impl FnOnce(&str) -> io::Result<()>,
     ) -> io::Result<()> {
-        // The single-instance guard is per portable folder. Serialize writes
+        // The single-instance guard is per installation directory. Serialize writes
         // from separate copies in this session, including any rollback.
         use windows_sys::Win32::{
             Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},

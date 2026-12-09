@@ -39,7 +39,7 @@ mod imp {
         // A test binary must never signal a user's running desktop session.
         #[cfg(test)]
         let role = format!("test-{}-{role}", std::process::id());
-        // A second portable copy must not activate the app in another directory.
+        // Keep activation scoped to this installation directory.
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         std::env::current_exe()?.parent().hash(&mut hash);

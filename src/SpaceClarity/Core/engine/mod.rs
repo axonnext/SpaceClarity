@@ -39,7 +39,7 @@ enum Review {
     },
     Files {
         reviewed: Box<Rule>,
-        portable: Identity,
+        protected: ProtectedDirectories,
         root: Stamp,
         readonly_files: u64,
         allocated: Option<u64>,
@@ -333,23 +333,41 @@ fn eligible_file(stamp: &Stamp, rule: &Rule, include_readonly_caches: bool) -> b
         && old_enough(stamp.modified, rule.min_age_days)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProtectedDirectories {
+    installation: Identity,
+    data: Identity,
+}
+
+impl ProtectedDirectories {
+    fn contains(&self, id: &Identity) -> bool {
+        self.installation == *id || self.data == *id
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum Walk<'a> {
-    Cleanup(&'a Identity),
-    Leftover(&'a Identity, u64),
+    Cleanup(&'a ProtectedDirectories),
+    Leftover(&'a ProtectedDirectories, u64),
     Managed,
 }
 
-// A portable copy may be running inside Temp, a cache, or Downloads. Its
-// directory contains private documents alongside the program. Compare by
-// directory identity so casing, drive aliases and long paths do not matter.
-fn portable_identity() -> io::Result<Identity> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let (_, dir) = open(exe.parent().ok_or_else(changed)?, Access::Inventory)?;
+fn directory_identity(path: &Path) -> io::Result<Identity> {
+    let (_, dir) = open(path, Access::Inventory)?;
     if !dir.directory {
         return Err(changed());
     }
     Ok(dir.id)
+}
+
+fn protected_directories() -> io::Result<ProtectedDirectories> {
+    use crate::Core::storage;
+
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let installation = directory_identity(exe.parent().ok_or_else(changed)?)?;
+    // Use the same account and validated location that owns the saved reports.
+    let data = storage::in_user_scope(|| directory_identity(&storage::app_dir()?))?;
+    Ok(ProtectedDirectories { installation, data })
 }
 
 /// A leftover is offered as a single folder. A missing entry, recent change
@@ -381,7 +399,7 @@ fn walk_entry(next: ScanEntry, mode: &Walk<'_>) -> Option<(Entry, fs::File, Opti
     };
     if stamp.directory != child.is_some()
         || (!matches!(mode, Walk::Managed) && !stamp.cleanup_allowed())
-        || matches!(mode, Walk::Cleanup(portable) | Walk::Leftover(portable, _) if **portable == stamp.id)
+        || matches!(mode, Walk::Cleanup(protected) | Walk::Leftover(protected, _) if protected.contains(&stamp.id))
     {
         return None;
     }
@@ -441,23 +459,23 @@ fn inventory(
     progress: Option<&Progress>,
     include_readonly_caches: bool,
 ) -> Option<Finding> {
-    inventory_outside_portable(
+    inventory_outside_protected_directories(
         rule,
         cancel,
         known,
         progress,
         include_readonly_caches,
-        &portable_identity().ok()?,
+        &protected_directories().ok()?,
     )
 }
 
-fn inventory_outside_portable(
+fn inventory_outside_protected_directories(
     rule: Rule,
     cancel: &AtomicBool,
     known: &mut HashSet<Identity>,
     progress: Option<&Progress>,
     include_readonly_caches: bool,
-    portable: &Identity,
+    protected: &ProtectedDirectories,
 ) -> Option<Finding> {
     if stopped(cancel) || !rule.action.removes_files() || unsafe_root(&rule.path) {
         return None;
@@ -485,14 +503,14 @@ fn inventory_outside_portable(
         || !root.cleanup_allowed()
         || (rule.action == Action::Leftover
             && (root.readonly || !old_enough(root.modified, rule.min_age_days)))
-        || root.id == *portable
+        || protected.contains(&root.id)
     {
         return None;
     }
-    // A separate catalogue rule may start inside the bundle, bypassing
+    // A separate catalogue rule may start inside a protected directory, bypassing
     // the tree walk above it. Check every already-guarded ancestor too.
     for parent in rule.path.parent()?.ancestors() {
-        if open(parent, Access::Inventory).ok()?.1.id == *portable {
+        if protected.contains(&open(parent, Access::Inventory).ok()?.1.id) {
             return None;
         }
     }
@@ -528,8 +546,8 @@ fn inventory_outside_portable(
     };
     if let Some(frame) = frame {
         let mode = match rule.action {
-            Action::Leftover => Walk::Leftover(portable, rule.min_age_days),
-            _ => Walk::Cleanup(portable),
+            Action::Leftover => Walk::Leftover(protected, rule.min_age_days),
+            _ => Walk::Cleanup(protected),
         };
         walk(frame, mode, cancel, progress, collect)?;
     } else {
@@ -550,7 +568,7 @@ fn inventory_outside_portable(
         files: entries.len() as u64,
         review: Arc::new(Review::Files {
             reviewed,
-            portable: portable.clone(),
+            protected: protected.clone(),
             root,
             readonly_files,
             allocated,
@@ -641,8 +659,8 @@ fn managed_size(
 fn scan_setup(
     catalogue: Option<Vec<Rule>>,
     progress: Option<&Progress>,
-    identify: impl FnOnce() -> io::Result<Identity>,
-) -> Option<(Vec<Rule>, Option<Identity>)> {
+    identify: impl FnOnce() -> io::Result<ProtectedDirectories>,
+) -> Option<(Vec<Rule>, Option<ProtectedDirectories>)> {
     let Some(rules) = catalogue else {
         if let Some(p) = progress {
             p.fail("Could not find the Windows cleanup locations. Scan again.");
@@ -651,11 +669,11 @@ fn scan_setup(
     };
     // Interactive scans must not present partial results as a successful review.
     // Without a progress viewer retain the existing managed-only fallback. The
-    // inventory below still requires a verified identity for every removable rule.
-    let mut portable = None;
+    // inventory below still requires both verified directories for every removable rule.
+    let mut protected = None;
     if rules.iter().any(|r| r.action.removes_files()) {
-        portable = identify().ok();
-        if portable.is_none()
+        protected = identify().ok();
+        if protected.is_none()
             && let Some(p) = progress
         {
             p.fail("Could not verify the SpaceClarity folder. Scan again.");
@@ -665,7 +683,7 @@ fn scan_setup(
     if let Some(p) = progress {
         p.prepare(rules.iter().map(|r| (r.group.as_str(), 1)));
     }
-    Some((rules, portable))
+    Some((rules, protected))
 }
 
 // Fixed system cleanup roots are the only file-removal rules allowed to
@@ -691,10 +709,10 @@ fn scan_mode(
     // Only the interactive scanner supplies progress. CLI and weekly scans
     // run at full speed, as do cleanup and Disk Atlas.
     let pace = progress.map(|_| progress::ScanPace::begin());
-    let Some((rules, portable)) = scan_setup(
+    let Some((rules, protected)) = scan_setup(
         catalog::discover_for_scan(cancel, weekly),
         progress,
-        portable_identity,
+        protected_directories,
     ) else {
         return rows;
     };
@@ -712,14 +730,14 @@ fn scan_mode(
             p.start(&rule.group, &rule.label);
         }
         let row = with_action_access(rule.action, || match rule.action {
-            action if action.removes_files() => portable.as_ref().and_then(|dir| {
-                inventory_outside_portable(
+            action if action.removes_files() => protected.as_ref().and_then(|directories| {
+                inventory_outside_protected_directories(
                     rule,
                     cancel,
                     &mut known,
                     progress,
                     include_readonly_caches,
-                    dir,
+                    directories,
                 )
             }),
             Action::RecycleBin => platform::bin_items(cancel)
@@ -910,7 +928,7 @@ fn clean_files(
 ) {
     let Review::Files {
         reviewed,
-        portable,
+        protected,
         root,
         entries,
         dirs,
@@ -926,7 +944,7 @@ fn clean_files(
         || (rule.action.windows_cleanup() && windows.is_none())
         || !rule.action.removes_files()
         || unsafe_root(&rule.path)
-        || portable_identity().as_ref().ok() != Some(portable)
+        || protected_directories().as_ref().ok() != Some(protected)
     {
         out.skip_row(row, GUARD);
         return;
@@ -1388,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn unverified_portable_folder_blocks_interactive_file_inventory() {
+    fn unverified_app_folder_blocks_interactive_file_inventory() {
         let p = Progress::default();
         let mut removable = bin_fixture().rule;
         removable.action = Action::Cache;
@@ -1407,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_only_scan_does_not_require_a_portable_identity() {
+    fn managed_only_scan_does_not_require_protected_directories() {
         let p = Progress::default();
         let managed = vec![bin_fixture().rule];
         assert!(scan_setup(Some(managed), Some(&p), || unreachable!()).is_some());
@@ -1625,38 +1643,66 @@ mod tests {
         }
     }
     #[test]
-    fn portable_directory_is_excluded_at_root_nested_and_single_file() {
+    fn installation_and_data_are_excluded_at_root_nested_and_single_file() {
         let fixture = Fixture::new();
-        let bundle = fixture.0.join("SpaceClarity");
-        fs::create_dir_all(bundle.join("docs")).unwrap();
-        fs::write(bundle.join("settings.axn2"), b"settings").unwrap();
-        fs::write(bundle.join("docs/report.axn2"), b"report").unwrap();
-        fs::write(bundle.join("spaceclarity.exe"), b"binary").unwrap();
-        fs::write(fixture.0.join("other"), b"ok").unwrap();
-        let portable = open(&bundle, Access::Inventory).unwrap().1.id;
-        let stop = Arc::new(AtomicBool::new(false));
-        let scan = |rule| {
-            inventory_outside_portable(rule, &stop, &mut HashSet::new(), None, false, &portable)
+        let install = fixture.0.join("program");
+        let data = fixture.0.join("spaceclarity");
+        for (folder, file) in [(&install, "spaceclarity.exe"), (&data, "report.axn2")] {
+            fs::create_dir_all(folder.join("sub")).unwrap();
+            fs::write(folder.join("sub").join(file), b"protected").unwrap();
+        }
+        let other = fixture.0.join("other");
+        fs::write(&other, b"ok").unwrap();
+        let protected = ProtectedDirectories {
+            installation: directory_identity(&install).unwrap(),
+            data: directory_identity(&data).unwrap(),
         };
-        let mut rule = fixture.rule();
-        let row = scan(rule.clone()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let scan = |rule, exclusions: &ProtectedDirectories| {
+            inventory_outside_protected_directories(
+                rule,
+                &stop,
+                &mut HashSet::new(),
+                None,
+                false,
+                exclusions,
+            )
+        };
+        let row = scan(fixture.rule(), &protected).unwrap();
         assert_eq!((row.files, row.bytes), (1, 2));
         let Review::Files { dirs, .. } = row.review.as_ref() else {
             unreachable!()
         };
         assert!(dirs.is_empty());
-        rule.path = bundle.clone();
-        assert!(scan(rule.clone()).is_none());
-        rule.path = bundle.join("docs");
-        assert!(scan(rule.clone()).is_none());
-        rule.action = Action::Installer;
-        rule.path = bundle.join("spaceclarity.exe");
-        assert!(scan(rule).is_none());
-        // A different application directory at execution invalidates the review.
-        let mut out = Outcome::default();
-        clean_files(&row, &fixture.rule(), false, &stop, &mut out, None, false);
-        assert_eq!((out.skipped, out.removed), (1, 0));
-        assert!(fixture.0.join("other").exists());
+        for (path, file) in [(install, "spaceclarity.exe"), (data, "report.axn2")] {
+            let mut rule = fixture.rule();
+            rule.path = path.clone();
+            assert!(scan(rule.clone(), &protected).is_none());
+            rule.path = path.join("sub");
+            assert!(scan(rule.clone(), &protected).is_none());
+            rule.action = Action::Installer;
+            rule.path = path.join("sub").join(file);
+            assert!(scan(rule, &protected).is_none());
+        }
+
+        // A change to either protected identity invalidates the live file review.
+        let live = protected_directories().unwrap();
+        for changed in [
+            ProtectedDirectories {
+                installation: protected.installation,
+                data: live.data.clone(),
+            },
+            ProtectedDirectories {
+                installation: live.installation,
+                data: protected.data,
+            },
+        ] {
+            let row = scan(fixture.rule(), &changed).unwrap();
+            let mut out = Outcome::default();
+            clean_files(&row, &fixture.rule(), false, &stop, &mut out, None, false);
+            assert_eq!((out.skipped, out.removed), (row.files, 0));
+            assert!(other.exists());
+        }
     }
 
     #[cfg(windows)]

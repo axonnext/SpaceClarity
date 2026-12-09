@@ -56,7 +56,7 @@ pub(super) fn download(
 fn unchanged(review: &Review, cancel: &AtomicBool, shell: bool) -> bool {
     let Review::Files {
         reviewed,
-        portable,
+        protected,
         root,
         entries,
         dirs,
@@ -88,7 +88,7 @@ fn unchanged(review: &Review, cancel: &AtomicBool, shell: bool) -> bool {
     // recycle access as well to reject locked files and active writers.
     let result = walk(
         frame,
-        Walk::Leftover(portable, reviewed.min_age_days),
+        Walk::Leftover(protected, reviewed.min_age_days),
         cancel,
         None,
         |path, stamp, _| {

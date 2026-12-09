@@ -996,7 +996,7 @@ impl Catalogue<'_> {
                 }
                 Entry::File(path, bytes, ..) => {
                     let packaged = installer(path);
-                    // Subfolders can contain extracted portable applications. Keep
+                    // Subfolders can contain unpacked applications. Keep
                     // installer extensions out of both lists below Downloads.
                     if (packaged && path.parent() != Some(root.as_path()))
                         || (!packaged && *bytes < 250 * MIB)
@@ -1483,7 +1483,7 @@ mod catalogue_fixtures {
         for ext in ["exe", "MSI", "msix", "MsixBundle", "appx", "appxbundle"] {
             fs::write(root.join(format!("project/nested.{ext}")), b"nested").unwrap();
         }
-        fs::File::create(root.join("project/portable.EXE"))
+        fs::File::create(root.join("project/editor.EXE"))
             .unwrap()
             .set_len(250 * MIB)
             .unwrap();

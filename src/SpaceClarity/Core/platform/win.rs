@@ -324,7 +324,7 @@ pub fn standard_session_blocked() -> bool {
 }
 
 /// An interactive launch can retry without restarting the process. No mutex,
-/// live catalogue or portable state is opened until Windows verifies the role.
+/// live catalogue or user settings is opened until Windows verifies the role.
 pub fn startup_elevation(
     mut retry: impl FnMut(&io::Error) -> Option<bool>,
 ) -> io::Result<Option<bool>> {

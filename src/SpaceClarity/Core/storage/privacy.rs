@@ -42,7 +42,7 @@ impl User {
         // SAFETY: request a real query-only handle and own it until the query ends.
         unsafe {
             // Elevated windows enter the verified desktop user's scope before
-            // accessing portable files. Inspect that effective identity.
+            // accessing user data files. Inspect that effective identity.
             if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) == 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(ERROR_NO_TOKEN as i32) {
@@ -80,7 +80,7 @@ impl User {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
-    PortableRoot,
+    DataRoot,
     PrivateChild,
     Document,
 }
@@ -116,7 +116,7 @@ fn private_acl(file: &File, user: &User, scope: Scope) -> io::Result<bool> {
         if GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) == 0 {
             return Err(io::Error::last_os_error());
         }
-        if scope != Scope::PortableRoot && control & SE_DACL_PROTECTED == 0 {
+        if scope != Scope::DataRoot && control & SE_DACL_PROTECTED == 0 {
             return Ok(false);
         }
         for i in 0..(*acl).AceCount {
@@ -141,7 +141,7 @@ fn private_acl(file: &File, user: &User, scope: Scope) -> io::Result<bool> {
             if EqualSid(sid, user.sid()) != 0
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
-                || (scope == Scope::PortableRoot
+                || (scope == Scope::DataRoot
                     && IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0)
             {
                 continue;
@@ -162,7 +162,7 @@ fn private_acl(file: &File, user: &User, scope: Scope) -> io::Result<bool> {
                 | FILE_WRITE_ATTRIBUTES
                 | FILE_WRITE_EA;
             if ace.Mask
-                & (if scope == Scope::PortableRoot {
+                & (if scope == Scope::DataRoot {
                     writes
                 } else {
                     writes | GENERIC_READ | FILE_READ_DATA
@@ -189,7 +189,7 @@ pub(super) fn directory(dir: &Path) -> io::Result<bool> {
             "This drive does not support Windows file permissions.",
         ));
     }
-    private_acl(&handle, &User::current()?, Scope::PortableRoot)
+    private_acl(&handle, &User::current()?, Scope::DataRoot)
 }
 
 /// The caller pins the parent chain and verifies the child again after

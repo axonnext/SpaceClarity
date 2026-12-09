@@ -26,7 +26,7 @@ pub(super) fn apply_theme(w: &MainWindow, name: &str) {
 }
 
 pub(super) const SESSION_NOTICE: &str =
-    "Changes last until you exit. To save them, reopen SpaceClarity in a writable folder.";
+    "Changes last until you exit. To save them, check that you can write to the spaceclarity folder on your Desktop.";
 
 // A directory or file may remain busy beyond the short retries in storage.
 // Keep one deadline, never a snapshot of settings that could go stale.
@@ -97,7 +97,7 @@ pub(super) struct Preferences {
 impl Preferences {
     pub(super) fn new(settings: Settings, tray: Option<Tray>, demo: bool, blocked: bool) -> Self {
         // A failed check grants neither the administrator UI nor permission
-        // to edit the portable state. Demo and standalone sessions stay isolated.
+        // to edit the account’s settings. Demo and standalone sessions stay isolated.
         let role = if cfg!(windows) && !demo {
             platform::elevation()
         } else {
@@ -181,7 +181,7 @@ impl Preferences {
         let ui = w.global::<SettingsData>();
         self.last_startup_check = Instant::now();
         let mut note =
-            t("Open this copy in the tray when I sign in. Turn this off before moving it.");
+            t("Open SpaceClarity in the tray when I sign in.");
         self.startup = if self.startup_available() {
             match storage::in_user_scope(|| startup::read(self.previous())) {
                 Ok(status) => {

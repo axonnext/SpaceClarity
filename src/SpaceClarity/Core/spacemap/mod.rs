@@ -444,6 +444,10 @@ impl DirGuard {
         }
     }
 
+    pub(crate) fn same_directory(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+
     /// Check the identity of the still-live object as
     /// well as the object now reached by the path.
     pub(crate) fn revalidate(&self) -> io::Result<()> {

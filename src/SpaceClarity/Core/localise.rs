@@ -1,4 +1,4 @@
-//! Read the portable language directory once at launch. UI labels can change
+//! Read the installed language directory once at launch. UI labels can change
 //! independently of the identifiers used by scans and persisted reports.
 use serde_axon::Value;
 use std::{
@@ -813,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn portable_discovery_rereads_edited_files_only_on_restart() {
+    fn language_discovery_rereads_edited_files_only_on_restart() {
         let dir = std::env::temp_dir().join(format!(
             "sc-lang-{}-{}",
             std::process::id(),
