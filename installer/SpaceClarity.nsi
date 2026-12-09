@@ -51,12 +51,12 @@ SetCompressor /SOLID lzma
 !define PRODUCT_PUBLISHER "Michael Lauzon"
 !define EXE_NAME "spaceclarity.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
-!define INSTALLER_ICON "../assets/spaceclarity.ico"
+!define INSTALLER_ICON "..\assets\spaceclarity.ico"
 !define HEADER_BITMAP "header.bmp"
 !define WELCOME_BITMAP "welcome.bmp"
 
 !insertmacro RequireBuildInput "${APP_EXE}"
-!insertmacro RequireBuildInput "${RESOURCE_DIR}/LICENSE"
+!insertmacro RequireBuildInput "${RESOURCE_DIR}\LICENSE"
 !insertmacro RequireBuildInput "${INSTALLER_ICON}"
 !insertmacro RequireBuildInput "${HEADER_BITMAP}"
 !insertmacro RequireBuildInput "${WELCOME_BITMAP}"
@@ -88,7 +88,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) 2026 ${PRODUCT_PUBLIS
 !insertmacro MUI_PAGE_WELCOME
 Page custom ShowUpdateDetectedPage LeaveUpdateDetectedPage
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageDuringUpdate
-!insertmacro MUI_PAGE_LICENSE "${RESOURCE_DIR}/LICENSE"
+!insertmacro MUI_PAGE_LICENSE "${RESOURCE_DIR}\LICENSE"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageDuringUpdate
 !define MUI_DIRECTORYPAGE_TEXT_TOP "Choose a new program folder on a local fixed drive, or select the previous installation folder to reuse its Data directory. Upgrades use the registered installation folder."
 !insertmacro MUI_PAGE_DIRECTORY
@@ -299,7 +299,7 @@ FunctionEnd
 
 !macro InstallResource subdir filename
   SetOutPath "$INSTDIR\${subdir}"
-  File "${RESOURCE_DIR}/${subdir}/${filename}"
+  File "${RESOURCE_DIR}\${subdir}\${filename}"
 !macroend
 
 !macro RemoveResource subdir filename
