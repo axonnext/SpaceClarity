@@ -27,7 +27,7 @@ const HELP: &str = "SpaceClarity — Windows disk analyser and cleaner\n\n\
 spaceclarity                        Open the desktop app\n\
 spaceclarity --demo                 Open the app with fictional data\n\
 spaceclarity --background           Start in the tray if enabled\n\
-spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in the spaceclarity folder on your Desktop\n\
+spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in your account data folder under the installation\n\
 spaceclarity --scan-report NAME.txt [--map DIRECTORY] [--demo]  Save a readable report\n\
     Reports map the system drive unless --map specifies a directory.\n\
 spaceclarity --export-text FILE.axn2 NAME.txt   Create a readable copy\n\
@@ -330,7 +330,7 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
-    fn report_dispatch_saves_and_reopens_only_in_desktop_data() {
+    fn report_dispatch_saves_and_reopens_only_in_account_data() {
         let dir = storage::app_dir().unwrap();
         let report = dir.join("cli test report.axn2");
         let text = dir.join("cli test export.txt");

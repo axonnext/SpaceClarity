@@ -1,4 +1,4 @@
-//! Resolve installed application data independently of the executable and working directory.
+//! Resolve the effective account's data folder below the installed executable.
 use super::*;
 
 pub(super) const EXAMPLE: &str = include_str!("../../../../demo-sample_report.axn2");
@@ -64,12 +64,9 @@ fn checked_destination(dir: &Path, path: &Path, text: bool) -> io::Result<PathBu
     Ok(result)
 }
 
-// Hold the selected directory and its parent chain for the session. An account
-// change or a replaced folder cannot redirect a later operation.
+// Pin the account directory and all its ancestors for the session.
 struct Location {
     dir: PathBuf,
-    #[cfg(windows)]
-    private: bool,
     guards: Vec<DirGuard>,
 }
 
@@ -77,38 +74,41 @@ static LOCATION: std::sync::OnceLock<Location> = std::sync::OnceLock::new();
 
 #[cfg(windows)]
 pub(super) fn private_storage() -> bool {
-    LOCATION.get().is_some_and(|location| location.private)
+    LOCATION
+        .get()
+        .is_some_and(|location| location.validate().is_ok())
 }
 
-#[cfg(all(windows, not(test)))]
-pub(super) fn desktop() -> io::Result<PathBuf> {
-    use windows_sys::Win32::UI::Shell::FOLDERID_Desktop;
-    crate::Core::catalog::system::folder(&FOLDERID_Desktop)
-        .ok_or_else(|| invalid("Windows could not locate the Desktop for this account."))
+#[cfg(windows)]
+fn account_key() -> io::Result<String> {
+    privacy::account_key()
 }
 
-// Non-Windows command-line development builds use a Desktop below HOME.
-// The Windows release always resolves the registered Windows known folder.
-#[cfg(not(any(windows, test)))]
-pub(super) fn desktop() -> io::Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| invalid("Cannot locate the account's home folder."))?;
-    Ok(home.join("Desktop"))
+#[cfg(not(windows))]
+fn account_key() -> io::Result<String> {
+    Ok("User".into())
+}
+
+#[cfg(not(test))]
+fn install_dir() -> io::Result<PathBuf> {
+    let executable = std::env::current_exe()?;
+    executable
+        .parent()
+        .map(Path::to_owned)
+        .ok_or_else(|| invalid("Missing installation folder."))
 }
 
 #[cfg(test)]
-pub(super) fn desktop() -> io::Result<PathBuf> {
-    // The test executable never reads or writes anyone's real Desktop.
+fn install_dir() -> io::Result<PathBuf> {
+    // Isolate unit tests from real data and from other test processes.
     static FIXTURE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    if let Some(desktop) = FIXTURE.get() {
-        return Ok(desktop.clone());
+    if let Some(root) = FIXTURE.get() {
+        return Ok(root.clone());
     }
-    let path = loop {
+    let root = loop {
         let stamp = SERIAL.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "spaceclarity-test-desktop-{}-{stamp}",
+            "spaceclarity-test-install-{}-{stamp}",
             std::process::id()
         ));
         match fs::create_dir(&path) {
@@ -117,85 +117,87 @@ pub(super) fn desktop() -> io::Result<PathBuf> {
             Ok(()) => break path,
         }
     };
-    if let Err(unused) = FIXTURE.set(path) {
+    fs::create_dir(root.join("Data"))?;
+    if let Err(unused) = FIXTURE.set(root) {
+        fs::remove_dir(unused.join("Data"))?;
         fs::remove_dir(unused)?;
     }
     Ok(FIXTURE.get().unwrap().clone())
 }
 
+fn account_dir(install: &Path) -> io::Result<PathBuf> {
+    Ok(install.join("Data").join(account_key()?))
+}
+
+#[cfg(not(windows))]
+fn create_development_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
+}
+
 impl Location {
-    fn select(desktop: &Path, install: &Path) -> io::Result<Self> {
-        let mut guards = storage_parents(desktop)?;
-        let program = DirGuard::open_read(install)?;
-        if guards.iter().any(|guard| guard.same_directory(&program)) {
-            return Err(invalid(
-                "The data folder is inside the program installation.",
-            ));
+    fn select(install: &Path, create: bool) -> io::Result<Self> {
+        let container = install.join("Data");
+        let mut guards = storage_parents(install)?;
+        // Windows Setup provisions this container. Non-Windows development
+        // builds have no installer and may create it below the executable.
+        #[cfg(not(windows))]
+        if create {
+            revalidate_read_directories(&guards)?;
+            create_development_directory(&container)?;
         }
-        let dir = desktop.join(APP_FOLDER);
-        revalidate_read_directories(&guards)?;
-        match fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                #[cfg(windows)]
-                let created = match private::create_directory(&dir) {
-                    Err(_)
-                        if privacy::directory(desktop)
-                            .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported) =>
-                    {
-                        fs::create_dir(&dir)
-                    }
-                    result => result,
-                };
-                #[cfg(not(windows))]
-                let created = {
-                    use std::os::unix::fs::DirBuilderExt;
-                    fs::DirBuilder::new().mode(0o700).create(&dir)
-                };
-                if let Err(e) = created
-                    && e.kind() != io::ErrorKind::AlreadyExists
-                {
-                    return Err(e);
-                }
-            }
-            Err(e) => return Err(e),
-            Ok(_) => {}
-        }
-        let child = DirGuard::open_read(&dir)?;
-        if child.same_directory(&program) {
-            return Err(invalid("The data folder is the program installation."));
-        }
-        guards.push(child);
+        guards.push(DirGuard::open_read(&container)?);
+        let dir = account_dir(install)?;
         revalidate_read_directories(&guards)?;
         #[cfg(windows)]
-        private::probe(&dir)?;
-        Ok(Self {
-            #[cfg(windows)]
-            private: privacy::private_child(&dir, false).is_ok(),
-            dir,
-            guards,
-        })
+        privacy::private_child(&dir, create)?;
+        #[cfg(not(windows))]
+        if create {
+            create_development_directory(&dir)?;
+        }
+        guards.push(DirGuard::open_read(&dir)?);
+        let selected = Self { dir, guards };
+        selected.validate()?;
+        #[cfg(windows)]
+        if create {
+            private::probe(&selected.dir)?;
+        }
+        Ok(selected)
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        revalidate_read_directories(&self.guards)?;
+        #[cfg(windows)]
+        privacy::private_child(&self.dir, false)?;
+        Ok(())
     }
 }
 
 pub(super) fn resolve() -> io::Result<PathBuf> {
-    let desktop = desktop()?;
+    let install = install_dir()?;
     if LOCATION.get().is_none() {
-        let program = std::env::current_exe()?;
-        let install = program
-            .parent()
-            .ok_or_else(|| invalid("Missing installation folder."))?;
-        let _ = LOCATION.set(Location::select(&desktop, install)?);
+        let location = Location::select(&install, true)?;
+        migration::import_previous(&location.dir)?;
+        let _ = LOCATION.set(location);
     }
     let location = LOCATION
         .get()
-        .ok_or_else(|| invalid("Missing Desktop data folder."))?;
-    if location.dir != desktop.join(APP_FOLDER) {
-        return Err(invalid(
-            "The account's Desktop changed. Reopen SpaceClarity.",
-        ));
+        .ok_or_else(|| invalid("Missing installed data folder."))?;
+    if location.dir != account_dir(&install)? {
+        return Err(invalid("The current account changed. Reopen SpaceClarity."));
     }
-    revalidate_read_directories(&location.guards)?;
+    location.validate()?;
     Ok(location.dir.clone())
+}
+
+pub(super) fn saved_display() -> io::Result<(String, String)> {
+    let location = Location::select(&install_dir()?, false)?;
+    let display = saved_display_in(&location.dir);
+    location.validate()?;
+    Ok(display)
 }
 
 #[cfg(test)]
@@ -203,35 +205,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installed_data_reopens_the_same_desktop_directory() {
-        let desktop = super::super::tests::Fixture::new();
+    fn installed_data_reopens_the_same_account_directory() {
         let install = super::super::tests::Fixture::new();
-        let location = Location::select(&desktop.0, &install.0).unwrap();
-        assert_eq!(location.dir, desktop.0.join("spaceclarity"));
+        fs::create_dir(install.0.join("Data")).unwrap();
+        let selected = Location::select(&install.0, true).unwrap();
+        assert_eq!(
+            selected.dir,
+            install.0.join("Data").join(account_key().unwrap())
+        );
         let settings = Settings {
             threshold_gb: 37,
             ..Settings::default()
         };
-        write_settings_in(&location.dir, &settings).unwrap();
-        drop(location);
-        let reopened = Location::select(&desktop.0, &install.0).unwrap();
+        write_settings_in(&selected.dir, &settings).unwrap();
+        drop(selected);
+        let reopened = Location::select(&install.0, false).unwrap();
         assert_eq!(settings_from(&reopened.dir).unwrap(), settings);
-        assert_eq!(fs::read_dir(&install.0).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&install.0).unwrap().count(), 1);
     }
 
     #[test]
-    fn installed_data_rejects_collisions_and_installation_overlap() {
-        let desktop = super::super::tests::Fixture::new();
+    fn installed_data_rejects_collisions_and_unprovisioned_roots() {
         let install = super::super::tests::Fixture::new();
-        let dir = desktop.0.join(APP_FOLDER);
-        assert!(Location::select(&desktop.0, &desktop.0).is_err());
+        let container = install.0.join("Data");
+        assert!(Location::select(&install.0, false).is_err());
+        #[cfg(windows)]
+        assert!(Location::select(&install.0, true).is_err());
+        assert!(!container.exists());
+        fs::create_dir(&container).unwrap();
+        let dir = account_dir(&install.0).unwrap();
+        assert!(Location::select(&install.0, false).is_err());
         assert!(!dir.exists());
         fs::write(&dir, b"keep").unwrap();
-        assert!(Location::select(&desktop.0, &install.0).is_err());
+        assert!(Location::select(&install.0, true).is_err());
         assert_eq!(fs::read(&dir).unwrap(), b"keep");
-        fs::remove_file(&dir).unwrap();
-        fs::create_dir(&dir).unwrap();
-        assert!(Location::select(&desktop.0, &dir).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 }

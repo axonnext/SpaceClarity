@@ -829,7 +829,7 @@ fn read_history(path: &Path) -> io::Result<Vec<InstallReport>> {
     validated_history(data)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn validate_document(text: &str) -> io::Result<()> {
     validated_history(crate::Core::storage::decode_doc(text, DOC_TYPE, DOC_LIMIT)?).map(drop)
 }

@@ -272,7 +272,7 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     map.set_show_coverage(false);
     report_saved(
         w,
-        Path::new(r"C:\Users\Demo\Desktop\spaceclarity\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2"),
+        Path::new(r"C:\Program Files\SpaceClarity\Data\S-1-5-21-100-200-300-1001\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2"),
     );
     snap("05e-report-saved")?;
     w.set_saved_report_path(Default::default());

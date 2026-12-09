@@ -1,4 +1,5 @@
 mod user_data;
+mod migration;
 mod pretty;
 #[cfg(windows)]
 mod private;
@@ -125,7 +126,8 @@ use std::time::UNIX_EPOCH;
 
 const SETTINGS_TYPE: &str = "spaceclarity/settings";
 pub(crate) const REPORT_TYPE: &str = "spaceclarity/scan-report";
-const APP_FOLDER: &str = "spaceclarity";
+#[cfg(test)]
+const APP_FOLDER: &str = "User";
 // Reserve room for the indented field labels on top of the old 64 KiB.
 const SETTINGS_LIMIT: usize = 65 * 1024;
 // A Rust String cannot occupy more than isize::MAX bytes on this host.
@@ -437,7 +439,7 @@ pub(crate) fn encode<T: Serialize>(data: &T, kind: &str, limit: usize) -> io::Re
 }
 
 /// Prefer the matching desktop token for data access. A launch by another
-/// account or without Explorer uses the launching account's own Desktop.
+/// account or without Explorer uses the launching account's SID directory.
 /// Never repeat an operation under higher privileges after a failed write.
 pub(crate) fn in_user_scope<T>(run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     #[cfg(windows)]
@@ -665,12 +667,12 @@ fn settings_from(root: &Path) -> io::Result<Settings> {
 // A standalone viewer may read existing display preferences without
 // creating a data directory or probing write permissions.
 pub fn saved_display() -> (String, String) {
-    in_user_scope(|| Ok(saved_display_in(&user_data::desktop()?)))
+    in_user_scope(user_data::saved_display)
         .unwrap_or_else(|_| ("light".into(), "auto".into()))
 }
 
-fn saved_display_in(desktop: &Path) -> (String, String) {
-    let s = settings_from(&desktop.join(APP_FOLDER)).unwrap_or_default();
+fn saved_display_in(dir: &Path) -> (String, String) {
+    let s = settings_from(dir).unwrap_or_default();
     (s.theme, s.language)
 }
 
@@ -1445,8 +1447,8 @@ mod tests {
 
     #[test]
     fn saved_auto_theme_opens_as_light_without_overwriting_preferences() {
-        let desktop = Fixture::new();
-        let dir = ensure_child_dir(&desktop.0, APP_FOLDER).unwrap();
+        let container = Fixture::new();
+        let dir = ensure_child_dir(&container.0, APP_FOLDER).unwrap();
         let path = dir.join("settings.axn2");
         let original = Settings {
             theme: "auto".into(),
@@ -1456,7 +1458,7 @@ mod tests {
         };
         let text = encode(&original, SETTINGS_TYPE, SETTINGS_LIMIT).unwrap();
         fs::write(&path, &text).unwrap();
-        assert_eq!(saved_display_in(&desktop.0), ("light".into(), "fr-CA".into()));
+        assert_eq!(saved_display_in(&dir), ("light".into(), "fr-CA".into()));
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         let loaded = read_settings_in(&dir).unwrap();
         assert_eq!(loaded.theme, "light");
@@ -1472,11 +1474,11 @@ mod tests {
     }
 
     #[test]
-    fn viewer_theme_is_read_only_and_uses_desktop_data() {
-        let desktop = Fixture::new();
-        assert_eq!(saved_display_in(&desktop.0).0, "light");
-        assert_eq!(fs::read_dir(&desktop.0).unwrap().count(), 0);
-        let child = desktop.0.join(APP_FOLDER);
+    fn viewer_theme_is_read_only_and_uses_account_data() {
+        let container = Fixture::new();
+        let child = container.0.join(APP_FOLDER);
+        assert_eq!(saved_display_in(&child).0, "light");
+        assert_eq!(fs::read_dir(&container.0).unwrap().count(), 0);
         fs::create_dir(&child).unwrap();
         let mut s = Settings {
             theme: "dark".into(),
@@ -1484,12 +1486,12 @@ mod tests {
             ..Settings::default()
         };
         write_settings_in(&child, &s).unwrap();
-        assert_eq!(saved_display_in(&desktop.0), ("dark".into(), "fr-CA".into()));
+        assert_eq!(saved_display_in(&child), ("dark".into(), "fr-CA".into()));
         s.theme = "unknown".into();
         write_settings_in(&child, &s).unwrap();
         let path = child.join("settings.axn2");
         let before = fs::read(&path).unwrap();
-        assert_eq!(saved_display_in(&desktop.0).0, "light");
+        assert_eq!(saved_display_in(&child).0, "light");
         assert!(matches!(load_from_directory(Ok(child)), SettingsLoad::Unreadable(_)));
         assert_eq!(fs::read(path).unwrap(), before);
     }

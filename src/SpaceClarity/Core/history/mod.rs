@@ -126,7 +126,7 @@ fn keep_latest<T>(v: &mut Vec<T>, limit: usize) {
     v.drain(..v.len().saturating_sub(limit));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn validate_document(text: &str) -> io::Result<()> {
     Journal::validated(storage::decode_doc(text, KIND, LIMIT)?).map(drop)
 }

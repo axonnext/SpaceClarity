@@ -13,8 +13,8 @@ use windows_sys::Win32::{
     Foundation::{ERROR_NO_TOKEN, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, LocalFree},
     Security::{
         Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-            SE_FILE_OBJECT, SetSecurityInfo,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
         },
         *,
     },
@@ -75,6 +75,27 @@ impl User {
     fn sid(&self) -> PSID {
         // SAFETY: aligned buffer populated by GetTokenInformation, kept alive by self.
         unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+}
+
+/// Use the effective token (including a verified impersonated account).
+/// Windows formats a SID using only ASCII digits, dashes and the S prefix.
+pub(super) fn account_key() -> io::Result<String> {
+    let user = User::current()?;
+    let mut raw = null_mut();
+    // SAFETY: the token owns a valid SID and the API returns a NUL-terminated
+    // string that must be released with LocalFree.
+    unsafe {
+        if ConvertSidToStringSidW(user.sid(), &mut raw) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0;
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+        let name = String::from_utf16(std::slice::from_raw_parts(raw, len));
+        LocalFree(raw.cast());
+        name.map_err(invalid)
     }
 }
 
@@ -176,6 +197,7 @@ fn private_acl(file: &File, user: &User, scope: Scope) -> io::Result<bool> {
     Ok(true)
 }
 
+#[cfg(test)]
 pub(super) fn directory(dir: &Path) -> io::Result<bool> {
     let handle = OpenOptions::new()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
@@ -192,6 +214,10 @@ pub(super) fn directory(dir: &Path) -> io::Result<bool> {
     private_acl(&handle, &User::current()?, Scope::DataRoot)
 }
 
+pub(super) fn private_owner_acl(file: &File) -> io::Result<bool> {
+    private_acl(file, &User::current()?, Scope::DataRoot)
+}
+
 /// The caller pins the parent chain and verifies the child again after
 /// pinning it. Never infer privacy from a successful create or a familiar name.
 pub(super) fn private_child(path: &Path, create: bool) -> io::Result<()> {
@@ -202,13 +228,7 @@ pub(super) fn private_child(path: &Path, create: bool) -> io::Result<()> {
         return Err(error);
     }
     let handle = OpenOptions::new()
-        .access_mode(
-            READ_CONTROL
-                | FILE_READ_ATTRIBUTES
-                | FILE_TRAVERSE
-                | FILE_LIST_DIRECTORY
-                | FILE_ADD_FILE,
-        )
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )

@@ -729,7 +729,7 @@
     ("Watched folder", "measurements.watched_folder"),
     ("Application", "settings.application"),
     ("Background checks", "settings.background_checks"),
-    ("Changes last until you exit. To save them, check that you can write to the spaceclarity folder on your Desktop.", "settings.session_only"),
+    ("Changes last until you exit. Check that you can write to your account folder inside SpaceClarity’s Data folder.", "settings.session_only"),
     ("Check caches weekly while the computer is idle", "settings.weekly_idle_check"),
     ("Check every", "settings.check_every"),
     ("Could not protect files.", "settings.protect_error"),

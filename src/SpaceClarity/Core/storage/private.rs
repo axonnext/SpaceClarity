@@ -32,17 +32,23 @@ fn with_policy<T>(
 ) -> io::Result<T> {
     // OW grants full control to the object's owner. SY grants it to LocalSystem.
     // P blocks inherited read permissions from a shared parent directory.
-    let sddl = if directory {
-        // Also protect descendants which are created without an explicit descriptor.
-        windows_sys::w!("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)")
+    // An elevated process can have the Administrators group as its default
+    // owner. Explicitly assign ownership to the account named by its token.
+    let account = super::privacy::account_key()?;
+    let dacl = if directory {
+        "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)"
     } else {
-        POLICY
+        "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
     };
+    let sddl: Vec<u16> = format!("O:{account}{dacl}")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let mut descriptor = null_mut();
-    // SAFETY: sddl is static and NUL-terminated. Windows allocates the descriptor.
+    // SAFETY: sddl is NUL-terminated and stays live. Windows allocates the descriptor.
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl,
+            sddl.as_ptr(),
             SDDL_REVISION_1,
             &mut descriptor,
             null_mut(),

@@ -368,7 +368,7 @@ pub(crate) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
 }
 
 #[cfg(windows)]
-pub(super) fn remove(file: &File, _path: &Path, _directory: bool) -> io::Result<()> {
+pub(crate) fn remove(file: &File, _path: &Path, _directory: bool) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::*;
     let data = FILE_DISPOSITION_INFO { DeleteFile: true };

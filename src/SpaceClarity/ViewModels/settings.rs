@@ -26,7 +26,7 @@ pub(super) fn apply_theme(w: &MainWindow, name: &str) {
 }
 
 pub(super) const SESSION_NOTICE: &str =
-    "Changes last until you exit. To save them, check that you can write to the spaceclarity folder on your Desktop.";
+    "Changes last until you exit. Check that you can write to your account folder inside SpaceClarity’s Data folder.";
 
 // A directory or file may remain busy beyond the short retries in storage.
 // Keep one deadline, never a snapshot of settings that could go stale.
