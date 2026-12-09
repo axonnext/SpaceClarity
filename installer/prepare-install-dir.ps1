@@ -4,6 +4,20 @@
 param([Parameter(Mandatory)][ValidateSet('Install', 'Repair', 'Remove')][string] $Mode)
 $ErrorActionPreference = 'Stop'
 
+function Get-UnsafeDirectoryRights([bool] $SystemDriveRoot, [bool] $ProgramDirectory) {
+    # On the Windows system volume root, block rights that can remove a child
+    # or change the root's permissions or owner. The root cannot be replaced
+    # like a subfolder and the live Windows tree keeps it nonempty.
+    $rights = 0x100C0040L # GENERIC_ALL, WRITE_DAC, WRITE_OWNER, FILE_DELETE_CHILD
+    if ($ProgramDirectory -or !$SystemDriveRoot) {
+        $rights = $rights -bor 0x40010110L # GENERIC_WRITE, DELETE, WRITE_ATTRIBUTES, WRITE_EA
+    }
+    if ($ProgramDirectory) {
+        $rights = $rights -bor 0x6 # FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY
+    }
+    return $rights
+}
+
 try {
     $path = [IO.Path]::GetFullPath($env:SPACECLARITY_SETUP_DEST).TrimEnd('\')
     if ($path -notmatch '^[A-Za-z]:\\' -or $path.Substring(2).Contains(':')) {
@@ -29,7 +43,8 @@ try {
         'S-1-5-32-544',   # Builtin Administrators
         'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
     )
-    function Confirm-Directory([IO.DirectoryInfo] $Directory, [bool] $ProgramFiles) {
+    $systemRoot = [IO.Path]::GetPathRoot([Environment]::SystemDirectory)
+    function Confirm-Directory([IO.DirectoryInfo] $Directory, [bool] $ProgramDirectory) {
         $Directory.Refresh()
         if (!$Directory.Exists -or ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Choose an existing parent folder without links or junctions: $($Directory.FullName)"
@@ -41,17 +56,16 @@ try {
         if ($acl.GetOwner($sid).Value -notin $trusted) {
             throw "A system administrator must own the chosen folder and its parents: $($Directory.FullName)"
         }
-        # Reject rights to replace this ancestor, delete its children, change
-        # its permissions or set its attributes. The application directory
-        # and its Languages subdirectory must also prevent ordinary file writes.
-        $unsafeRights = 0x500D0150L
-        if ($ProgramFiles) { $unsafeRights = $unsafeRights -bor 0x6 }
+        $systemDriveRoot = $null -eq $Directory.Parent -and $Directory.FullName -eq $systemRoot
+        $unsafeRights = Get-UnsafeDirectoryRights $systemDriveRoot $ProgramDirectory
         foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+            $blocked = [int64] $rule.FileSystemRights -band $unsafeRights
             if ($rule.AccessControlType -eq 'Allow' -and
                 !($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
                 $rule.IdentityReference.Value -notin $trusted -and
-                ([int64] $rule.FileSystemRights -band $unsafeRights)) {
-                throw "Choose a protected program folder. This location grants other accounts write or removal rights: $($Directory.FullName)"
+                $blocked) {
+                throw ('Choose a protected program folder. {0} grants {1} the following permissions: {2} (blocked rights 0x{3:X8}).' -f
+                    $Directory.FullName, $rule.IdentityReference.Value, $rule.FileSystemRights, $blocked)
             }
         }
     }
