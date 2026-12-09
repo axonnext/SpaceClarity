@@ -15,6 +15,43 @@ $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsI
 if (!$admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or ![Environment]::Is64BitProcess) {
     throw 'The machine-wide installer requires a 64-bit elevated test process.'
 }
+function Test-InstallDirectoryRights([string]$HelperPath) {
+    # Exercise the production policy with synthetic ACEs. Never alter a drive's permissions.
+    $ast = [Management.Automation.Language.Parser]::ParseFile($HelperPath, [ref]$null, [ref]$null)
+    $policy = $ast.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-UnsafeDirectoryRights'
+    }, $true)
+    if (!$policy) { throw 'The installer directory permission policy is missing.' }
+    . ([scriptblock]::Create($policy.Extent.Text))
+    $masks = @(
+        (Get-UnsafeDirectoryRights $true $false)
+        (Get-UnsafeDirectoryRights $false $false)
+        (Get-UnsafeDirectoryRights $false $true)
+    )
+    # Expected rejection by role: Windows volume root, regular ancestor, application directory.
+    $cases = @(
+        @('ReadAndExecute',             $false, $false, $false),
+        @('CreateFiles',                $false, $false, $true),
+        @('CreateDirectories',          $false, $false, $true),
+        @('WriteAttributes',            $false, $true,  $true),
+        @('WriteExtendedAttributes',    $false, $true,  $true),
+        @('Delete',                     $false, $true,  $true),
+        @('DeleteSubdirectoriesAndFiles', $true,  $true,  $true),
+        @('ChangePermissions',           $true,  $true,  $true),
+        @('TakeOwnership',               $true,  $true,  $true)
+    )
+    foreach ($case in $cases) {
+        $rights = [int64]([Security.AccessControl.FileSystemRights]$case[0])
+        for ($i = 0; $i -lt $masks.Count; $i++) {
+            if ([bool]($masks[$i] -band $rights) -ne $case[$i + 1]) {
+                throw "Unexpected installer permission decision for $($case[0]) in directory role $i."
+            }
+        }
+    }
+    Write-Host 'PASS volume-root, ancestor and application directory permission checks'
+}
+Test-InstallDirectoryRights (Join-Path $PSScriptRoot '../../installer/prepare-install-dir.ps1')
 $appDir = Join-Path $env:ProgramFiles 'SpaceClarity'
 $programs = [Environment]::GetFolderPath('CommonPrograms')
 $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
