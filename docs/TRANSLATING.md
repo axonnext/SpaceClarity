@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Language files](../Languages) · [Illustrated offline tutorial](../Languages/SpaceClarity-Translation-Guide.html)
 
-You can translate a single button and see the result on the next launch. The application reads the `Languages` folder beside the executable. If you built SpaceClarity from source, that folder is normally `target\release\Languages`. A change to the copy in the repository only appears after you copy the updated file beside the running application.
+You can translate a single button and see the result on the next launch. The application reads the installed `Languages` folder, normally at `%ProgramFiles%\SpaceClarity\Languages`. Edit a working copy outside Program Files. Copy it into the installed Languages folder with administrator permission when you are ready to test. Keep your working copy as a backup for upgrades. If you built SpaceClarity from source, that folder is normally `target\release\Languages`. A change to the copy in the repository only appears after you copy the updated translation into the build’s `Languages` folder.
 
 ## Try a German translation
 
@@ -53,6 +53,6 @@ For an unusable entry, SpaceClarity checks the editable English file and then it
 
 ## Including a language in a release
 
-A translator can test a new language locally without a rebuild. To include it in every portable package, add the file to the repository’s [Languages folder](../Languages) and update the file lists in the [build workflow](../.github/workflows/windows.yml), [signing workflow](../.github/workflows/sign-windows.yml), [release verifier](../.github/workflows/verify-release.ps1) and [release input tests](../tests/check-release-inputs.ps1). Keep the expected file counts and [signing notes](../packaging/SIGNING.md) in step.
+A translator can test a new language locally without a rebuild. To ship it with the Windows installer, add it to the repository’s [Languages folder](../Languages) and to the language payload in the [installer sources](../installer). Update any corresponding file list and count used in the [Windows checks](../.github/workflows/windows.yml).
 
 For the illustrated walkthrough, open `Languages\SpaceClarity-Translation-Guide.html` in your browser after downloading the project. The page includes the German practice file and works offline.

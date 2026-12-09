@@ -74,7 +74,7 @@ The bundled report contains fictional cleanup findings and a drive map. You can 
 
 | Saved report location | Standalone viewer |
 | --- | --- |
-| [![Report Saved popup showing the report filename, folder and Close button.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
+| [![Report Saved shows a Disk Atlas report in the spaceclarity folder on the Demo user’s Desktop.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
 
 | Scan report | Settings document |
 | --- | --- |
@@ -132,7 +132,7 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | Protect existing files | Session-only settings |
 | --- | --- |
-| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice above Settings explains that changes last until exit. The preference controls remain available.](10b-settings-session.png)](10b-settings-session.png) |
+| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to the spaceclarity folder on your Desktop.](10b-settings-session.png)](10b-settings-session.png) |
 
 | About in light mode | About in dark mode |
 | --- | --- |
