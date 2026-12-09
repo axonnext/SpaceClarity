@@ -100,30 +100,121 @@ $reportedVersion = & $app --version | Out-String
 if ($LASTEXITCODE -ne 0 -or $reportedVersion.Trim() -ne "SpaceClarity $Version") {
     throw "Installed application returned an unexpected version: $reportedVersion"
 }
-$reportName = "ci-$([guid]::NewGuid()).axn2"
-$desktop = [Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')
-$report = Join-Path $desktop "spaceclarity/$reportName"
-& $app --scan-report $reportName --demo | Out-Host
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report -PathType Leaf)) {
-    throw 'The installed application did not save its demo report in the user data folder.'
+# Run the installed application as real standard users. An elevated runner alone
+# cannot verify directory access for the people who will actually use the app.
+function Test-UserData([pscredential]$Account, [ValidateSet('Fresh','Legacy','Installed','Removed')][string]$Phase, [Security.Principal.SecurityIdentifier]$PeerSid) {
+    $check = {
+        param([string]$Phase, [string]$PeerSid)
+        $ErrorActionPreference = 'Stop'
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ([Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'Expected a standard user.'
+        }
+        $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'SpaceClarity'
+        $app = Join-Path $dir 'spaceclarity.exe'
+        $data = Join-Path $dir ('Data\' + $identity.User.Value)
+        $report = Join-Path $data 'ci-report.axn2'
+        $reference = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'ci-report.sha256'
+        $desktop = [Environment]::GetFolderPath('DesktopDirectory', 'Create')
+        $legacy = Join-Path $desktop 'spaceclarity'
+        if ($Phase -in 'Fresh','Legacy') {
+            if (Test-Path -LiteralPath $legacy) { throw 'The new account already has a Desktop data folder.' }
+            if ($Phase -eq 'Legacy') {
+                $acl = [Security.AccessControl.DirectorySecurity]::new()
+                $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)')
+                $null = [IO.Directory]::CreateDirectory($legacy, $acl)
+                $oldReport = Join-Path $legacy 'ci-previous.axn2'
+                $sample = Join-Path $dir 'demo-sample_report.axn2'
+                [IO.File]::WriteAllBytes($oldReport, [IO.File]::ReadAllBytes($sample))
+                $previousHash = (Get-FileHash -LiteralPath $oldReport).Hash
+            }
+            & $app --scan-report ci-report.axn2 --demo | Out-Host
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report -PathType Leaf)) {
+                throw "The installed application could not save a standard user's report in $data."
+            }
+            [IO.File]::WriteAllText($reference, (Get-FileHash -LiteralPath $report).Hash)
+            if ($Phase -eq 'Legacy') {
+                $moved = Join-Path $data 'ci-previous.axn2'
+                if ((Get-FileHash -LiteralPath $moved).Hash -ne $previousHash) { throw 'Legacy report changed during migration.' }
+            }
+        }
+        if (Test-Path -LiteralPath $legacy) { throw "Unexpected Desktop data folder after $Phase." }
+        $dataRoot = Join-Path $dir 'Data'
+        if ($identity.User.Value -notin @(Get-ChildItem -LiteralPath $dataRoot -Directory -Name)) {
+            throw 'The account data folder is missing from the Data listing.'
+        }
+        if ($PeerSid) {
+            $peerFile = Join-Path $dataRoot "$PeerSid\ci-report.axn2"
+            try {
+                [IO.File]::OpenRead($peerFile).Dispose()
+                throw "An account could read another account's report."
+            } catch [UnauthorizedAccessException] {
+                # The installed Data folder is browsable; each account's records are private.
+            }
+        }
+        if ((Get-FileHash -LiteralPath $report).Hash -ne [IO.File]::ReadAllText($reference)) {
+            throw "Report contents changed after $Phase."
+        }
+        if ($Phase -eq 'Installed') {
+            $testName = 'ci-write-' + [guid]::NewGuid().ToString('N') + '.axn2'
+            & $app --scan-report $testName --demo | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Could not save a new report after reinstalling.' }
+            Remove-Item -LiteralPath (Join-Path $data $testName)
+        }
+        if ($Phase -ne 'Removed') {
+            & $app --compare $report $report | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Could not reopen the installed report.' }
+        }
+    }
+    # Windows PowerShell loads the alternate user's profile and known folders.
+    $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("& { $check } '$Phase' '$PeerSid'"))
+    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $process = Start-Process -FilePath $shell -Credential $Account -LoadUserProfile -NoNewWindow -PassThru -Wait `
+        -WorkingDirectory $env:SystemRoot -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand',$command
+    if ($process.ExitCode -ne 0) { throw "Standard-user check $Phase failed with exit code $($process.ExitCode)." }
 }
-& $app --compare $report $report | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'The installed application could not reopen the saved report.' }
-$reportHash = (Get-FileHash -LiteralPath $report).Hash
-$marker = Join-Path $appDir 'user-owned-ci-marker.txt'
-[IO.File]::WriteAllText($marker, 'preserve across reinstall and uninstall')
-Run-Setup $setupPath
-if ((Get-FileHash -LiteralPath $report).Hash -ne $reportHash -or !(Test-Path -LiteralPath $marker)) {
-    throw 'Reinstallation removed or changed user files.'
+
+function Remove-TestInstallation {
+    Run-Setup $uninstall
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ((Test-Path -LiteralPath $uninstall) -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+    }
+    foreach ($removed in @($registration, $shortcut, $uninstallShortcut, $desktopShortcut, $uninstall, $app) + @($assets | ForEach-Object { Join-Path $appDir $_ })) {
+        if (Test-Path -LiteralPath $removed) { throw "Uninstaller left an owned entry: $removed" }
+    }
 }
-Run-Setup $uninstall
-$deadline = [DateTime]::UtcNow.AddSeconds(30)
-while ((Test-Path -LiteralPath $uninstall) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
-foreach ($removed in @($registration, $shortcut, $uninstallShortcut, $desktopShortcut, $uninstall, $app) + @($assets | ForEach-Object { Join-Path $appDir $_ })) {
-    if (Test-Path -LiteralPath $removed) { throw "Uninstaller left an owned entry: $removed" }
+
+$accounts = @{}
+$created = @()
+$peer = $null
+try {
+    foreach ($scenario in 'Fresh','Legacy') {
+        $name = 'sc-ci-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+        $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'Az!9') -AsPlainText -Force
+        $user = New-LocalUser -Name $name -Password $password
+        $created += $user
+        $usersGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        if ($user.SID.Value -notin (Get-LocalGroupMember -SID $usersGroup).SID.Value) {
+            Add-LocalGroupMember -SID $usersGroup -Member $user
+        }
+        $accounts[$scenario] = [pscredential]::new("$env:COMPUTERNAME\$name", $password)
+        Test-UserData $accounts[$scenario] $scenario $peer
+        $peer = $user.SID
+    }
+    $marker = Join-Path $appDir 'user-owned-ci-marker.txt'
+    [IO.File]::WriteAllText($marker, 'preserve across repair and uninstall')
+    Run-Setup $setupPath
+    Test-UserData $accounts.Fresh Installed
+    Remove-TestInstallation
+    if (!(Test-Path -LiteralPath $marker)) { throw 'Uninstallation removed an unrelated file.' }
+    Test-UserData $accounts.Fresh Removed
+    Remove-Item -LiteralPath $marker
+    # Setup must accept the retained Data folder at the original installation path.
+    Run-Setup $setupPath
+    foreach ($account in $accounts.Values) { Test-UserData $account Installed }
+    Remove-TestInstallation
+} finally {
+    foreach ($user in $created) { Remove-LocalUser -SID $user.SID }
 }
-if ((Get-FileHash -LiteralPath $report).Hash -ne $reportHash -or !(Test-Path -LiteralPath $marker)) {
-    throw 'Uninstallation removed or changed user files.'
-}
-Remove-Item -LiteralPath $report, $marker
-Write-Host 'PASS installation, installed payload, version, report, reinstall and uninstall'
+Write-Host 'PASS installation, standard-user storage, Desktop migration, repair, uninstallation and reinstallation'
