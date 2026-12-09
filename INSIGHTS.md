@@ -78,7 +78,7 @@ A process can overwrite existing bytes or write to a device or network. Even a h
 
 ## Local data and controls
 
-The portable application keeps all its documents and exported result cards in the portable folder, either beside `spaceclarity.exe` or in its `Data` subfolder. Private Windows permissions are optional. See [Storage and privacy](README.md#storage-and-privacy) for how the active folder is chosen. If storage is unavailable, session-only preferences expire on exit. No files move there automatically from another copy. Close the application before copying the folder to another location.
+SpaceClarity keeps settings, history, reports and exported result cards in `Desktop\spaceclarity` for the Windows account using the app. See [Storage and privacy](README.md#storage-and-privacy). If the data folder is unavailable, session-only preferences expire on exit. To back up your documents, exit the app and copy the data folder.
 
 To read a saved history or installation document, open its `.axn2` file in **Reports**. The in-app viewer shows plain text. Viewing a file leaves the original document and your current preferences unchanged.
 
@@ -88,4 +88,4 @@ Open **Insights → Rewind → History** to set retention to off, 7, 30, 90 or 3
 * `installations.axn2` holds the latest 12 installation comparisons with up to 160 changed locations per session. Live process readings stay in memory.
 * Clearing drive history leaves saved reports and installation summaries intact. These files can include local paths. Check them before sharing.
 
-Both standard and administrator sessions can save history. SpaceClarity uses the verified desktop account’s ordinary permissions when available. Otherwise the account running this copy handles portable saves. Demo data and external report viewing do not write live history. Each document starts with `axondoc{` and uses a separate document type. The app reads and writes these files with the pinned crates.io release of `serde_axon` 1.2.0. Opening a saved document cannot authorise cleanup.
+Both standard and administrator sessions can save history. SpaceClarity uses the verified desktop account’s ordinary permissions when available. Otherwise the account running SpaceClarity saves its own reports and history. Demo data and external report viewing do not write live history. Each document starts with `axondoc{` and uses a separate document type. The app reads and writes these files with the pinned crates.io release of `serde_axon` 1.2.0. Opening a saved document cannot authorise cleanup.

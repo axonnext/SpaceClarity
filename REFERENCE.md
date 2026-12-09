@@ -2,7 +2,7 @@
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
-This reference describes the portable test package. For a downloaded copy of the source, start with the [Windows build instructions](README.md#build-from-source). Earlier version notes describe behaviour at the time of each change.
+This reference describes the Windows installation. For a downloaded copy of the source, start with the [Windows build instructions](README.md#build-from-source). Earlier version notes describe the behaviour at the time of each change.
 
 SpaceClarity shows what occupies a Windows drive and lets you review cleanup actions before anything is deleted. The scanner, cleanup engine, report handling and Windows integration are written in Rust. Slint compiles the [window](src/SpaceClarity/MainWindow) and [control](src/SpaceClarity/Controls) definitions into Rust at build time and draws the desktop window with its software renderer.
 
@@ -10,11 +10,11 @@ SpaceClarity shows what occupies a Windows drive and lets you review cleanup act
 
 Choose **About → Open Help** to open the [illustrated guide](SpaceClarity-Help.html) in your default browser. The guide works offline. Select any screenshot to enlarge it.
 
-SpaceClarity is a private, portable test build. Each test cycle starts with fresh data. Extract the ZIP into a writable folder on 64-bit Windows 10 or 11. You can use a local drive without NTFS permissions, including an exFAT drive. Keep `spaceclarity.exe`, the `Languages` folder, `SpaceClarity-Help.html`, [demo-sample_report.axn2](demo-sample_report.axn2), `ThirdParty.txt`, `LICENSE` and `GPLv3.html` together. Run the executable as a standard user. For a fictional session, run `spaceclarity.exe --demo`.
+Run `SpaceClarity-0.14.5-Windows-x64-Setup.exe` and approve the administrator prompt. Setup installs the app for all accounts in `%ProgramFiles%\SpaceClarity` by default. It creates a desktop shortcut and a Start menu folder with application and uninstaller shortcuts. [Installation instructions and downloads](README.md#install-on-windows).
 
-This portable build saves settings, history, reports, text copies and exported result cards beside the executable or in the `Data` subfolder of that same directory. See [Storage and privacy](#storage-and-privacy) for how the app chooses between them. Before moving this copy, turn off **Start with Windows**. Exit SpaceClarity completely, including the tray icon, and copy the whole folder. You can enable startup again from the new location. If the folder is read-only, choose a writable location before starting the app.
+Settings, history, reports, text copies and exported result cards go in `Desktop\spaceclarity` for the current account. Uninstall SpaceClarity through Windows Settings to remove the application files. Your Desktop data stays available. See [Storage and privacy](#storage-and-privacy).
 
-**Private test build — deliberately unsigned.** Windows may display an unknown publisher. The publisher has reserved production signing for reviewed distribution candidates. Read [why private builds are unsigned](packaging/SIGNING.md#why-private-test-builds-are-unsigned) for the limitations of the checksum list and the checks required before distribution. Native Windows testing is still outstanding.
+The Windows workflow produces an unsigned test installer. Published releases use the protected signing workflow. See [Build and signing notes](packaging/SIGNING.md).
 
 ## Licence
 
@@ -32,7 +32,7 @@ SpaceClarity uses **major.minor.bugfix**. Major releases advance the first numbe
 
 The [entry point](src/SpaceClarity/main.rs) now loads the four modules directly from their own folders. The [core](src/SpaceClarity/Core/mod.rs) can run independently of Slint. The [view models](src/SpaceClarity/ViewModels/mod.rs) pass decisions from the [desktop window](src/SpaceClarity/MainWindow/mod.rs) to the engine. The [controls](src/SpaceClarity/Controls/mod.rs) render the spinner and result card. The 21 named Windows checks use the new module paths.
 
-To test this build separately, extract it into its own writable folder. Open **About** and check that the version reads **0.14.5**. You can explore a simulated session with `spaceclarity.exe --demo`.
+Use a disposable Windows account to test separately from your own settings and reports. Open **About** to check that the version reads **0.14.5**. Use `spaceclarity.exe --demo` to explore a simulated session.
 
 ## What changed in 0.14.4
 
@@ -60,7 +60,7 @@ The licence label beside the version in **About** and the licence link in the of
 
 ## What changed in 0.13.3
 
-The licence appears beside the version in **About**. The portable package includes the full GPLv3 text in `LICENSE`.
+The licence appears beside the version in **About**.
 
 ## What changed in 0.13.2
 
@@ -90,7 +90,7 @@ Version 0.12.0 added **Français (Canada)** to **Settings → Application → La
 
 Version 0.11.0 added an appearance selector that lets you switch modes without restarting SpaceClarity. [Version 0.12.3](#what-changed-in-0123) removed automatic switching.
 
-The first normal launch creates `settings.axn2` in the [portable data folder](#storage-and-privacy) if the file is missing and the folder is writable. You don’t have to change a switch first. Recycling starts on for selected downloads and eligible AppData leftovers. [Settings and background checks](#settings-and-background-checks) explains which controls depend on other choices.
+The first normal launch creates `settings.axn2` if the file is missing and the folder is writable. You don’t have to change a switch first. Recycling starts on for selected downloads and eligible AppData leftovers. [Settings and background checks](#settings-and-background-checks) explains which controls depend on other choices.
 
 ## What changed in 0.10.7
 
@@ -115,7 +115,7 @@ In **Reports**, choose **Open Report** to browse for a file. Once you open it, t
 
 ## What changed in 0.10.2
 
-* **Settings.** The storage location notice has moved to the [offline help](SpaceClarity-Help.html#files). The portable folder selection and existing files are unchanged. Settings still warns when changes can last only for this session or when other accounts might have access. [Protect Existing Files](docs/10a-settings-data.png) remains available where Windows supports file permissions.
+* **Settings.** The storage location notice has moved to the [offline help](SpaceClarity-Help.html#files). Settings still warns when changes can last only for this session or when other accounts might have access. [Protect Existing Files](docs/10a-settings-data.png) remains available where Windows supports file permissions.
 * **App icon.** The magnifying-glass handle is now a lighter teal in the app, Windows icons and offline help.
 
 ## What changed in 0.10.1
@@ -140,11 +140,10 @@ SpaceClarity now uses the circular five-colour magnifying glass throughout the a
 
 ## What changed in 0.9.0
 
-* **Settings and Reports.** You can edit preferences and save scan reports automatically in standard and administrator sessions. The account used for saving needs write access to the portable folder or its Data subfolder.
+* **Settings and Reports.** You can edit preferences and save scan reports automatically in standard and administrator sessions.
 * **Install Tracker and Live Activity.** Both work in administrator sessions. After recording the baseline, Install Tracker asks before launching the selected installer with administrator rights. Choose **No** to leave the installer closed.
 * **Cleanup.** Old Installers included subfolders of Downloads from 0.9.0 through 0.10.0. Unverified App Folders are available for manual selection with a warning. A standard scan shows readable Windows leftovers with their checkboxes clear.
 * **Disk Atlas and Document Viewer.** Biggest Files lists the measured files in size order, including those below the previous top 40. The map can retain more than 400,000 folder rows. This release added support for opening and saving AXON Next reports larger than 64 MiB. Larger reports take more memory, disk space and time to process.
-* **Portable storage.** SpaceClarity can save in a writable shared folder even when Windows cannot provide private file permissions. Check who has access before storing sensitive paths there.
 
 ## Features added in 0.8.0
 
@@ -152,13 +151,12 @@ SpaceClarity now uses the circular five-colour magnifying glass throughout the a
 * **Whole AppData folders** go to the Recycle Bin as one item when recycling is enabled. Check the entire folder before selecting it. To recover a recycled folder, select it in the Windows Recycle Bin and choose **Restore**.
 * **Oversized items** have a separate Windows confirmation. Check the path and size. Choose **No** to keep the item. **Yes** authorises permanent removal of that item after another check. This cannot be undone.
 * **Restart as Administrator** lets Windows grant access to additional locations. Where SpaceClarity can verify the same signed-in desktop account, its personal files are scanned with ordinary permissions. See [Review Windows Leftovers](#review-windows-leftovers).
-* **Windows verification** is available separately from the app. Follow the [Windows test instructions](docs/WINDOWS-VERIFICATION.md) to run the named tests with the included console executable. They require no Rust installation.
 
 ## Features added in 0.7.0
 
 * **Read an AXON Next document.** Version 0.7.0 introduced the formatted Document view for reports, settings and history alongside searchable tables and comparisons. Version 0.10.0 opens [Plain Text](#read-and-compare-reports) first.
 * **Save a text copy.** Version 0.7.0 added dated `.txt` copies of reports and maps. In 0.10.0, use **Save Text Copy** in **Reports**. The [command line](#command-line) also accepts a new text filename of your choice.
-* **Start at sign-in.** In **Settings**, enable **Start with Windows** to open this copy in the tray when you sign in. This is optional and starts off. Turn it off before moving the app.
+* **Start at sign-in.** In **Settings**, enable **Start with Windows** to open SpaceClarity in the tray when you sign in. This is optional and starts off.
 * **Review older AppData folders.** Expand [Leftover App Folders](docs/04d-appdata.png) and check the last change date, location and contents. The scanner also shows file ages for downloads. In 0.9.0 the **Unverified App Folders** category also supports manual selection.
 * **Check game launcher caches.** Version 0.7.0 added launcher cache layouts that excluded account data, saved games and credentials. [Version 0.10.1](#what-changed-in-0101) expanded Steam and Epic web cache cleanup to include cookies and saved sessions.
 
@@ -179,7 +177,7 @@ SpaceClarity now uses the circular five-colour magnifying glass throughout the a
 
 If Windows asks for a different account or SpaceClarity cannot verify the signed-in desktop user, the administrator scan covers only Windows locations. Reopen normally to scan your personal files. **Previous Windows Installation** and **Hibernation** remain separate options in ordinary scans. Windows handles removal of the previous installation through Storage settings.
 
-When the signed-in desktop account matches the verified administrator session, SpaceClarity uses ordinary user permissions for personal files and portable saves. Otherwise the account running this copy handles settings, history and reports. Personal cleanup and weekly personal cache checks require a verified desktop account. Windows checks each proposed removal against the permissions on that file.
+When the signed-in desktop account matches the verified administrator session, SpaceClarity uses ordinary user permissions for personal files, settings and reports. Otherwise the account running SpaceClarity handles settings, history and reports. Personal cleanup and weekly personal cache checks require a verified desktop account. Windows checks each proposed removal against the permissions on that file.
 
 ## Earlier changes in 0.6.0
 
@@ -237,14 +235,6 @@ Choose [Review Cleanup](docs/04c-empty-bin.png) to check the selected bin items 
 
 Saved reports omit individual bin entries. Saved reports and demo sessions cannot delete anything from your real Recycle Bin. An administrator session can work with the signed-in user’s bin only after the desktop account is verified.
 
-## Historical folder permissions in 0.3.15
-
-The 0.3.15 release tried to create a protected `Data` directory if the executable’s folder did not have private permissions. On some otherwise writable drives, the app could still use only temporary preferences. Version 0.9.0 checks whether Windows can actually write the files. See [Storage and privacy](#storage-and-privacy) for the current behaviour.
-
-If neither location accepts writes, the [session notice](docs/10b-settings-session.png) explains that changes expire on exit. An unreadable settings document still requires confirmation before replacement.
-
-To check persistence, start the app normally, change **Send Downloads and Eligible AppData Leftovers to the Recycle Bin**, exit fully including the tray icon, and reopen the same executable. Verify the switch before any cleanup. No scan or deletion is needed.
-
 ## Changes in 0.3.14
 
 Version 0.3.14 changed how cleanup, Install Tracker and Space Rewind handle files and saved reports. Native Windows testing was still outstanding.
@@ -266,7 +256,7 @@ The build also checks the interface graphics before compiling the application.
 
 Version 0.3.12 limited Windows caches, dumps and error reports to inspection at both privilege levels. Version 0.6.1 supersedes that restriction for reviewed files. Windows.old still opens Windows Storage and the hibernation control stays separate.
 
-The app checks the portable folder’s permissions. **Settings → Protect Existing Files** can restrict access to recognised documents in the same folder, after confirmation. Live Activity continues from the first deferred process when a reading runs over budget. The application update client has been removed.
+**Settings → Protect Existing Files** can restrict access to recognised documents after confirmation. Live Activity continues from the first deferred process when a reading runs over budget. The application update client has been removed.
 
 ## Earlier changes in 0.3.11
 
@@ -310,7 +300,7 @@ SpaceClarity uses the computer’s local time zone for both manual and automatic
 
 The top navigation uses outlined buttons with icons and labels. The active page has a solid teal button. Narrow windows make room for the labels by hiding icons when necessary.
 
-Choose **Reports → Open Report** and select `demo-sample_report.axn2` beside the executable to explore a fictional scan.
+Choose **Reports → Open Report** and select `demo-sample_report.axn2` in the installation folder to explore a fictional scan.
 
 ## English interface in 0.3.2
 
@@ -349,9 +339,9 @@ Select **Insights** to switch between the eight views. To see them with fictiona
 4. Choose **Review Cleanup**. Read the [confirmation list](docs/04b-confirm.png), including the actions for permanent deletion, recycling and opening another application. Choose **Cancel** to revise the selection or **Clean Selected Items** to proceed.
 5. Follow the [cleanup progress](docs/06-cleaning.png). Quick cleanups take about five seconds. **Stop Cleanup** stops further work where possible. Changes already made stay in effect. The [finished screen](docs/06b-cleanup-complete.png) stays open until you choose **View Cleanup Results**.
 6. Check [Cleanup Results](docs/07-done.png). If anything was skipped, choose [View Skipped Items](docs/07b-skipped-items.png) to see what happened and whether another attempt makes sense. A file in use may be removable after you close its app. Leave protected items alone. Choose **Scan Again** to check what is still eligible and review the new selection before confirming. The list does not delete or retry anything.
-7. Choose **Preview Result Card** to copy the [PNG receipt](docs/08-share-card.png) or save a dated copy in the active portable data folder. The card contains totals and drive capacity readings. It omits usernames, paths and the private list of skipped items.
+7. Choose **Preview Result Card** to copy the [PNG receipt](docs/08-share-card.png) or save a dated copy in the Desktop data folder. The card contains totals and drive capacity readings. It omits usernames, paths and the private list of skipped items.
 
-If SpaceClarity cannot identify the Windows scan locations or verify the portable folder, the scan stops and shows an error. Failed or cancelled scans skip the summary.
+If SpaceClarity cannot identify the Windows scan locations or verify the application folder, the scan stops and shows an error. Failed or cancelled scans skip the summary.
 
 For a broader view, open [Disk Atlas](docs/05-space-map.png). Choosing a different drive starts a map. For the current drive, select **Map Drive** or **Rescan**. Browse folder totals and inspect all measured files across the drive, largest first. For an individual folder, select **Files in This Folder** to see its own files. You can copy paths and open live local folders in Explorer. Logical totals count a hard-linked file once per path. [Scan Details](docs/05c-scan-details.png) explains any gaps.
 
@@ -373,7 +363,7 @@ For ordinary file cleanup, SpaceClarity rechecks the identity, location, length 
 
 **Read-only cache files.** By default, read-only files are excluded. In Settings, turn on **Include Read-Only Files in Rebuildable Caches** and scan again from Home. This only applies to designated browser, webview and graphics caches. Locations with read-only files start unchecked. The confirmation shows how many read-only files you selected. Deletion is permanent. If Windows does not support the operation, or the file has changed, SpaceClarity skips it. It never clears the read-only attribute as a fallback. Downloads, saved app data, temporary files and all seven Windows locations keep their read-only protection.
 
-**Leftover App Folders.** SpaceClarity compares installed app names and locations with folders on disk. It can offer unmatched folders under Local, LocalLow and Roaming AppData that contain at least 50 MiB and have been untouched for at least 90 days. A portable app may still use one. Check the displayed age, open the folder in Explorer and back up any settings, saved games or other personal data you need. These folders start unchecked and require manual selection.
+**Leftover App Folders.** SpaceClarity compares installed app names and locations with folders on disk. It can offer unmatched folders under Local, LocalLow and Roaming AppData that contain at least 50 MiB and have been untouched for at least 90 days. An unregistered application may still use one. Check the displayed age, open the folder in Explorer and back up any settings, saved games or other personal data you need. These folders start unchecked and require manual selection.
 
 **Choose a destination before cleanup.** In Settings, **Send Downloads and Eligible AppData Leftovers to the Recycle Bin** starts on. SpaceClarity sends selected downloads and whole eligible AppData folders to the bin. If you switch it off, cleanup permanently deletes the reviewed files in those categories. If the reviewed folder contents change before handoff, the folder is skipped. Windows Leftovers and other cleanup actions keep their own rules.
 
@@ -385,7 +375,7 @@ The receipt separates permanently removed bytes, files moved to the Recycle Bin,
 
 ## Read and compare reports
 
-1. In [Reports](docs/09-scan-reports.png), select **Open Report** and choose a file. To try the bundled report, select [demo-sample_report.axn2](demo-sample_report.axn2) beside the executable. Use **Saved Reports** for your own saved scans and maps.
+1. In [Reports](docs/09-scan-reports.png), select **Open Report** and choose a file. To try the bundled report, select [demo-sample_report.axn2](demo-sample_report.axn2) in the installation folder. Use **Saved Reports** for your own saved scans and maps.
 2. **View Reports** opens with **Plain Text** selected. SpaceClarity displays the contents without markup. Scroll through it, select a passage, or use **Copy Text** to copy the text. For long documents, use the page controls to move between pages and **Copy Page** to copy only the current page.
 3. Choose **Document** for a formatted view. Search **Cleanup Candidates** for cleanup findings. For a drive map, use **Folders** or **Largest Files**. The viewer shows tabs and totals only for the data in the report. The bundled example includes both kinds of data. Select a row to see and copy its full path.
 4. Choose **Close Report** when you’re finished. For [settings, history and other documents](docs/09b-document.png), choose **Close**. Reading settings does not apply them. The original file stays intact.
@@ -413,7 +403,7 @@ You can read the entire document in SpaceClarity without saving a copy. Once a r
 * **Save Report** creates another `.axn2` copy of the open scan report. The original stays intact. The `created` field records the instant of the scan. Saving a copy changes the time in the filename only.
 * **Save Text Copy** writes a readable `.txt` copy of the open document for use outside SpaceClarity. Check for private paths and account details before sharing either format.
 
-SpaceClarity saves copies in the [active portable data folder](#storage-and-privacy). The original scan time stays in the report.
+SpaceClarity saves copies in the [Desktop data folder](#storage-and-privacy). The original scan time stays in the report.
 
 ### Report filenames
 
@@ -439,9 +429,9 @@ A normal launch creates a missing `settings.axn2` with the initial preferences b
 
 SpaceClarity uses [serde_axon 1.2.0](https://crates.io/crates/serde_axon/1.2.0) from crates.io for settings and scan reports. `Cargo.lock` pins the package and registry checksum.
 
-SpaceClarity first looks for existing settings in a usable `Data` directory, then beside the executable. Without existing settings it reuses a usable `Data` directory. In a shared folder it tries to create a private `Data` directory when the drive supports it. Otherwise it uses the executable’s own folder if writable. SpaceClarity stays inside its own directory and leaves existing files and folder permissions in place. It never redirects saves to AppData, the Desktop or the process’s working directory.
+SpaceClarity uses the Windows Desktop location for the current account and stores user documents in a subfolder named `spaceclarity`. Open Desktop in Explorer to find it, including when Windows has redirected your Desktop. To back up settings and history, exit the app and copy this folder. The installed `Languages` directory, offline help and bundled report stay in the installation folder.
 
-Choosing a private folder is optional. On a shared drive, other people with access might read or alter your reports, settings or executable. Use a location you trust before launching the app with administrator rights. Files on FAT or exFAT cannot have individually protected Windows permissions. A drive that is full, read-only or disconnected can still prevent a save.
+Reports can contain private file paths. Review who has access to your Desktop, especially if it is shared or synced. A full drive, an unavailable Desktop or restricted write permissions can prevent a save.
 
 Copying documents can change their permissions. On drives with Windows file permissions, choose **Settings → Protect Existing Files**, read the scope and confirm with **Protect Files**. This checks settings, both history files and automatically named scan and map reports in the active data directory only. It skips linked, offline, invalid, inaccessible and other users’ files. The result counts changed and skipped documents. Already protected files need no change. The tool leaves the folder permissions, document contents, custom filenames, bundled example and all other directories alone.
 
@@ -465,7 +455,7 @@ created: ^2026-12-05T17:54:48-06:00
 
 Scan reports have a specific document type and schema. You can also read [settings and history](docs/09b-document.png) in **View Reports**. Choose **Close** to leave that view. **Saved Reports** excludes the bundled document and the three files containing private application state. **Open Report** can read a report from another location without changing the original.
 
-Scan reports save automatically in ordinary and administrator sessions when the portable data directory is writable. Demo preferences stay in memory. Reports and history can include personal folder names and paths. Review them before sharing or share just the result card.
+Scan reports save automatically in ordinary and administrator sessions when the Desktop data folder is writable. Demo preferences stay in memory. Reports and history can include personal folder names and paths. Review them before sharing or share just the result card.
 
 ## Settings and background checks
 
@@ -479,7 +469,7 @@ Under **Application → Appearance**, choose **Light** (the default) or **Dark**
 
 **Which controls can I use?** An off switch can still be clicked. The tray, startup, read-only cache cleanup, low-space notifications and weekly checks start off. **Below** and **Check Every** start at 10 GiB and 30 minutes. You can change either value at any time. Changing them alone leaves notifications and the tray off. Turn on **Notify Me When the System Drive Is Low on Space** when you’re ready to receive alerts. **Pause Reminders for One Day** becomes available when either the low-space notification or the weekly check is on. Turning on either check also enables the tray.
 
-**Start with Windows** is available in both session types with writable settings. It applies to the account running SpaceClarity. If you entered credentials for a different administrator, check which account you intend to register. Enable it to register this copy under the current user’s `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. Windows starts the executable with `--background` at sign-in. This also enables the tray. A disabled Windows startup entry stays disabled until you enable it in **Windows Settings → Apps → Startup**. SpaceClarity leaves unrelated entries alone. Turn startup off before moving or removing the folder. The portable app has no installer or automatic updater.
+**Start with Windows** is available in both session types with writable settings. It applies to the account running SpaceClarity. If you entered credentials for a different administrator, check which account you intend to register. Enable it to register this copy under the current user’s `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. Windows starts the executable with `--background` at sign-in. This also enables the tray. A disabled Windows startup entry stays disabled until you enable it in **Windows Settings → Apps → Startup**. SpaceClarity leaves unrelated entries alone. Use Windows Settings to uninstall SpaceClarity. To install an update, exit the app and run the newer setup executable.
 
 - **Low space** checks the system drive every 30 or 60 minutes at a threshold of 1 to 500 GiB.
 - **Weekly cache review** requires a verified desktop account. It waits for five minutes of inactivity and AC power. It stops on activity, battery power or a five-minute timeout. It can remind you when it finds at least 1 GiB.
@@ -491,7 +481,7 @@ When periodic readings and low-space reminders are both on, a sufficiently relia
 
 Open [How to Translate SpaceClarity](Languages/SpaceClarity-Translation-Guide.html) to try a short German translation, check your progress and learn how to create your own language file.
 
-Open the `Languages` folder beside `spaceclarity.exe`. It stays there even if the app saves your settings in `Data`. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
+Open the installation’s `Languages` folder. Settings and reports are kept in a separate folder on your Desktop. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
 
 1. To change a translation, open its file in a UTF-8 text editor. To add a language, copy `en.axn2` to a new file in the same folder. For German, use `de.axn2`, set `code` to `"de"` and set `name` to `"Deutsch"`. You can add your name under `translator`.
 2. Keep `axondoc{` at the start, preserve the section and entry names and edit the text in quotation marks. Keep every `{}` placeholder where its value belongs. In `common.item_number`, for instance, `"Item {}"` could become `"Eintrag {}"`.
@@ -508,7 +498,7 @@ This test build contains no update client, release feed, or updater preferences.
 
 ## Command line
 
-Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo]` with a new `.axn2` or `.txt` output name. The command saves cleanup findings and maps the system drive by default. Supply `--map DIRECTORY` to change the mapping location. With `--demo`, both the findings and the map are fictional. For `--export-text`, give the path to an existing AXON Next document and a new `.txt` output name. A full output path must point inside the active portable data folder. SpaceClarity rejects other output directories, reserved document names and existing files. A bare output name always refers to this data folder, even if the command runs from elsewhere.
+Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo]` with a new `.axn2` or `.txt` output name. The command saves cleanup findings and maps the system drive by default. Supply `--map DIRECTORY` to change the mapping location. With `--demo`, both the findings and the map are fictional. For `--export-text`, give the path to an existing AXON Next document and a new `.txt` output name. A full output path must point inside the Desktop data folder. SpaceClarity rejects other output directories, reserved document names and existing files. A bare output name always refers to this data folder, even if the command runs from elsewhere.
 
 | Command | Result |
 | --- | --- |
@@ -541,7 +531,7 @@ The Windows build produces `target/release/spaceclarity.exe`. To cross-compile f
 cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
-On Linux, install the Fontconfig development files and pkg-config before building. For development on Linux, the demo and standalone report viewer can run from source. Only the Windows x64 release is shipped and supported. To try external translations during development, copy the entire `Languages` folder beside the executable in the build output directory. The screenshot command uses Slint’s `MinimalSoftwareWindow` to render the demo off screen without a Windows desktop.
+On Linux, install the Fontconfig development files and pkg-config before building. For development on Linux, the demo and standalone report viewer can run from source. Only the Windows x64 release is shipped and supported. For translation development, see the [translation guide](docs/TRANSLATING.md). The screenshot command uses Slint’s `MinimalSoftwareWindow` to render the demo off screen without a Windows desktop.
 
 ```sh
 cargo run --locked -- --demo
@@ -549,9 +539,9 @@ cargo run --locked -- --sample-report
 cargo run --locked -- --shots new-screenshots
 ```
 
-### Build a portable bundle
+### Build the Windows installer
 
-For a portable build, place the entire `Languages` folder, `SpaceClarity-Help.html`, `demo-sample_report.axn2`, `ThirdParty.txt`, `LICENSE` and `GPLv3.html` beside `spaceclarity.exe`. The [Windows build workflow](.github/workflows/windows.yml) assembles the notices from `notices/*.txt` and `assets/*-LICENSE.txt`. The [release signing guide](packaging/SIGNING.md) explains how to verify the publisher and checksums before first launch.
+Install NSIS 3.11 or newer. After building the release executable on Windows, run `.\installer\build.ps1` from the repository root. The resulting `target\installer\SpaceClarity-0.14.5-Windows-x64-Setup.exe` includes the program, the help pages, the bundled report, languages and licence files. See the [release signing guide](packaging/SIGNING.md) to verify a signed installer.
 
 ## Dependency changes in 0.2.3
 
@@ -561,29 +551,21 @@ Slint and its build tools now use 1.19.1. The Windows bindings share one version
 
 ### Verification for 0.14.5
 
-The Windows x64 application and its verification tools were cross-compiled from the reorganised source with Rust 1.101.0-nightly (c980177d8) and MinGW-w64. The application uses the optimised release profile. The Linux run passed 306 unit tests and one command-line integration test, including the simulated scan, selection, confirmation and report workflow. The standalone verifier’s self-test also passed. The [Windows checks](docs/WINDOWS-VERIFICATION.md) cover the operating system features that still need a native test.
+The Windows workflow runs the native unit and CLI integration tests, builds the executable and packages the installer. Consult the [workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml) for the result of a specific commit. The [Windows checks](docs/WINDOWS-VERIFICATION.md) describe the interactive checks for the installed app.
 
 ### Verification for 0.14.4
 
-The Windows x64 application and verification executables were rebuilt from source with Rust 1.100.1 and MinGW-w64. The release build uses optimisation level 1 and 64 code generation units. The Slint interaction test covers the updated About layout at 880 × 620 and 1180 × 800 in both themes. It checks that the GPLv3 logo does nothing when clicked, the licence text opens the licence and **Open Help** opens the guide. Native Windows testing remains pending.
+The Slint interaction test covers the updated About layout at 880 × 620 and 1180 × 800 in both themes. It checks that the GPLv3 logo does nothing when clicked, the licence text opens the licence and **Open Help** opens the guide. Native Windows testing remains pending.
 
 ### Verification for 0.14.3
 
-The Windows x64 app and verification executables were built from source using Rust 1.100.1 and MinGW-w64. The portable build used the release profile with optimisation level 1 and 64 code generation units. The Slint interaction test checks the GPLv3 artwork in both themes at 880 × 620 and 1180 × 800. It clicks three points on the logo, then checks the licence text and Help button separately. The [manual checklist](docs/WINDOWS-VERIFICATION.md) covers the same controls on Windows. Native Windows testing remains pending.
-
-### Verification for 0.14.2
-
-The portable package uses the existing unsigned 0.14.1 Windows executables. The application and UI test executable now reference the supplied PNG in a read-only data section. The version information and executable checksums were updated directly. A source build uses the same PNG through the existing Slint image reference. The [Windows checklist](docs/WINDOWS-VERIFICATION.md) covers the About screen in both themes. Native Windows testing is pending.
-
-### Verification for 0.14.1
-
-This packaging update reuses the unsigned 0.14.0 Windows binaries with updated version information and PE checksums. The application code and all six translations are unchanged. The release workflow includes the tutorial when it stages and verifies the portable files. Native Windows testing remains pending.
+The Slint interaction test checks the GPLv3 artwork in both themes at 880 × 620 and 1180 × 800. It clicks three points on the logo, then checks the licence text and Help button separately. The [manual checklist](docs/WINDOWS-VERIFICATION.md) covers the same controls on Windows. Native Windows testing remains pending.
 
 ### Verification for 0.14.0
 
 The Linux test run passed 304 unit and interaction tests plus one command-line integration test. A separate comparison confirmed that all 858 original entries in each of the six languages retained their values. Each file now has 887 entries.
 
-In a disposable copy of the Linux build, changing only the Home heading in `Languages/en.axn2` and relaunching changed only that heading on the rendered screen. With the folder removed, Home matched the original English rendering. A Canadian French file with two usable entries and a missing placeholder showed 2/887 and 885 remaining. Restoring the complete file brought the count back to 887/887. These checks used the same executable throughout. The Windows x64 executables were cross-compiled. Native Windows testing is still pending.
+In a disposable copy of the Linux build, changing only the Home heading in `Languages/en.axn2` and relaunching changed only that heading on the rendered screen. With the folder removed, Home matched the original English rendering. A Canadian French file with two usable entries and a missing placeholder showed 2/887 and 885 remaining. Restoring the complete file brought the count back to 887/887. These checks used the same executable throughout.
 
 The [Windows language checks](docs/WINDOWS-VERIFICATION.md#check-editable-language-files) cover startup discovery, edits made without recompiling, translation progress and fallback in a disposable copy.
 
@@ -593,25 +575,19 @@ The interface test clicks **GPL-3.0-only** and **Open Help** at 880 × 620 and 1
 
 ### Verification for 0.9.1
 
-All 274 application tests passed on Linux, including the result card colour check and the comparison between the exported icon and the Windows resource. The standalone verifier’s parser test also passed. The Windows verifier now includes 20 named checks.
+All 274 application tests passed on Linux, including the result card colour check and the comparison between the exported icon and the Windows resource.
 
-All ten icon sizes in Windows resource group 1 matched the supplied ICO byte for byte in the portable app and both verification executables. The tray requests that resource at the system’s small-icon size. The offline guide includes 43 fresh screenshots and 34 verified internal link targets. Interactive checks in Explorer and the Windows notification area remain pending. See [Windows verification](docs/WINDOWS-VERIFICATION.md#check-the-circular-logo).
+The tray requests that resource at the system’s small-icon size. The offline guide includes 43 fresh screenshots and 34 verified internal link targets. Interactive checks in Explorer and the Windows notification area remain pending. See [Windows verification](docs/WINDOWS-VERIFICATION.md#check-the-circular-logo).
 
 ### Verification for 0.9.0
 
-The 0.9.0 test run on Linux passed all 273 application tests (272 unit tests and one integration test). The standalone verifier’s result parser also passed its test. The Windows x64 release, console test suite and verifier all cross-compiled. The packaged verifier includes 18 named checks. Native Windows execution and the interactive steps remain pending.
+The 0.9.0 test run on Linux passed all 273 application tests (272 unit tests and one integration test).
 
 A synthetic 85,260,332-byte AXON Next report passed through the application’s text exporter. All 405,000 folder paths and 1,050,000 file paths matched the inputs in order. This checks large document handling. It does not measure a live Windows drive or exercise Explorer permissions.
 
-The [native Windows guide](docs/WINDOWS-VERIFICATION.md) covers administrator sessions, writable portable drives, uncertain app folders, nested installers, large maps and large documents. Double-click `verification/Verify-Windows.exe` in a disposable standard Windows account for the packaged automated checks. Keep the companion test executable in the same folder. Interactive Windows verification remains outstanding.
-
 ### Historical verification for 0.8.0
 
-All 266 application tests passed on Linux (265 unit tests and one integration test). The x64 Windows application and both test executables cross-compiled successfully. Native Windows verification remains outstanding.
-
-In a disposable standard Windows account, double-click `verification/Verify-Windows.exe` to run ten named checks without installing Rust. Keep the other test executable beside it. Follow the interactive checklist for sign-in, administrator approval, oversized items and restoring a recycled folder.
-
-The [Windows checklist](docs/WINDOWS-VERIFICATION.md) covers account permissions, startup, the Recycle Bin, oversized items and lifetime totals. The bundled `verification/SpaceClarity-Windows-Tests.exe` runs selected checks on Windows. Use the named commands in the guide on a disposable account. A successful cross-build alone cannot verify native behaviour.
+All 266 application tests passed on Linux (265 unit tests and one integration test).
 
 ### Historical verification for 0.7.0
 
@@ -621,12 +597,6 @@ The 0.7.0 checks used simulated Windows operations.
 
 ### Historical verification for 0.6.1
 
-The Windows x64 executable was cross-compiled on Linux with Rust 1.100.1. The build uses Slint 1.19.1 and the locked crates.io release of `serde_axon` 1.2.0. To reproduce the build options used for the 0.6.1 package, run the following command with the MinGW-w64 toolchain available.
-
-```sh
-cargo build --release --target x86_64-pc-windows-gnu --locked -j4 --config 'profile.release.opt-level=1' --config 'profile.release.codegen-units=64' --config 'profile.release.build-override.opt-level=0'
-```
-
 All 230 unit tests and the command-line integration test passed on Linux. Temporary fixtures covered cleanup in each of the seven Windows locations, including recent files, new arrivals, changes made after a scan, cancellation and directory preservation. The rendered Slint test selected and cleared the Windows group, checked two locations, cancelled the first review and confirmed only the chosen Windows locations alongside the existing selections. Windows Update responses were simulated. Other tests cover cache profiles, protected folders, system-file indexing, usage differences in both directions and AXON Next reports. The interaction test opens the new rows and checks how to return to Biggest Files. Activity tests cover 143 simulated unavailable processes, an incomplete folder reading with no individually identified exclusions, separate reading failures and storage limits. Interaction tests open the details from the rendered controls, filter the list and return to the original view.
 
 The Apps test opens View Entries from the banner, selects a different row, searches by error code and app name, checks the empty state and verifies that Back to Apps preserves the original app search. Additional checks cover links, unreadable Steam manifests, sanitised paths and the limit on retained details. The interface test renders an active location partway through the scan, verifies that a quick scan lasts at least five seconds, checks that the final counts remain visible and clicks **View Results** to open **Safe to Clean**. Other checks cover cancellation, empty results and setup errors. The Disk Atlas test filters unreadable paths by cause, checks the Windows error code and opens the list from the map. It dismisses the report popup with both Close and Escape and checks that an unrelated warning survives. It also opens Scan Details, changes the selected path, returns to the chart, clicks the Files in This Folder row, returns to Biggest Files, clicks the corresponding chart segment and navigates into another folder. Separate checks cover isolation of saved file lists, size ordering, cancellation, skipped links and listing limits. The shader cache tests check default selection across graphics vendors and confirm that clearing the shader checkbox leaves Browser Caches and Temporary Files selected. The Slint interaction test clicks the Recycle Bin row and a file checkbox, checks the partial selection and verifies that Review Cleanup excludes the unchecked entry. It closes and reopens the category, exercises the main checkbox, cancels a review and simulates a combined cleanup. The same test checks that a fast cleanup takes at least five seconds, the finished screen waits for input and **View Cleanup Results** opens the receipt. It opens **View Skipped Items** after a stopped cleanup and checks that a new receipt clears the previous list. It also exercises the other cleanup categories, all eight Insights tabs, Settings, a saved report and its drive map.
@@ -635,13 +605,7 @@ A separate Linux check for 0.4.0 used 400 links back to the scan root, one reada
 
 Tests with simulated Shell objects cover duplicate names, replaced items, new arrivals, changed metadata, missing entries, interrupted operations and verification of the remaining items. These tests exercise the selection logic without deleting any personal files. The Windows x64 test code passed cross-compilation checks. The screenshots were rendered from the compiled interface using Slint’s software renderer. The system font and window frame can vary on Windows.
 
-The integration test ran a copy of the executable from a writable test folder and checked its output independently of the current working directory. No live Windows session or cleanup of actual Windows files was run. For a first look, use `spaceclarity.exe --demo`.
-
 See [Windows verification](docs/WINDOWS-VERIFICATION.md) for the remaining Windows checks. The [release signing instructions](packaging/SIGNING.md) cover certificate provisioning and verification.
-
-### Test package integrity
-
-`SHA256SUMS.txt` lists each file in the ZIP except the manifest itself. These hashes can detect changes to individual files. They do not verify the publisher. The ZIP contains no test certificate or signing key.
 
 ## Credits
 

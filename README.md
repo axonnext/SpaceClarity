@@ -24,7 +24,7 @@ Sometimes the best answer is to leave the files alone. If you need room for a ga
 
 SpaceClarity is a free, open-source disk space analyser and cleanup utility for 64-bit Windows 10 and 11. Its desktop interface is built with [Slint](https://slint.dev/). Settings, scan reports and editable translations use [AXON Next](https://github.com/axonnext/AXONNext).
 
-Version 0.14.5 is an unsigned test build. The Windows executables were cross-compiled and still need testing on Windows. Linux development builds support the demo and report viewer. Live scanning and cleanup currently require Windows.
+Windows builds use an NSIS installer. See [Install on Windows](#install-on-windows) for downloads and setup. Linux development builds support the demo and report viewer. Live scanning and cleanup currently require Windows.
 
 ## Where the space went
 
@@ -71,11 +71,11 @@ The eight [Insights tools](INSIGHTS.md) use scan results, recorded drive reading
 | What changed while an installer was running? | [Installs](docs/18-installation-tracker.png) |
 | Which processes are writing data right now? | [Live Activity](docs/19-live-monitor.png) |
 
-## Try SpaceClarity
+## Install on Windows
 
-The portable ZIP includes the Windows executable. If you downloaded the source alone, follow the [build instructions](#build-from-source).
+Look for `SpaceClarity-0.14.5-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
-If you already have the portable Windows package, extract the entire ZIP into a writable folder you trust. Keep the files together and run `spaceclarity.exe` as a standard user. No installer is required.
+Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Each account’s saved reports and settings stay in its Desktop folder.
 
 To explore the app with fictional files and simulated cleanup, open PowerShell in the application folder and run
 
@@ -87,7 +87,7 @@ Choose **Scan My PC**, wait for **Scan Complete**, then select **View Results**.
 
 ## Storage and privacy
 
-SpaceClarity saves settings, history and reports beside the executable or in its `Data` subfolder. It reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
+SpaceClarity saves settings, history and reports in the `spaceclarity` folder on your Windows Desktop. It reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
 
 Reports can contain personal file and folder names. To share cleanup totals without exposing those paths, use the [PNG result card](docs/08-share-card.png). See [Storage and privacy](REFERENCE.md#storage-and-privacy) for file locations, permissions and naming conventions.
 
@@ -106,6 +106,7 @@ src/SpaceClarity/
   Controls/     Shared buttons, labels, progress bar, spinner, icons and logo
   MainWindow/   Slint window, page layouts, event loop, tray and prompts
   main.rs       Application entry point and command-line options
+installer/      NSIS installer and Windows packaging script
 ```
 
 [main.rs](src/SpaceClarity/main.rs) declares four Rust modules, one for each folder. The [view models](src/SpaceClarity/ViewModels/mod.rs) keep track of your selections. The [core](src/SpaceClarity/Core/mod.rs) checks each file again before cleanup. If a file is too large for the Recycle Bin, the [main window](src/SpaceClarity/MainWindow/mod.rs) asks whether to delete it permanently. Without an explicit yes, the file stays where it is. The [controls](src/SpaceClarity/Controls/mod.rs) draw the progress indicator and the result card.
@@ -119,14 +120,13 @@ cargo test --locked --all-targets
 cargo build --release --locked
 ```
 
-Copy the portable files beside the executable, then launch the demo.
+To build the Windows installer, install NSIS 3.11 or newer and run the packaging script from the repository root.
 
 ```powershell
-$out = ".\target\release"
-Copy-Item -Path .\Languages -Destination $out -Recurse -Force
-Copy-Item -Path .\SpaceClarity-Help.html, .\demo-sample_report.axn2, .\ThirdParty.txt, .\LICENSE, .\GPLv3.html -Destination $out
-& "$out\spaceclarity.exe" --demo
+.\installer\build.ps1
 ```
+
+The setup executable is written to `target\installer\SpaceClarity-0.14.5-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

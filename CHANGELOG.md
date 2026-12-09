@@ -6,7 +6,9 @@ These notes cover the 0.14 development series. Recorded versions describe the pr
 
 ## 0.14.5
 
-The portable Windows x64 build now uses four Rust modules that match the [source layout](README.md#source-layout). Core handles scanning, cleanup and storage. ViewModels tracks the state of each screen. Controls draws the shared interface elements. MainWindow handles the desktop window, tray and confirmation prompts.
+The Windows x64 installer installs SpaceClarity for all Windows accounts. Settings, history and saved reports now go in each account’s `Desktop\spaceclarity`.
+
+SpaceClarity uses four Rust modules that match the [source layout](README.md#source-layout). Core handles scanning, cleanup and storage. ViewModels tracks the state of each screen. Controls draws the shared interface elements. MainWindow handles the desktop window, tray and confirmation prompts.
 
 The Windows verifier now looks up the tests by their new module names. If the Recycle Bin cannot accept a large item and no confirmation is available, SpaceClarity leaves that item untouched.
 
