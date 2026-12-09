@@ -803,7 +803,7 @@ axondoc{
   settings: {
     application: "Application"
     background_checks: "Background Checks"
-    session_only: "Changes last until you exit. To save them, reopen SpaceClarity in a writable folder."
+    session_only: "Changes last until you exit. To save them, check that you can write to the spaceclarity folder on your Desktop."
     weekly_idle_check: "Check Caches Weekly While the Computer Is Idle"
     check_every: "Check Every"
     protect_error: "Could not protect files."
@@ -847,12 +847,12 @@ axondoc{
     check_error: "Could not check Windows startup."
     restore_error: "Could not restore the previous startup entry. Check Windows startup settings."
     open_spaceclarity: "Open SpaceClarity"
-    tray_at_sign_in: "Open this copy in the tray when I sign in. Turn this off before moving it."
+    tray_at_sign_in: "Open SpaceClarity in the tray when I sign in."
     quit: "Quit"
     remove_startup_entry: "Remove Startup Entry"
     start_with_windows: "Start with Windows"
     changed_elsewhere: "Startup changed elsewhere. Review the setting and try again."
-    moved: "This copy moved. Turn startup on to update its location."
+    moved: "The startup entry points to an earlier location. Turn startup on to update it."
     path_too_long: "This path is too long for Windows startup."
     disabled_by_windows: "Windows has disabled startup. Enable SpaceClarity in Settings → Apps → Startup."
   }

@@ -803,7 +803,7 @@ axondoc{
   settings: {
     application: "应用程序"
     background_checks: "后台检查"
-    session_only: "更改仅在退出前有效。要保存更改，请从可写入的文件夹重新启动 SpaceClarity。"
+    session_only: "更改仅在退出前有效。要保存更改，请确认你对桌面上的 spaceclarity 文件夹有写入权限。"
     weekly_idle_check: "每周在电脑空闲时检查缓存"
     check_every: "检查间隔"
     protect_error: "无法保护文件。"
@@ -847,12 +847,12 @@ axondoc{
     check_error: "无法检查 Windows 启动设置。"
     restore_error: "无法还原先前的启动项。请检查 Windows 启动设置。"
     open_spaceclarity: "打开 SpaceClarity"
-    tray_at_sign_in: "登录时在系统托盘中启动此副本。移动此副本前，请先关闭此选项。"
+    tray_at_sign_in: "登录时在系统托盘中打开 SpaceClarity。"
     quit: "退出"
     remove_startup_entry: "移除启动项"
     start_with_windows: "随 Windows 启动"
     changed_elsewhere: "启动设置已在别处更改。请检查设置后重试。"
-    moved: "此副本已移动。请启用自动启动以更新其位置。"
+    moved: "启动项指向旧位置。请开启自动启动以更新路径。"
     path_too_long: "此路径过长，无法用于 Windows 自动启动。"
     disabled_by_windows: "Windows 已禁用自动启动。请在“设置 → 应用 → 启动”中启用 SpaceClarity。"
   }

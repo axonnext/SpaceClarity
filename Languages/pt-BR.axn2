@@ -812,7 +812,7 @@ axondoc{
   settings: {
     application: "Aplicativo"
     background_checks: "Verificações em segundo plano"
-    session_only: "As alterações valem até você sair. Para salvá-las, reabra o SpaceClarity em uma pasta com permissão de gravação."
+    session_only: "As alterações valem até você sair. Para salvá-las, verifique se você pode gravar na pasta spaceclarity na sua Área de Trabalho."
     weekly_idle_check: "Verificar os caches semanalmente quando o computador estiver ocioso"
     check_every: "Verificar a cada"
     protect_error: "Não foi possível proteger os arquivos."
@@ -856,12 +856,12 @@ axondoc{
     check_error: "Não foi possível verificar as configurações de inicialização do Windows."
     restore_error: "Não foi possível restaurar a entrada de inicialização anterior. Verifique as configurações de inicialização do Windows."
     open_spaceclarity: "Abrir o SpaceClarity"
-    tray_at_sign_in: "Abrir esta cópia na área de notificação quando eu entrar no Windows. Desative esta opção antes de mover a cópia."
+    tray_at_sign_in: "Abrir o SpaceClarity na área de notificação quando eu entrar no Windows."
     quit: "Sair"
     remove_startup_entry: "Remover entrada de inicialização"
     start_with_windows: "Iniciar com o Windows"
     changed_elsewhere: "A configuração de inicialização foi alterada em outro lugar. Revise a configuração e tente novamente."
-    moved: "Esta cópia foi movida. Ative a inicialização automática para atualizar o local."
+    moved: "A entrada de inicialização aponta para um local anterior. Ative a inicialização automática para atualizá-la."
     path_too_long: "Este caminho é longo demais para a inicialização com o Windows."
     disabled_by_windows: "O Windows desativou a inicialização automática. Ative o SpaceClarity em Configurações → Aplicativos → Inicialização."
   }

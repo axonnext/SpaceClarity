@@ -814,7 +814,7 @@ axondoc{
   settings: {
     application: "Application"
     background_checks: "Vérifications en arrière-plan"
-    session_only: "Les modifications seront perdues à la fermeture. Pour les enregistrer, rouvrez SpaceClarity dans un dossier où vous pouvez écrire."
+    session_only: "Les modifications seront perdues à la fermeture. Pour les enregistrer, vérifiez que vous pouvez écrire dans le dossier spaceclarity sur votre Bureau."
     weekly_idle_check: "Vérifier les caches chaque semaine si le PC est inactif"
     check_every: "Fréquence"
     protect_error: "Impossible de protéger les fichiers."
@@ -858,12 +858,12 @@ axondoc{
     check_error: "Impossible de vérifier le démarrage avec Windows."
     restore_error: "Impossible de rétablir l’ancienne entrée de démarrage. Vérifiez les paramètres de démarrage de Windows."
     open_spaceclarity: "Ouvrir SpaceClarity"
-    tray_at_sign_in: "Ouvrir cette copie à la connexion. Désactiver avant de la déplacer."
+    tray_at_sign_in: "Ouvrir SpaceClarity dans la zone de notification à l’ouverture de session."
     quit: "Quitter"
     remove_startup_entry: "Retirer l’entrée de démarrage"
     start_with_windows: "Démarrer avec Windows"
     changed_elsewhere: "Le paramètre de démarrage a été modifié ailleurs. Vérifiez-le et réessayez."
-    moved: "Cette copie a été déplacée. Activez le démarrage automatique pour mettre son emplacement à jour."
+    moved: "Le démarrage automatique utilise un ancien emplacement. Activez-le pour mettre le chemin à jour."
     path_too_long: "Ce chemin est trop long pour le démarrage avec Windows."
     disabled_by_windows: "Windows a désactivé le démarrage automatique. Activez SpaceClarity dans Paramètres → Applications → Démarrage."
   }

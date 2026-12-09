@@ -805,7 +805,7 @@ axondoc{
   settings: {
     application: "Ứng dụng"
     background_checks: "Kiểm tra trong nền"
-    session_only: "Các thay đổi chỉ có hiệu lực cho đến khi bạn thoát. Để lưu, hãy mở lại SpaceClarity từ thư mục có quyền ghi."
+    session_only: "Các thay đổi chỉ có hiệu lực cho đến khi bạn thoát. Để lưu lại, hãy kiểm tra xem bạn có quyền ghi vào thư mục spaceclarity trên màn hình nền hay không."
     weekly_idle_check: "Kiểm tra bộ nhớ đệm hằng tuần khi máy tính không hoạt động"
     check_every: "Khoảng cách giữa các lần kiểm tra"
     protect_error: "Không thể bảo vệ tệp."
@@ -849,12 +849,12 @@ axondoc{
     check_error: "Không thể kiểm tra cài đặt khởi động cùng Windows."
     restore_error: "Không thể khôi phục mục khởi động trước đó. Hãy kiểm tra cài đặt khởi động của Windows."
     open_spaceclarity: "Mở SpaceClarity"
-    tray_at_sign_in: "Mở bản sao này trong khay hệ thống khi tôi đăng nhập. Hãy tắt tuỳ chọn này trước khi di chuyển bản sao."
+    tray_at_sign_in: "Mở SpaceClarity trong khay hệ thống khi tôi đăng nhập."
     quit: "Thoát"
     remove_startup_entry: "Xoá mục khởi động"
     start_with_windows: "Khởi động cùng Windows"
     changed_elsewhere: "Cài đặt khởi động đã được thay đổi ở nơi khác. Hãy kiểm tra cài đặt và thử lại."
-    moved: "Bản sao này đã được di chuyển. Hãy bật tính năng tự khởi động để cập nhật vị trí."
+    moved: "Mục khởi động trỏ đến vị trí cũ. Hãy bật tính năng tự khởi động để cập nhật vị trí."
     path_too_long: "Đường dẫn này quá dài để khởi động cùng Windows."
     disabled_by_windows: "Windows đã tắt tính năng tự khởi động. Hãy bật SpaceClarity trong Cài đặt → Ứng dụng → Khởi động."
   }
