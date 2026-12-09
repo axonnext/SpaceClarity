@@ -74,7 +74,7 @@ The bundled report contains fictional cleanup findings and a drive map. You can 
 
 | Saved report location | Standalone viewer |
 | --- | --- |
-| [![Report Saved shows a Disk Atlas report in the spaceclarity folder on the Demo user’s Desktop.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
+| [![Report Saved shows a Disk Atlas report under the demo account’s SID in the installation’s Data folder.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
 
 | Scan report | Settings document |
 | --- | --- |
@@ -132,10 +132,10 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | Protect existing files | Session-only settings |
 | --- | --- |
-| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to the spaceclarity folder on your Desktop.](10b-settings-session.png)](10b-settings-session.png) |
+| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to your account folder inside SpaceClarity’s Data folder.](10b-settings-session.png)](10b-settings-session.png) |
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.14.5 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.14.5, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.14.6 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.14.6, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
