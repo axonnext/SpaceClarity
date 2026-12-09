@@ -1,15 +1,11 @@
-name: SpaceClarity portable Windows build and release checks
+name: SpaceClarity Windows installer build and release checks
 on:
   push:
   pull_request:
   workflow_dispatch:
     inputs:
-      # This project is in private portable testing. Ordinary
-      # builds deliberately have no publisher signature or signing key.
-      # Production signing starts only for an approved distribution candidate.
-      # See packaging/SIGNING.md, “Why private test builds are unsigned”.
       sign_release:
-        description: Sign Windows release artifacts on the protected default branch
+        description: Sign the Windows application and installer on the protected default branch
         type: boolean
         default: false
       run_recycle_fixture:
@@ -22,7 +18,9 @@ jobs:
   windows:
     runs-on: windows-2022
     outputs:
-      unsigned_hashes: ${{ steps.portable.outputs.hashes }}
+      unsigned_hashes: ${{ steps.payload.outputs.hashes }}
+      version: ${{ steps.payload.outputs.version }}
+      setup_hash: ${{ steps.pack.outputs.hash }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, including #2527
         with:
@@ -77,7 +75,7 @@ jobs:
       - name: Build the Windows executable
         run: cargo +1.100.1-x86_64-pc-windows-msvc build --release --locked
       - name: Check the version and stage the report, languages, notices, offline guide and licence files
-        id: portable
+        id: payload
         run: |
           $version = (Get-Content -Raw Cargo.toml | Select-String -Pattern '(?m)^version = "([0-9.]+)"').Matches[0].Groups[1].Value
           $manifest = [xml](Get-Content -Raw assets/spaceclarity.manifest)
@@ -111,8 +109,7 @@ jobs:
             }
           } finally { $out.Dispose() }
           $exe = 'target/release/spaceclarity.exe'
-          # The private test payload must be unsigned at this boundary.
-          # Never promote it directly. Only verify-release can produce the signed package.
+          # The protected signer accepts only the exact unsigned build tested here.
           if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') {
             throw 'Expected a fresh unsigned build.'
           }
@@ -120,53 +117,79 @@ jobs:
             (Get-FileHash -Algorithm SHA256 -LiteralPath "target/release/$name").Hash
           }
           "hashes=$($hashes -join ',')" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Install the NSIS compiler
+        run: choco upgrade nsis --version=3.11 --allow-downgrade --yes --no-progress
+      - name: Build and test the Windows installer
+        id: pack
+        env:
+          VERSION: ${{ steps.payload.outputs.version }}
+        run: |
+          ./installer/build.ps1 -PayloadDirectory target/release
+          $setup = "target/installer/SpaceClarity-$env:VERSION-Windows-x64-Setup.exe"
+          ./.github/workflows/test-installer.ps1 -Setup $setup -PayloadDirectory target/release -Version $env:VERSION
+          "hash=$((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+      - name: Upload the Windows setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: unsigned-test-exe-x64
-          path: |
-            target/release/spaceclarity.exe
-            target/release/demo-sample_report.axn2
-            target/release/ThirdParty.txt
-            target/release/SpaceClarity-Help.html
-            target/release/LICENSE
-            target/release/GPLv3.html
-            target/release/Languages/en.axn2
-            target/release/Languages/fr-CA.axn2
-            target/release/Languages/ru.axn2
-            target/release/Languages/vi.axn2
-            target/release/Languages/pt-BR.axn2
-            target/release/Languages/zh-CN.axn2
-            target/release/Languages/SpaceClarity-Translation-Guide.html
+          name: ${{ inputs.sign_release && 'signing-input-setup' || 'spaceclarity-windows-x64-setup' }}
+          path: target/installer/SpaceClarity-${{ steps.payload.outputs.version }}-Windows-x64-Setup.exe
+          retention-days: ${{ inputs.sign_release && 1 || 0 }}
           if-no-files-found: error
-  sign-exe:
+
+  sign-setup:
     needs: windows
     if: inputs.sign_release
     uses: ./.github/workflows/sign-windows.yml
     with:
+      version: ${{ needs.windows.outputs.version }}
       publisher_sha256: ${{ vars.RELEASE_SIGNER_SHA256 }}
       unsigned_hashes: ${{ needs.windows.outputs.unsigned_hashes }}
+      setup_hash: ${{ needs.windows.outputs.setup_hash }}
 
   verify-release:
-    needs: [windows, sign-exe]
+    needs: [windows, sign-setup]
     if: ${{ !cancelled() && inputs.sign_release }}
     runs-on: windows-2022
     steps:
-      - name: Fail closed if a build or signing job was skipped or failed
+      - name: Require each release stage to have succeeded
         if: contains(needs.*.result, 'skipped') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: throw 'Every Windows release stage must succeed.'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, including #2527
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          sparse-checkout: .github/workflows/verify-release.ps1
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: unverified-signed-package-x64
-          path: candidate
-      - name: Independently verify signatures, publisher, timestamps and hashes
+          name: signing-output-setup
+          path: verified-setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signing-output-attestation
+          path: attestation
+      - name: Verify the timestamped installer and installed application independently
         env:
           PIN: ${{ vars.RELEASE_SIGNER_SHA256 }}
+          SIGNED_HASH: ${{ needs.sign-setup.outputs.signed_hash }}
+          VERSION: ${{ needs.windows.outputs.version }}
         run: |
+          $name = "SpaceClarity-$env:VERSION-Windows-x64-Setup.exe"
+          $files = @(Get-ChildItem -LiteralPath verified-setup -Force)
+          if ($files.Count -ne 1 -or $files[0].Name -cne $name -or $files[0].PSIsContainer -or
+              ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected setup artifact.' }
+          $path = $files[0].FullName
+          if ($env:SIGNED_HASH -notmatch '\A[0-9a-f]{64}\z' -or
+              (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $env:SIGNED_HASH) {
+            throw 'The setup artifact differs from the authenticated signing output.'
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $path
+          if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or !$sig.TimeStamperCertificate -or
+              $sig.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne $env:PIN) {
+            throw 'Untrusted installer publisher or timestamp.'
+          }
+          ./.github/workflows/extract-installer-payload.ps1 -Setup $path -Destination candidate
+          foreach ($metadata in 'SHA256SUMS.txt', 'SHA256SUMS.txt.p7s') {
+            Copy-Item -LiteralPath (Join-Path attestation $metadata) -Destination candidate
+          }
           ./.github/workflows/verify-release.ps1 -Directory candidate -PublisherSha256 $env:PIN
           # A valid signature with any other pin must fail before promotion.
           $first = if ($env:PIN[0] -eq '0') { '1' } else { '0' }
@@ -179,8 +202,9 @@ jobs:
             $rejected = $true
           }
           if (!$rejected) { throw 'The verification script accepted a different publisher pin.' }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          ./.github/workflows/test-installer.ps1 -Setup $path -PayloadDirectory candidate -Version $env:VERSION
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: spaceclarity-signed-x64
-          path: candidate/
+          name: spaceclarity-signed-x64-setup
+          path: verified-setup/SpaceClarity-${{ needs.windows.outputs.version }}-Windows-x64-Setup.exe
           if-no-files-found: error

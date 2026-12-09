@@ -2,19 +2,26 @@ name: Sign Windows release artifacts
 on:
   workflow_call:
     inputs:
+      version:
+        type: string
+        required: true
+      setup_hash:
+        type: string
+        required: true
       publisher_sha256:
         type: string
         required: true
       unsigned_hashes:
         type: string
         required: true
+    outputs:
+      signed_hash:
+        description: SHA-256 of the final signed installer
+        value: ${{ jobs.sign.outputs.signed_hash }}
 permissions:
   contents: read
 
 jobs:
-  # This protected signer is deliberately absent from private
-  # test builds. See packaging/SIGNING.md for scope, risks and exit criteria.
-  # The caller must explicitly request signing on the protected default branch.
   sign:
     if: >-
       github.event_name == 'workflow_dispatch' && github.event.inputs.sign_release == 'true' &&
@@ -22,25 +29,54 @@ jobs:
       github.ref_protected && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     environment: windows-signing
     # Restrict this runner group to this workflow on the protected branch.
-    # No checkout, build scripts or downloaded binaries run on the signer.
+    # Use the protected commit for the NSIS recipe. Never run the downloaded installer or its payload.
     runs-on:
       group: spaceclarity-signing
     timeout-minutes: 15
+    outputs:
+      signed_hash: ${{ steps.sign.outputs.hash }}
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          name: unsigned-test-exe-x64
-          path: ${{ runner.temp }}/release
-      - name: Sign with the Windows certificate store and verify the release
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /installer/
+            /assets/spaceclarity.ico
+            /assets/spaceclarity.manifest
+            /Cargo.toml
+            /LICENSE
+            /.github/workflows/extract-installer-payload.ps1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signing-input-setup
+          path: ${{ runner.temp }}/spaceclarity-${{ github.run_id }}-${{ github.run_attempt }}/input
+      - name: Authenticate the tested installer and compare its payload before signing
         shell: pwsh
+        id: sign
         env:
+          VERSION: ${{ inputs.version }}
+          SETUP_HASH: ${{ inputs.setup_hash }}
           THUMBPRINT: ${{ vars.SIGNING_CERT_SHA1 }}
           PIN: ${{ inputs.publisher_sha256 }}
           UNSIGNED_HASHES: ${{ inputs.unsigned_hashes }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:RUNNER_TEMP release
-          Set-Location -LiteralPath $dir
+          $work = Join-Path $env:RUNNER_TEMP "spaceclarity-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if ($env:VERSION -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Invalid installer version.' }
+          $name = "SpaceClarity-$env:VERSION-Windows-x64-Setup.exe"
+          $inputDir = Join-Path $work 'input'
+          $items = @(Get-ChildItem -LiteralPath $inputDir -Force | Select-Object -First 2)
+          if ($items.Count -ne 1 -or $items[0].Name -cne $name -or $items[0].PSIsContainer -or
+              ($items[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected installer artifact.' }
+          $setup = $items[0].FullName
+          if ($env:SETUP_HASH -notmatch '\A[0-9a-f]{64}\z' -or
+              (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne $env:SETUP_HASH) {
+            throw 'Installer differs from the tested build.'
+          }
+          $dir = Join-Path $work 'payload'
+          ./.github/workflows/extract-installer-payload.ps1 -Setup $setup -Destination $dir
           if ($env:THUMBPRINT -notmatch '\A[0-9a-f]{40}\z') { throw 'Invalid signing certificate thumbprint' }
           $cert = Get-Item "Cert:\CurrentUser\My\$env:THUMBPRINT"
           $sha256 = [Security.Cryptography.HashAlgorithmName]::SHA256
@@ -58,15 +94,29 @@ jobs:
             }
           } finally { $chain.Dispose() }
           if (!$cert.HasPrivateKey) { throw 'No signing key' }
+          $root = Get-Item -LiteralPath $dir -Force
+          if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Expected a regular release directory.'
+          }
+          function Sign-Executable([string]$File) {
+              if ((Get-AuthenticodeSignature -LiteralPath $File).Status -ne 'NotSigned') {
+                  throw 'The signing input must be unsigned.'
+              }
+              signtool.exe sign /sha1 $env:THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $File
+              if ($LASTEXITCODE -ne 0) { throw 'Signing or timestamping failed.' }
+              signtool.exe verify /pa /tw $File
+              if ($LASTEXITCODE -ne 0) { throw 'Executable verification failed.' }
+              $sig = Get-AuthenticodeSignature -LiteralPath $File
+              if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
+                  !$sig.TimeStamperCertificate -or $sig.SignerCertificate.GetCertHashString($sha256) -ne $env:PIN) {
+                  throw "Unexpected publisher or missing timestamp on $File"
+              }
+          }
           $rootFiles = @('spaceclarity.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
           $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
           $languagePaths = @($languageFiles | ForEach-Object { "Languages/$_" })
           $files = $rootFiles + $languagePaths
           $expected = $rootFiles + @('Languages')
-          $root = Get-Item -LiteralPath $dir -Force
-          if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-              throw 'Expected a regular release directory.'
-          }
           # Check the parent first. Never follow a link or walk an arbitrary subtree.
           $entries = @(Get-ChildItem -LiteralPath $root.FullName -Force | Select-Object -First ($expected.Count + 1))
           if ($entries.Count -ne $expected.Count) { throw 'Unexpected release folder contents.' }
@@ -86,33 +136,15 @@ jobs:
               }
           }
           $hashes = foreach ($file in $files) {
-            (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+            (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dir $file)).Hash
           }
           if (($hashes -join ',') -cne $env:UNSIGNED_HASHES) { throw 'Files differ from the tested build.' }
-          if ((Get-AuthenticodeSignature -LiteralPath spaceclarity.exe).Status -ne 'NotSigned') {
-            throw 'The signing input must be unsigned.'
-          }
-          # This is the production signing step. Private test builds
-          # stop before this job so an experimental EXE cannot carry the release
-          # publisher's identity. A portable EXE is eligible for Authenticode.
-          # The testing phase is the reason for deferral. A checksum inside the
-          # same test ZIP cannot authenticate its publisher. Before external beta
-          # or public distribution, require a trusted certificate, a fingerprint
-          # obtained independently and successful verification of this exact build.
-          # See packaging/SIGNING.md for the release requirements.
-          signtool.exe sign /sha1 $env:THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 spaceclarity.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Signing or timestamping failed' }
-          signtool.exe verify /pa /tw spaceclarity.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Executable verification failed.' }
-          $sig = Get-AuthenticodeSignature -LiteralPath spaceclarity.exe
-          if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
-              $sig.SignerCertificate.GetCertHashString($sha256) -ne $env:PIN -or !$sig.TimeStamperCertificate) {
-            throw 'Unexpected publisher or missing timestamp on spaceclarity.exe'
-          }
+          $application = Join-Path $dir spaceclarity.exe
+          Sign-Executable $application
 
-          # Cover the signed executable and all portable files, including Languages/.
+          # Authenticate all installed files, including the signed application.
           $lines = foreach ($file in $files) {
-            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $file
+            (Get-FileHash -LiteralPath (Join-Path $dir $file) -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $file
           }
           $manifest = Join-Path $dir SHA256SUMS.txt
           [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
@@ -129,9 +161,22 @@ jobs:
           if ($check.SignerInfos.Count -ne 1 -or $check.SignerInfos[0].Certificate.GetCertHashString($sha256) -ne $env:PIN) {
             throw 'Wrong checksum signer'
           }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          $outputDir = Join-Path $work 'output'
+          ./installer/build.ps1 -Executable $application -PayloadDirectory $dir -OutputDirectory $outputDir
+          $result = Join-Path $outputDir $name
+          Sign-Executable $result
+          "hash=$((Get-FileHash -LiteralPath $result -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: unverified-signed-package-x64
-          path: ${{ runner.temp }}/release/
+          name: signing-output-setup
+          path: ${{ runner.temp }}/spaceclarity-${{ github.run_id }}-${{ github.run_attempt }}/output/SpaceClarity-${{ inputs.version }}-Windows-x64-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signing-output-attestation
+          path: |
+            ${{ runner.temp }}/spaceclarity-${{ github.run_id }}-${{ github.run_attempt }}/payload/SHA256SUMS.txt
+            ${{ runner.temp }}/spaceclarity-${{ github.run_id }}-${{ github.run_attempt }}/payload/SHA256SUMS.txt.p7s
           if-no-files-found: error
           retention-days: 1

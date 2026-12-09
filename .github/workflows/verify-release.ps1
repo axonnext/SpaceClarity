@@ -1,7 +1,5 @@
-# Run on a clean Windows host. Never execute files from the candidate bundle.
-# This verifier is for signed distribution candidates only. It must reject
-# unsigned private tests. The signing policy in packaging/SIGNING.md
-# explains the separate test workflow and the required independent fingerprint.
+# Verify the signed installation payload extracted from the signed installer on a clean Windows host.
+# The independent publisher fingerprint is configured outside the build.
 #Requires -Version 7.0
 param(
     [Parameter(Mandatory)][string]$Directory,
@@ -67,7 +65,7 @@ $lines = foreach ($file in $files) {
     (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $file
 }
 if ([Text.Encoding]::ASCII.GetString($bytes) -cne (($lines -join "`n") + "`n")) {
-    throw 'Manifest does not match the portable files, including Languages/.'
+    throw 'Manifest does not match the installation payload, including Languages/.'
 }
 
 # A detached signature with a certificate chain should fit well inside 1 MiB.
