@@ -803,7 +803,7 @@ axondoc{
   settings: {
     application: "Application"
     background_checks: "Background Checks"
-    session_only: "Changes last until you exit. To save them, check that you can write to the spaceclarity folder on your Desktop."
+    session_only: "Changes last until you exit. Check that you can write to your account folder inside SpaceClarity’s Data folder."
     weekly_idle_check: "Check Caches Weekly While the Computer Is Idle"
     check_every: "Check Every"
     protect_error: "Could not protect files."

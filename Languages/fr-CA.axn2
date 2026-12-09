@@ -814,7 +814,7 @@ axondoc{
   settings: {
     application: "Application"
     background_checks: "Vérifications en arrière-plan"
-    session_only: "Les modifications seront perdues à la fermeture. Pour les enregistrer, vérifiez que vous pouvez écrire dans le dossier spaceclarity sur votre Bureau."
+    session_only: "Les modifications sont perdues à la fermeture. Vérifiez que vous pouvez écrire dans le dossier de votre compte, dans le dossier Data de SpaceClarity."
     weekly_idle_check: "Vérifier les caches chaque semaine si le PC est inactif"
     check_every: "Fréquence"
     protect_error: "Impossible de protéger les fichiers."

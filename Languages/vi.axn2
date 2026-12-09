@@ -805,7 +805,7 @@ axondoc{
   settings: {
     application: "Ứng dụng"
     background_checks: "Kiểm tra trong nền"
-    session_only: "Các thay đổi chỉ có hiệu lực cho đến khi bạn thoát. Để lưu lại, hãy kiểm tra xem bạn có quyền ghi vào thư mục spaceclarity trên màn hình nền hay không."
+    session_only: "Các thay đổi chỉ có hiệu lực cho đến khi bạn thoát. Hãy kiểm tra quyền ghi vào thư mục tài khoản của bạn bên trong thư mục Data của SpaceClarity."
     weekly_idle_check: "Kiểm tra bộ nhớ đệm hằng tuần khi máy tính không hoạt động"
     check_every: "Khoảng cách giữa các lần kiểm tra"
     protect_error: "Không thể bảo vệ tệp."

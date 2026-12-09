@@ -90,7 +90,7 @@ Page custom ShowUpdateDetectedPage LeaveUpdateDetectedPage
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageDuringUpdate
 !insertmacro MUI_PAGE_LICENSE "${RESOURCE_DIR}/LICENSE"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageDuringUpdate
-!define MUI_DIRECTORYPAGE_TEXT_TOP "Choose a new program folder on a local fixed drive. Its parent folders must be protected by Windows permissions. Upgrades reuse the registered installation folder."
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Choose a new program folder on a local fixed drive, or select the previous installation folder to reuse its Data directory. Upgrades use the registered installation folder."
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -167,7 +167,7 @@ Function ShowUpdateDetectedPage
     Abort
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 0 100% 86u "Setup found an existing ${PRODUCT_NAME} installation.$\r$\n$\r$\nInstalled version: $ExistingDisplayVersion$\r$\nSetup version: ${PRODUCT_DISPLAY_VERSION}$\r$\nInstall location: $INSTDIR$\r$\n$\r$\nSelect Update to refresh the app files only. Your settings and reports stay in your SpaceClarity folder on the Desktop."
+  ${NSD_CreateLabel} 0 0 100% 86u "Setup found an existing ${PRODUCT_NAME} installation.$\r$\n$\r$\nInstalled version: $ExistingDisplayVersion$\r$\nSetup version: ${PRODUCT_DISPLAY_VERSION}$\r$\nInstall location: $INSTDIR$\r$\n$\r$\nYour settings and reports are stored in your account's folder under $INSTDIR\Data."
   Pop $0
 
   GetDlgItem $0 $HWNDPARENT 1
@@ -319,6 +319,7 @@ Function un.RemoveInstallArtifacts
   !insertmacro ResourceFiles RemoveResource
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR\Languages"
+  ; Leave Data and each account's private files in place for reinstallation.
   RMDir "$INSTDIR"
 FunctionEnd
 

@@ -803,7 +803,7 @@ axondoc{
   settings: {
     application: "应用程序"
     background_checks: "后台检查"
-    session_only: "更改仅在退出前有效。要保存更改，请确认你对桌面上的 spaceclarity 文件夹有写入权限。"
+    session_only: "更改仅在退出前有效。请确认你有权限写入 SpaceClarity 的 Data 文件夹中属于你的账户的子文件夹。"
     weekly_idle_check: "每周在电脑空闲时检查缓存"
     check_every: "检查间隔"
     protect_error: "无法保护文件。"

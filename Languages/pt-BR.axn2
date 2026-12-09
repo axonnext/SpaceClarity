@@ -812,7 +812,7 @@ axondoc{
   settings: {
     application: "Aplicativo"
     background_checks: "Verificações em segundo plano"
-    session_only: "As alterações valem até você sair. Para salvá-las, verifique se você pode gravar na pasta spaceclarity na sua Área de Trabalho."
+    session_only: "As alterações valem até você sair. Verifique se você pode gravar na pasta da sua conta dentro da pasta Data do SpaceClarity."
     weekly_idle_check: "Verificar os caches semanalmente quando o computador estiver ocioso"
     check_every: "Verificar a cada"
     protect_error: "Não foi possível proteger os arquivos."

@@ -77,16 +77,59 @@ try {
     }
     while ($parents.Count) { Confirm-Directory $parents.Pop() $false }
 
-    if ($Mode -eq 'Install' -and (Test-Path -LiteralPath $path)) {
-        throw 'This folder already exists. Choose a new folder for SpaceClarity.'
-    }
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;OW)')
+    $reuse = $Mode -eq 'Install' -and $dir.Exists
     if (!$dir.Exists -and $Mode -ne 'Remove') {
         $dir = [IO.Directory]::CreateDirectory($path, $acl)
     }
     if ($Mode -ne 'Remove' -or $dir.Exists) {
         Confirm-Directory $dir $true
+        if ($reuse) {
+            # After uninstall only the application's protected Data tree may remain.
+            # Validate its marker and permissions before placing any program files.
+            $entries = @($dir.EnumerateFileSystemInfos() | Select-Object -First 2)
+            if ($entries.Count -ne 1 -or $entries[0].Name -cne 'Data') {
+                throw 'Choose a new program folder or the folder containing only your retained SpaceClarity Data directory.'
+            }
+        }
+        if ($Mode -ne 'Remove') {
+            # Authenticated users can browse the SID names and create their own directory.
+            # This grant does not inherit. The app creates each SID child with a private DACL.
+            $dataAcl = [Security.AccessControl.DirectorySecurity]::new()
+            $dataAcl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ad;;;AU)')
+            $data = [IO.DirectoryInfo]::new([IO.Path]::Combine($path, 'Data'))
+            $newData = !$data.Exists
+            if ($newData) {
+                if ($reuse) { throw 'The retained SpaceClarity Data directory is missing or invalid.' }
+                $data = [IO.Directory]::CreateDirectory($data.FullName, $dataAcl)
+            }
+            Confirm-Directory $data $false
+            $actual = $data.GetAccessControl()
+            # Compare the complete ACEs, ignoring ordering and automatic-inheritance
+            # bookkeeping. Entries in our protected DACL are all explicit allows.
+            function Get-DataRules([Security.AccessControl.DirectorySecurity] $Security) {
+                $sd = [Security.AccessControl.RawSecurityDescriptor]::new($Security.GetSecurityDescriptorBinaryForm(), 0)
+                foreach ($ace in $sd.DiscretionaryAcl) {
+                    $bytes = [byte[]]::new($ace.BinaryLength)
+                    $ace.GetBinaryForm($bytes, 0)
+                    [Convert]::ToBase64String($bytes)
+                }
+            }
+            if (!$actual.AreAccessRulesProtected -or
+                (Compare-Object @(Get-DataRules $dataAcl) @(Get-DataRules $actual) -CaseSensitive)) {
+                throw "The Data directory has unexpected permissions: $($data.FullName)"
+            }
+            $marker = [IO.FileInfo]::new([IO.Path]::Combine($data.FullName, '.spaceclarity-data-v1'))
+            if ($newData) {
+                [IO.File]::Open($marker.FullName, [IO.FileMode]::CreateNew).Dispose()
+                $marker.Attributes = $marker.Attributes -bor [IO.FileAttributes]::Hidden
+            }
+            $marker.Refresh()
+            if (!$marker.Exists -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $marker.Length -ne 0) {
+                throw 'The existing Data directory does not have a valid SpaceClarity data marker.'
+            }
+        }
         $languages = [IO.DirectoryInfo]::new([IO.Path]::Combine($path, 'Languages'))
         if (!$languages.Exists -and $Mode -ne 'Remove') {
             $languages = [IO.Directory]::CreateDirectory($languages.FullName, $acl)
