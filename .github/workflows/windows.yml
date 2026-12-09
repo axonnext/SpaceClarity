@@ -47,6 +47,9 @@ jobs:
       - name: Reject malformed release packages without a signing key
         run: ./tests/check-release-inputs.ps1
       - name: Run all tests natively and require both registry and access token checks
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           cargo +1.100.1-x86_64-pc-windows-msvc test --locked --all-targets -- --color never --format pretty |
             Tee-Object -Variable results
@@ -60,6 +63,8 @@ jobs:
         timeout-minutes: 10
         env:
           SPACECLARITY_RECYCLE_FIXTURE: synthetic-only
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           foreach ($case in 'guarded_shell_recycles_only_the_ci_fixture', 'guarded_shell_recycles_only_the_ci_folder') {
             $test = "Core::platform::win::recycle::tests::$case"
