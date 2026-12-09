@@ -106,6 +106,11 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Fresh','Legacy','In
     $check = {
         param([string]$Phase, [string]$PeerSid)
         $ErrorActionPreference = 'Stop'
+        trap {
+            [Console]::Error.WriteLine("[$Phase] $($_.Exception.Message)")
+            [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage)
+            exit 1
+        }
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         if ([Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             throw 'Expected a standard user.'
@@ -114,9 +119,12 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Fresh','Legacy','In
         $app = Join-Path $dir 'spaceclarity.exe'
         $data = Join-Path $dir ('Data\' + $identity.User.Value)
         $report = Join-Path $data 'ci-report.axn2'
-        $reference = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'ci-report.sha256'
+        $profileDir = [Environment]::GetFolderPath('UserProfile')
+        Write-Host "[$Phase] $($identity.Name), SID $($identity.User.Value), profile '$profileDir', USERPROFILE '$env:USERPROFILE'."
+        $reference = Join-Path $profileDir 'ci-report.sha256'
         $desktop = [Environment]::GetFolderPath('DesktopDirectory', 'Create')
         $legacy = Join-Path $desktop 'spaceclarity'
+        Write-Host "[$Phase] Checking Desktop '$desktop' and installed data '$data'."
         if ($Phase -in 'Fresh','Legacy') {
             if (Test-Path -LiteralPath $legacy) { throw 'The new account already has a Desktop data folder.' }
             if ($Phase -eq 'Legacy') {
@@ -129,8 +137,9 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Fresh','Legacy','In
                 $previousHash = (Get-FileHash -LiteralPath $oldReport).Hash
             }
             & $app --scan-report ci-report.axn2 --demo | Out-Host
-            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $report -PathType Leaf)) {
-                throw "The installed application could not save a standard user's report in $data."
+            if ($LASTEXITCODE -ne 0) { throw "SpaceClarity --scan-report exited with code $LASTEXITCODE while saving '$report'." }
+            if (!(Test-Path -LiteralPath $report -PathType Leaf)) {
+                throw "SpaceClarity reported success but the report is missing at '$report'."
             }
             [IO.File]::WriteAllText($reference, (Get-FileHash -LiteralPath $report).Hash)
             if ($Phase -eq 'Legacy') {
@@ -158,27 +167,38 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Fresh','Legacy','In
         if ($Phase -eq 'Installed') {
             $testName = 'ci-write-' + [guid]::NewGuid().ToString('N') + '.axn2'
             & $app --scan-report $testName --demo | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw 'Could not save a new report after reinstalling.' }
+            if ($LASTEXITCODE -ne 0) { throw "SpaceClarity --scan-report exited with code $LASTEXITCODE after reinstalling." }
             Remove-Item -LiteralPath (Join-Path $data $testName)
         }
         if ($Phase -ne 'Removed') {
             & $app --compare $report $report | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw 'Could not reopen the installed report.' }
+            if ($LASTEXITCODE -ne 0) { throw "SpaceClarity --compare exited with code $LASTEXITCODE while reopening '$report'." }
         }
     }
     # A credentialed Windows launch allows only 1,024 command-line characters.
     # Program Files lets the test account read the script while protecting it from changes.
-    $checkFile = Join-Path $env:ProgramFiles ("SpaceClarity-CI-{0}.ps1" -f [guid]::NewGuid())
+    $checkName = "SpaceClarity-CI-{0}" -f [guid]::NewGuid()
+    $checkFile = Join-Path $env:ProgramFiles "$checkName.ps1"
+    $stdout = Join-Path $env:RUNNER_TEMP "$checkName.stdout.log"
+    $stderr = Join-Path $env:RUNNER_TEMP "$checkName.stderr.log"
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
         Set-Content -LiteralPath $checkFile -Value $check.ToString() -Encoding utf8BOM
         $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
             '-File', ('"{0}"' -f $checkFile), '-Phase', $Phase)
         if ($PeerSid) { $arguments += '-PeerSid', $PeerSid.Value }
-        $process = Start-Process -FilePath $shell -Credential $Account -LoadUserProfile -NoNewWindow -PassThru -Wait `
+        # Load the test account's environment as well as its registry profile.
+        $process = Start-Process -FilePath $shell -Credential $Account -LoadUserProfile -UseNewEnvironment -PassThru -Wait `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr `
             -WorkingDirectory $env:SystemRoot -ArgumentList $arguments
         if ($process.ExitCode -ne 0) { throw "Standard-user check $Phase failed with exit code $($process.ExitCode)." }
     } finally {
+        foreach ($log in $stdout, $stderr) {
+            if (Test-Path -LiteralPath $log) {
+                Get-Content -LiteralPath $log | ForEach-Object { Write-Host "[standard-user $Phase] $_" }
+                Remove-Item -LiteralPath $log
+            }
+        }
         if (Test-Path -LiteralPath $checkFile) { Remove-Item -LiteralPath $checkFile }
     }
 }
