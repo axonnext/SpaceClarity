@@ -48,12 +48,12 @@ const CHECKS: &[(&str, &str)] = &[
         "Core::engine::tests::oversized_download_is_permanent_only_after_consent_and_fresh_verification",
     ),
     (
-        "Desktop storage rejects collisions with the installation",
-        "Core::storage::user_data::tests::installed_data_rejects_collisions_and_installation_overlap",
+        "Application data rejects collisions and missing Data directories",
+        "Core::storage::user_data::tests::installed_data_rejects_collisions_and_unprovisioned_roots",
     ),
     (
-        "Desktop settings reopen after a restart",
-        "Core::storage::user_data::tests::installed_data_reopens_the_same_desktop_directory",
+        "The account’s installed settings reopen after a restart",
+        "Core::storage::user_data::tests::installed_data_reopens_the_same_account_directory",
     ),
     (
         "Top-level installers and skipped links",
@@ -102,7 +102,7 @@ fn passed(status: bool, output: &str) -> bool {
 
 fn check() -> io::Result<bool> {
     let suite = env::current_exe()?.with_file_name("SpaceClarity-Windows-Tests.exe");
-    println!("SpaceClarity 0.14.5  |  Windows verification\n");
+    println!("SpaceClarity 0.14.6  |  Windows verification\n");
     println!("These checks use test files and an isolated registry key.");
     println!("They do not change startup settings or clean your PC.\n");
     let mut count = 0;

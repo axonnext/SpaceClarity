@@ -51,9 +51,9 @@ fn installed_cli_identifies_itself_and_reads_the_bundled_report() {
     assert!(opened.status.success(), "{opened:?}");
 }
 
-// HOME is process-local here. Windows known folders cannot be redirected this
-// way. Windows write-policy coverage lives in the binary tests and in the
-// installed-application smoke test on the disposable Windows runner.
+// The Unix fixture exercises the installed layout with a private home and
+// application directory. The Windows installer test provisions its real ACLs
+// and runs the application under a separate standard account.
 #[cfg(not(windows))]
 #[test]
 fn demo_report_enforces_write_policy_and_reopens_through_cli() {
@@ -68,6 +68,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     // Launch an isolated executable with a completely different working directory.
     let folder = root.0.join("Installed application");
     fs::create_dir(&folder).unwrap();
+    let data = folder.join("Data");
     let app = folder.join("spaceclarity");
     fs::copy(env!("CARGO_BIN_EXE_spaceclarity"), &app).unwrap();
     let home = root.0.join("Test account");
@@ -87,11 +88,12 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    let dir = desktop.join("spaceclarity");
+    let dir = data.join("User");
     let report = dir.join(name);
     assert!(report.is_file());
     assert!(!root.0.join(name).exists());
-    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(!desktop.join("spaceclarity").exists());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
     let outside = root.0.join("unauthorised.axn2");
     let reserved = dir.join("settings.axn2");
     let raw = fs::read_to_string(&report).unwrap();
