@@ -32,4 +32,29 @@ function Check-Versions([hashtable] $Limits, [string] $Edges) {
         }
         $name, $version = $Matches[1], $Matches[2]
         if (!$versions.ContainsKey($name)) {
-            $versions[$name] = [System.Collections.Generic.Hash
+            $versions[$name] = [System.Collections.Generic.HashSet[string]]::new()
+        }
+        [void]$versions[$name].Add($version)
+    }
+    foreach ($name in ($versions.Keys | Sort-Object)) {
+        $limit = if ($limits.ContainsKey($name)) { $limits[$name] } else { 1 }
+        if ($versions[$name].Count -gt $limit) {
+            $found = ($versions[$name] | Sort-Object) -join ', '
+            throw "Duplicate versions of $name exceed the limit of $limit for $Target ($Edges). Found $found."
+        }
+    }
+}
+Check-Versions $limits 'normal,build'
+# A version previously needed only by build tools must not silently enter the app.
+Check-Versions @{ hashbrown = 2; miniz_oxide = 2; 'windows-sys' = 2 } 'normal,no-proc-macro'
+
+# A direct binding must share its exact version with another consumer.
+foreach ($row in (Tree @('--depth', '1'))) {
+    if ($row -notmatch '^(windows|windows-core|windows-sys) v(\S+)') { continue }
+    $id = "$($Matches[1])@$($Matches[2])"
+    $parents = @(Tree @('--depth', '1', '--invert', $id) | Select-Object -Skip 1)
+    if (!($parents | Where-Object { $_ -notmatch '^spaceclarity v' })) {
+        throw "Only SpaceClarity uses $id. Align with an existing binding before release."
+    }
+    Write-Host "$id shared by $($parents -join ', ')"
+}
