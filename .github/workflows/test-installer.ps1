@@ -166,12 +166,21 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Fresh','Legacy','In
             if ($LASTEXITCODE -ne 0) { throw 'Could not reopen the installed report.' }
         }
     }
-    # Windows PowerShell loads the alternate user's profile and known folders.
-    $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("& { $check } '$Phase' '$PeerSid'"))
+    # A credentialed Windows launch allows only 1,024 command-line characters.
+    # Program Files lets the test account read the script while protecting it from changes.
+    $checkFile = Join-Path $env:ProgramFiles ("SpaceClarity-CI-{0}.ps1" -f [guid]::NewGuid())
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $process = Start-Process -FilePath $shell -Credential $Account -LoadUserProfile -NoNewWindow -PassThru -Wait `
-        -WorkingDirectory $env:SystemRoot -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand',$command
-    if ($process.ExitCode -ne 0) { throw "Standard-user check $Phase failed with exit code $($process.ExitCode)." }
+    try {
+        Set-Content -LiteralPath $checkFile -Value $check.ToString() -Encoding utf8BOM
+        $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+            '-File', ('"{0}"' -f $checkFile), '-Phase', $Phase)
+        if ($PeerSid) { $arguments += '-PeerSid', $PeerSid.Value }
+        $process = Start-Process -FilePath $shell -Credential $Account -LoadUserProfile -NoNewWindow -PassThru -Wait `
+            -WorkingDirectory $env:SystemRoot -ArgumentList $arguments
+        if ($process.ExitCode -ne 0) { throw "Standard-user check $Phase failed with exit code $($process.ExitCode)." }
+    } finally {
+        if (Test-Path -LiteralPath $checkFile) { Remove-Item -LiteralPath $checkFile }
+    }
 }
 
 function Remove-TestInstallation {
