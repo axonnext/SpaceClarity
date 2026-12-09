@@ -1,0 +1,320 @@
+import { ComboBox, ListView, TextEdit } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export struct TimelinePoint { level: float, loss: bool, reading: int, caption: string }
+export struct TimelineRow {
+    label: string, detail: string, value: string, note: string,
+    path: string, scope: string, fraction: float, warm: bool,
+}
+export global TimelineData {
+    in-out property <[string]> drives;
+    in-out property <int> drive;
+    in-out property <int> days;
+    in-out property <string> title;
+    in-out property <string> metric;
+    in-out property <string> subtitle;
+    in-out property <string> summary;
+    in-out property <string> explanation;
+    in-out property <string> footnote;
+    in-out property <string> empty;
+    in-out property <string> first-date;
+    in-out property <string> last-date;
+    in-out property <[TimelinePoint]> points;
+    in-out property <[TimelineRow]> rows;
+    in-out property <[string]> ticks;
+    in-out property <string> baseline;
+    in-out property <int> cursor;
+    in-out property <int> count;
+    in-out property <int> marker;
+    in-out property <bool> playing;
+    in-out property <bool> options;
+    in-out property <bool> periodic;
+    in-out property <bool> demo;
+    in-out property <bool> writable;
+    in-out property <int> retention;
+    in-out property <string> warning;
+    in-out property <string> trail;
+    in-out property <string> error;
+    in-out property <float> retained;
+    in-out property <string> amount;
+    in-out property <string> returned;
+    callback action(string, int);
+}
+
+component ReadingChart inherits Rectangle {
+    in property <bool> interactive;
+    private property <int> count: TimelineData.points.length;
+    private property <length> step: self.width / max(1,self.count);
+    for row[i] in TimelineData.points : Rectangle {
+        y: 0; x: root.step * i; width: root.step; height: 100%;
+        accessible-role: button;
+        accessible-label: row.caption;
+        accessible-enabled: root.interactive;
+        accessible-action-default => { if root.interactive { TimelineData.action("seek", row.reading); } }
+        Rectangle {
+            width: min(26px, max(1px,parent.width - 3px));
+            height: max(3px, row.level * parent.height); y: parent.height - self.height;
+            border-radius: 3px;
+            background: i == TimelineData.marker ? #75e3ca : hit.has-hover ? #9ae8d6 : row.reading > TimelineData.cursor ? #35595a : #4b9390;
+        }
+        hit := TouchArea {
+            enabled: root.interactive; mouse-cursor: pointer;
+            clicked => { TimelineData.action("seek", row.reading); }
+        }
+    }
+}
+
+// Height shows magnitude. Only colour and the signed reading encode direction.
+// Grid lines are underneath the hit areas, so every column remains selectable.
+component ChangeChart inherits Rectangle {
+    private property <length> axis: self.width < 295px ? 58px : 66px;
+    private property <length> inset: self.height >= 105px ? 49px : self.height >= 68px ? 29px : 8px;
+    private property <length> span: max(1px, self.height - self.inset - 8px);
+    private property <length> floor-y: self.inset + self.span;
+    private property <length> plot-w: max(1px,self.width - self.axis);
+    private property <length> step: self.plot-w / max(1, TimelineData.points.length);
+
+    if root.height >= 105px : LabelText {
+        x: 0; y: 0; height: 18px; width: parent.width;
+        text: Ui.tr("Change since baseline") + "  ·  " + TimelineData.baseline;
+        color: #cae4df; font-size: 12px; font-weight: 600;
+    }
+    if root.height >= 68px : HorizontalLayout {
+        x: 0; y: root.inset - 29px; height: 17px; spacing: 6px;
+        alignment: start;
+        Rectangle { width: 9px; height: 9px; border-radius: 2px; background: #75e3ca; }
+        LabelText { text: Ui.tr("Gained"); color: #d2e8e4; font-size: 11px; }
+        Rectangle { width: 7px; }
+        Rectangle { width: 9px; height: 9px; border-radius: 2px; background: #ffc478; }
+        LabelText { text: Ui.tr("Lost"); color: #d2e8e4; font-size: 11px; }
+    }
+    for col in [0,1,2,3,4,5,6,7,8,9,10,11,12] : Rectangle {
+        x: root.axis + (root.plot-w - 1px) * col / 12;
+        y: root.inset; width: 1px; height: root.span;
+        background: col == 0 ? #82aba7 : #305556;
+    }
+    for tick[i] in TimelineData.ticks : Rectangle {
+        x: 0; y: root.floor-y - root.span * i / 5;
+        height: 1px; width: root.width;
+        Rectangle {
+            x: root.axis; width: root.plot-w; height: 1px; y: 0;
+            background: i == 0 ? #a1c5bf : #416666;
+        }
+        if i == 0 || (i == 5 && root.span >= 16px) || root.span >= 82px : LabelText {
+            x: 0; y: -8px; height: 16px; width: root.axis - 7px;
+            text: tick; horizontal-alignment: right; font-size: 11px; color: #c5dfdb;
+        }
+    }
+    for row[i] in TimelineData.points : Rectangle {
+        private property <bool> selected: i == TimelineData.marker;
+        private property <color> tint: row.level == 0 ? #c5e0dc : row.loss ? #ffc478 : #75e3ca;
+        x: root.axis + i * root.step; y: root.inset - 6px; width: root.step; height: root.span + 12px;
+        accessible-role: button; accessible-label: row.caption;
+        accessible-action-default => { TimelineData.action("seek", row.reading); }
+        if row.level > 0 : Rectangle {
+            width: min(28px,max(1px,parent.width - 3px));
+            x: (parent.width - self.width) / 2;
+            height: row.level * root.span;
+            y: root.floor-y - parent.y - self.height;
+            border-radius: min(3px, self.height / 2, self.width / 2);
+            // Keep the selection inside the measured bar, even at full scale.
+            border-width: parent.selected ? min(2px, self.width / 4, self.height / 4) : 0px;
+            border-color: white;
+            background: parent.tint;
+            opacity: parent.selected || hit.has-hover ? 1 : row.reading > TimelineData.cursor ? 0.38 : 0.82;
+        }
+        if row.level == 0 : Rectangle {
+            width: min(18px, max(1px, parent.width - 2px));
+            height: parent.selected ? 4px : 2px;
+            x: (parent.width - self.width) / 2;
+            y: root.floor-y - parent.y - self.height / 2;
+            background: parent.selected || hit.has-hover ? white : parent.tint;
+        }
+        hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { TimelineData.action("seek", row.reading); }
+        }
+    }
+}
+
+component HistorySummary inherits Card {
+    in property <int> section;
+    private property <bool> rewind: self.section == 0;
+    private property <bool> regrowth: self.section == 3;
+    private property <length> pad: self.width < 350px ? 15px : 21px;
+    background: Ui.strong; border-color: Ui.strong;
+    LabelText {
+        x: root.pad; y: 14px; width: parent.width - 2 * self.x; height: 21px;
+        color: #afd5cf; font-size: 13px; text: TimelineData.title;
+    }
+    LabelText {
+        x: root.pad - 1px; y: 35px; width: parent.width - 2 * self.x; height: 46px;
+        color: white; font-size: parent.width < 350px ? 27px : 33px; font-weight: 800;
+        font-family: "SpaceClarity Display"; text: TimelineData.metric;
+    }
+    LabelText {
+        x: root.pad; y: 81px; width: parent.width - 2 * self.x; height: 22px;
+        color: #8edccb; font-size: 13px; text: TimelineData.subtitle;
+    }
+    if !root.regrowth : Rectangle {
+        x: root.pad; width: parent.width - 2 * self.x; y: 117px;
+        height: parent.height - self.y - (root.rewind ? 103px : 105px);
+        if root.rewind && TimelineData.count > 0 : ChangeChart {
+            y: 0; width: parent.width; height: max(20px,parent.height - 27px);
+        }
+        if !root.rewind : ReadingChart { interactive: false; y: 0; width: parent.width; height: max(8px,parent.height - 27px); }
+        LabelText {
+            x: 0; y: parent.height - 22px; height: 22px; width: parent.width / 2;
+            color: #b1ceca; text: TimelineData.first-date; font-size: 12px;
+        }
+        LabelText {
+            y: parent.height - 22px; height: 22px; width: parent.width / 2; x: self.width;
+            color: #b1ceca; text: TimelineData.last-date; horizontal-alignment: right; font-size: 12px;
+        }
+    }
+    if root.rewind : HorizontalLayout {
+        x: root.pad; y: parent.height - 86px; width: parent.width - 2 * self.x; height: 34px; spacing: 6px;
+        Btn { horizontal-stretch: 1; text: Ui.tr("Back"); compact: true; enabled: TimelineData.cursor > 0; clicked => { TimelineData.action("step", -1); } }
+        Btn { horizontal-stretch: 1; selected: true; text: TimelineData.playing ? Ui.tr("Pause") : Ui.tr("Play"); compact: true; enabled: TimelineData.count > 1; clicked => { TimelineData.action("play", 0); } }
+        Btn { horizontal-stretch: 1; text: Ui.tr("Next"); compact: true; enabled: TimelineData.cursor + 1 < TimelineData.count; clicked => { TimelineData.action("step", 1); } }
+    }
+    if root.regrowth : Rectangle {
+        x: root.pad; width: parent.width - 2 * self.x;
+        y: 110px + max(0px,(parent.height - 300px) / 3); height: 92px;
+        Rectangle {
+            y: 6px; width: parent.width; height: 14px; background: TimelineData.amount == "" ? #36585a : #f0bd78; border-radius: 7px;
+            Rectangle { x: 0; height: 100%; width: parent.width * TimelineData.retained; background: #75e3ca; border-radius: 7px; }
+        }
+        LabelText { x: 0; y: 32px; width: parent.width; height: 22px; color: #97edda; text: TimelineData.amount; }
+        LabelText { x: 0; y: 59px; width: parent.width; height: 22px; color: #ffcf85; text: TimelineData.returned; }
+    }
+    LabelText {
+        x: root.pad; width: parent.width - 2 * self.x;
+        height: root.rewind ? 29px : 72px; y: parent.height - self.height - 12px;
+        text: TimelineData.explanation; wrap: word-wrap; color: #daede9;
+        font-size: root.rewind ? 12px : 13px;
+    }
+}
+
+component HistoryList inherits Card {
+    private property <[TimelineRow]> model: TimelineData.rows;
+    private property <int> index: -1;
+    changed model => { records.content-y = 0px; root.index = -1; }
+    LabelText {
+        x: 18px; y: 13px; width: parent.width - 36px; height: 26px;
+        text: TimelineData.summary; font-weight: 700; font-size: 17px;
+    }
+    LabelText {
+        x: 18px; y: 40px; width: parent.width - 36px; height: 39px; font-size: 12px;
+        text: TimelineData.footnote; color: Ui.muted; wrap: word-wrap;
+    }
+    Rectangle { y: 84px; x: 18px; width: parent.width - 36px; height: 1px; background: Ui.line; }
+    records := ListView {
+        x: 9px; y: 89px; width: parent.width - 18px; height: parent.height - self.y - 10px;
+        horizontal-scrollbar-policy: always-off;
+        for row[i] in root.model : Rectangle {
+            width: records.visible-width - 12px; height: 68px;
+            background: hit.has-hover ? Ui.soft : Ui.surface;
+            border-radius: 8px;
+            accessible-role: button; accessible-label: row.label + " " + row.value + " " + row.note + " " + row.detail;
+            accessible-action-default => { TimelineData.action("inspect", i); root.index = i; }
+            LabelText { x: 10px; y: 6px; height: 22px; width: parent.width - 165px; text: row.label; font-weight: 600; }
+            LabelText { x: 10px; y: 28px; height: 20px; width: parent.width - 165px; color: Ui.muted; text: row.detail; font-size: 12px; }
+            LabelText {
+                x: parent.width - 151px; y: 6px; height: 22px; width: 141px;
+                horizontal-alignment: right; color: row.warm ? Ui.amber : Ui.teal; font-weight: 700; text: row.value;
+            }
+            LabelText {
+                x: parent.width - 151px; y: 28px; height: 20px; width: 141px;
+                horizontal-alignment: right; color: Ui.muted; font-size: 12px; text: row.note;
+            }
+            Rectangle {
+                x: 10px; y: 54px; width: parent.width - 20px; height: 4px; border-radius: 2px; background: Ui.dark ? Ui.line : #edf3f1;
+                Rectangle { x: 0; width: row.fraction * parent.width; height: parent.height; border-radius: 2px; background: row.warm ? (Ui.dark ? Ui.amber : #dca551) : (Ui.dark ? Ui.teal : #2a9f8e); }
+            }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { TimelineData.action("inspect", i); root.index = i; } }
+        }
+    }
+    if root.model.length == 0 : LabelText {
+        x: 28px; y: 93px; height: parent.height - 110px; width: parent.width - 56px;
+        horizontal-alignment: center; wrap: word-wrap; text: TimelineData.empty; color: Ui.muted;
+    }
+    if root.index >= 0 && root.index < root.model.length : Card {
+        private property <TimelineRow> item: root.model[root.index];
+        TouchArea {}
+        LabelText { x: 18px; y: 15px; width: parent.width - 36px; height: 31px; text: item.label; font-size: 18px; font-weight: 700; }
+        LabelText { x: 18px; y: 53px; width: parent.width - 36px; height: 29px; text: item.value + "   ·   " + item.note; color: Ui.teal; font-weight: 600; }
+        TextEdit { x: 18px; y: 91px; width: parent.width - 36px; height: parent.height - self.y - 68px; read-only: true; wrap: char-wrap; text: item.detail + (item.path != "" ? "\n\n" + item.path : "") + (TimelineData.trail != "" ? "\n\n" + TimelineData.trail : ""); }
+        Btn { width: self.preferred-width; x: parent.width - self.width - 18px; y: parent.height - 51px; compact: true; text: Ui.tr("Close"); clicked => { root.index = -1; } }
+    }
+}
+
+component Options inherits Card {
+    LabelText { x: 22px; y: 16px; width: parent.width - 44px; height: 24px; text: Ui.tr("Local history"); font-weight: 700; font-size: 18px; }
+    LabelText {
+        x: 22px; y: 43px; width: parent.width - 44px; height: 45px; wrap: word-wrap;
+        text: Ui.tr("History includes drive space, folder names and cleanup measurements. Saved scan reports are managed separately."); color: Ui.muted;
+    }
+    LabelText { x: 22px; y: 94px; height: 34px; text: Ui.tr("Keep readings for"); }
+    ComboBox {
+        x: 196px; y: 94px; height: 34px; width: 160px; accessible-label: Ui.tr("History retention");
+        enabled: TimelineData.writable; model: [Ui.tr("Off"), "7 " + Ui.tr("days"), "30 " + Ui.tr("days"), "90 " + Ui.tr("days"), "365 " + Ui.tr("days")];
+        current-index <=> TimelineData.retention;
+        selected(value) => { TimelineData.action("retain", self.current-index); }
+    }
+    Btn {
+        x: 372px; y: 94px; width: min(self.preferred-width, parent.width - self.x - 22px); compact: true; enabled: TimelineData.writable && !TimelineData.demo && TimelineData.retention > 0 && TimelineData.warning == "";
+        text: TimelineData.periodic ? Ui.tr("Stop periodic readings") : Ui.tr("Start periodic readings");
+        clicked => { TimelineData.action("periodic",0); }
+    }
+    LabelText {
+        x: 22px; y: 136px; width: parent.width - 44px; height: 43px;
+        text: TimelineData.demo ? Ui.tr("Demo history stays in memory. Periodic readings are disabled.") : TimelineData.writable ? Ui.tr("Periodic readings check drive capacity every 30 minutes while SpaceClarity is running.") : Ui.tr("Open a standard session to change history settings.");
+        wrap: word-wrap; color: Ui.muted; font-size: 13px;
+    }
+    if TimelineData.warning != "" : LabelText {
+        x: 22px; y: parent.height - 100px; height: 34px; width: parent.width - 44px;
+        wrap: word-wrap; text: TimelineData.warning; color: Ui.red; font-size: 13px;
+    }
+    HorizontalLayout {
+        x: 22px; y: parent.height - 53px; height: 34px; width: parent.width - 44px; spacing: 8px;
+        Btn { compact: true; enabled: TimelineData.writable; text: Ui.tr("Clear history"); clicked => { TimelineData.action("clear",0); } }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { compact: true; text: TimelineData.warning != "" ? Ui.tr("Cancel") : Ui.tr("Done"); clicked => { TimelineData.action("options",0); } }
+        if TimelineData.warning != "" : Btn { compact: true; danger: true; text: Ui.tr("Confirm"); clicked => { TimelineData.action("confirm",0); } }
+    }
+}
+
+export component TimelinePage inherits Rectangle {
+    in property <int> section;
+    HorizontalLayout {
+        y: 0; width: parent.width; height: 35px; spacing: 7px;
+        LabelText { text: root.section == 0 ? Ui.tr("Space Rewind") : root.section == 3 ? Ui.tr("What came back?") : Ui.tr("Storage forecast"); font-size: 24px; font-weight: 700; horizontal-stretch: 1; }
+        if root.section != 3 && !TimelineData.options : HorizontalLayout {
+            spacing: 3px; alignment: end;
+            for days in [1, 7, 30, 90, 365] : Btn {
+                compact: true; flat: true; selected: days == TimelineData.days;
+                visible: root.section == 0 || (days != 1 && days != 365);
+                enabled: self.visible;
+                text: days == 1 ? Ui.tr("24h") : days == 365 ? Ui.tr("1y") : Ui.tr(days + "d");
+                clicked => { TimelineData.action("range",days); }
+            }
+        }
+        if !TimelineData.options && TimelineData.drives.length > 0 : ComboBox {
+            enabled: TimelineData.drives.length > 1;
+            width: 87px; accessible-label: Ui.tr("Drive"); model: TimelineData.drives;
+            current-index <=> TimelineData.drive; selected(value) => { TimelineData.action("drive",self.current-index); }
+        }
+        Btn { compact: true; text: Ui.tr("History"); selected: TimelineData.options; clicked => { TimelineData.action("options",0); } }
+    }
+    if TimelineData.error != "" : LabelText {
+        x: 2px; y: 36px; height: 29px; width: parent.width - 4px;
+        text: TimelineData.error; color: Ui.red; font-size: 13px;
+    }
+    if !TimelineData.options : HorizontalLayout {
+        y: TimelineData.error == "" ? 48px : 68px; width: parent.width; height: parent.height - self.y; spacing: 13px;
+        HistorySummary { width: root.width * 0.385; section: root.section; }
+        HistoryList { horizontal-stretch: 1; }
+    }
+    if TimelineData.options : Options { y: TimelineData.error == "" ? 48px : 68px; width: parent.width; height: parent.height - self.y; }
+}

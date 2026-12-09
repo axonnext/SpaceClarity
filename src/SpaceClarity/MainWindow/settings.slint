@@ -1,0 +1,534 @@
+import { ComboBox, ListView, ScrollView, SpinBox } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export global SettingsData {
+    in-out property <bool> demo;
+    in-out property <bool> elevated;
+    in-out property <bool> hibernating;
+    in-out property <bool> blocked;
+    in-out property <bool> recycle;
+    in-out property <bool> readonly-caches;
+    in-out property <string> lifetime;
+    in-out property <bool> tray;
+    in-out property <bool> startup;
+    in-out property <bool> startup-enabled;
+    in-out property <bool> startup-remove;
+    in-out property <string> startup-note;
+    in-out property <bool> low-space;
+    in-out property <bool> weekly;
+    in-out property <int> threshold;
+    in-out property <int> interval;
+    in-out property <bool> paused;
+    in-out property <int> language;
+    in-out property <[string]> languages;
+    in-out property <string> language-progress;
+    in-out property <[string]> language-details;
+    callback inspect-language();
+    in-out property <bool> privacy-review;
+    in-out property <bool> protecting;
+    in-out property <string> failure-details;
+    in-out property <bool> folder-blocked;
+    in-out property <bool> shared-folder;
+    callback protect-state();
+    callback change(string, int);
+    callback replace();
+    callback hibernate();
+}
+
+component SectionTitle inherits LabelText {
+    x: 22px;
+    y: 16px;
+    height: 28px;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+component Divider inherits Rectangle {
+    x: 22px;
+    height: 1px;
+    background: Ui.line;
+}
+
+component PreferenceToggle inherits Rectangle {
+    in property <string> title;
+    in property <string> setting;
+    out property <length> title-height: label.preferred-height;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    x: 14px;
+    height: 52px;
+    border-radius: 8px;
+    background: hit.has-hover && root.enabled ? Ui.bg : transparent;
+    border-color: focus-ring.has-focus ? Ui.teal : transparent;
+    border-width: 1px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.title;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggle(); }
+    forward-focus: focus-ring;
+    function toggle() {
+        if root.enabled { SettingsData.change(root.setting, 0); }
+    }
+    label := LabelText {
+        x: 8px;
+        width: parent.width - 68px;
+        height: 100%;
+        text: root.title;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: parent.width - 46px;
+        y: (parent.height - self.height) / 2;
+        width: 38px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.checked ? Ui.accent : Ui.surface;
+        border-width: root.checked ? 0px : 1.5px;
+        border-color: Ui.muted;
+        animate background { duration: 120ms; }
+        Rectangle {
+            x: root.checked ? 19px : 3px;
+            y: 3px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: root.checked ? white : Ui.muted;
+            animate x { duration: 120ms; easing: ease-in-out; }
+        }
+    }
+    focus-ring := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { focus-ring.focus(); root.toggle(); }
+    }
+}
+
+component CleanupSettings inherits Card {
+    in property <bool> busy;
+    in property <bool> compact;
+    in property <bool> tight;
+    callback restore();
+    height: restore-btn.y + restore-btn.height + (tight ? 8px : compact ? 12px : 16px);
+    SectionTitle { y: root.tight ? 3px : root.compact ? 8px : 16px; width: parent.width - 44px; text: Ui.tr("Cleanup"); }
+    recycling := PreferenceToggle {
+        width: parent.width - 28px;
+        y: root.tight ? 31px : root.compact ? 38px : 48px;
+        height: max(root.tight ? 30px : root.compact ? 38px : 54px, self.title-height + 2px);
+        title: Ui.tr("Send downloads and eligible AppData leftovers to the Recycle Bin");
+        setting: "recycle";
+        checked: SettingsData.recycle;
+    }
+    recycling-note := Text {
+        x: 22px; y: recycling.y + recycling.height + 2px;
+        width: parent.width - 44px;
+        height: self.preferred-height;
+        color: Ui.muted;
+        font-size: root.tight ? 12px : 13px;
+        wrap: word-wrap;
+        text: SettingsData.recycle ? Ui.tr("Folders go to the Recycle Bin as one item. Windows will ask before permanently deleting an oversized item.") : Ui.tr("When this is off, selected downloads and eligible AppData leftovers are permanently deleted. Other cleanup actions are unchanged.");
+    }
+    caches := PreferenceToggle {
+        width: parent.width - 28px; y: recycling-note.y + recycling-note.height + (root.compact ? 2px : 7px);
+        height: max(root.tight ? 30px : root.compact ? 38px : 52px, self.title-height + 2px);
+        title: Ui.tr("Include read-only files in rebuildable caches");
+        setting: "readonly-caches";
+        checked: SettingsData.readonly-caches;
+        enabled: !root.busy;
+    }
+    line := Divider { width: parent.width - 44px; y: caches.y + caches.height + (root.compact ? 2px : 7px); }
+    LabelText {
+        x: 22px; y: line.y + (root.compact ? 0px : 5px);
+        height: root.tight ? 25px : root.compact ? 30px : 34px;
+        width: parent.width - 150px;
+        color: Ui.muted;
+        text: Ui.tr("Lifetime bytes removed");
+    }
+    LabelText {
+        x: parent.width - 132px; y: line.y + (root.compact ? 0px : 5px);
+        width: 110px; height: root.tight ? 25px : root.compact ? 30px : 34px;
+        horizontal-alignment: right;
+        font-weight: 700;
+        color: Ui.teal;
+        text: SettingsData.lifetime;
+    }
+    restore-btn := Btn {
+        x: 22px; y: line.y + (root.tight ? 26px : root.compact ? 32px : 44px);
+        width: parent.width - 44px;
+        compact: true;
+        text: SettingsData.hibernating ? Ui.tr("Enabling hibernation…") : Ui.tr("Turn hibernation back on");
+        enabled: !root.busy && !SettingsData.hibernating && !SettingsData.demo;
+        clicked => { root.restore(); }
+    }
+}
+
+component BackgroundSettings inherits Card {
+    in property <bool> compact;
+    in property <bool> tight;
+    private property <length> row-size: tight ? 30px : compact ? 38px : 50px;
+    private property <length> gap: tight ? 3px : compact ? 7px : 12px;
+    callback explain();
+    SectionTitle { y: root.tight ? 3px : root.compact ? 8px : 16px; width: parent.width - 44px; text: Ui.tr("Background checks"); }
+    tray := PreferenceToggle {
+        width: parent.width - 28px;
+        y: root.tight ? 31px : root.compact ? 38px : 50px;
+        height: max(root.row-size, self.title-height + 2px);
+        title: Ui.tr("Keep SpaceClarity in the system tray");
+        setting: "tray";
+        checked: SettingsData.tray;
+    }
+    startup := PreferenceToggle {
+        width: parent.width - 28px; y: tray.y + tray.height;
+        height: root.row-size;
+        title: Ui.tr("Start with Windows");
+        setting: "startup";
+        checked: SettingsData.startup;
+        enabled: SettingsData.startup-enabled;
+        opacity: self.enabled ? 1 : 0.65;
+    }
+    // Exceptionally long operating-system messages open in the detail view.
+    // They cannot push the reminder controls below the edge of the window.
+    note-measure := Text {
+        visible: false; width: parent.width - 44px;
+        font-size: root.tight ? 12px : 13px; wrap: word-wrap;
+        text: SettingsData.startup-note;
+    }
+    private property <bool> long-note: note-measure.preferred-height > (tight ? 34px : 56px);
+    startup-note := Rectangle {
+        x: 22px; y: startup.y + startup.height;
+        width: parent.width - 44px;
+        height: root.long-note ? 32px : note-measure.preferred-height;
+        if !root.long-note : Text {
+            width: 100%; height: 100%;
+            color: Ui.muted; font-size: note-measure.font-size; wrap: word-wrap;
+            text: SettingsData.startup-note;
+        }
+        if root.long-note : Btn {
+            width: 100%; height: 30px; compact: true;
+            text: Ui.tr("Start with Windows") + "  ·  " + Ui.tr("Details");
+            clicked => { root.explain(); }
+        }
+    }
+    if SettingsData.startup-remove : Btn {
+        x: 22px; y: startup-note.y + startup-note.height + 3px;
+        width: parent.width - 44px;
+        compact: true;
+        text: Ui.tr("Remove startup entry");
+        clicked => { SettingsData.change("remove-startup", 0); }
+    }
+    divider := Divider {
+        width: parent.width - 44px;
+        y: startup-note.y + startup-note.height + (SettingsData.startup-remove ? 37px : 0px) + root.gap;
+    }
+    low := PreferenceToggle {
+        width: parent.width - 28px;
+        y: divider.y + root.gap;
+        height: max(root.row-size, self.title-height + 2px);
+        title: Ui.tr("Notify me when the system drive is low on space");
+        setting: "low-space";
+        checked: SettingsData.low-space;
+    }
+    details := Rectangle {
+        x: 22px; y: low.y + low.height + (root.compact ? 1px : 6px);
+        width: parent.width - 44px; height: root.compact ? 78px : 94px;
+        border-radius: 9px;
+        background: Ui.bg;
+        LabelText {
+            x: 12px; y: root.compact ? 3px : 6px; width: parent.width - 206px; height: 34px;
+            text: Ui.tr("Below");
+            color: Ui.muted;
+        }
+        SpinBox {
+            x: parent.width - 188px; y: root.compact ? 4px : 7px;
+            width: 136px; height: 32px;
+            accessible-label: Ui.tr("Below") + " GiB";
+            minimum: 1; maximum: 500;
+            value <=> SettingsData.threshold;
+            edited(v) => { SettingsData.change("threshold", v); }
+        }
+        LabelText {
+            x: parent.width - 44px; y: root.compact ? 3px : 6px; width: 38px; height: 34px;
+            text: "GiB"; color: Ui.muted;
+        }
+        LabelText {
+            x: 12px; y: root.compact ? 37px : 43px;
+            width: parent.width - 204px; height: 39px;
+            color: Ui.muted;
+            text: Ui.tr("Check every");
+            wrap: word-wrap;
+        }
+        for minutes[i] in [30, 60] : Btn {
+            x: parent.width - 188px + i * 92px;
+            y: root.compact ? 40px : 45px; width: 85px;
+            primary: SettingsData.interval == minutes;
+            compact: true;
+            text: minutes + " " + Ui.tr("minutes");
+            clicked => { SettingsData.change("interval", minutes); }
+        }
+    }
+    weekly := PreferenceToggle {
+        width: parent.width - 28px;
+        y: details.y + details.height + root.gap;
+        height: max(root.row-size, self.title-height + 2px);
+        title: Ui.tr("Check caches weekly while the computer is idle");
+        setting: "weekly";
+        checked: SettingsData.weekly;
+    }
+    Divider { width: parent.width - 44px; y: (weekly.y + weekly.height + pause.y) / 2; }
+    pause := Btn {
+        x: 22px; y: parent.height - self.height - (root.tight ? 8px : root.compact ? 12px : 20px);
+        width: parent.width - 44px;
+        compact: true;
+        enabled: (SettingsData.weekly || SettingsData.low-space);
+        text: SettingsData.paused ? Ui.tr("Resume reminders") : Ui.tr("Pause reminders for one day");
+        clicked => { SettingsData.change("pause", 0); }
+    }
+}
+
+component LanguageProgress inherits Rectangle {
+    callback inspect();
+    accessible-role: button;
+    accessible-label: Ui.tr("Translation Details") + " · " + SettingsData.language-progress;
+    accessible-action-default => { root.inspect(); }
+    forward-focus: focus-ring;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: focus-ring.has-focus ? Ui.teal : transparent;
+    background: hit.has-hover ? Ui.soft : transparent;
+    LabelText {
+        x: 3px; y: 0px; width: parent.width - 22px; height: 100%;
+        font-size: 12px; color: Ui.teal; wrap: word-wrap;
+        text: SettingsData.language-progress;
+    }
+    LabelText {
+        x: parent.width - 18px; width: 18px; height: 100%;
+        color: Ui.teal; font-size: 18px; horizontal-alignment: center; text: "›";
+    }
+    focus-ring := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" { root.inspect(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.inspect(); }
+    }
+}
+
+component ApplicationSettings inherits Card {
+    callback inspect();
+    callback protect();
+    in property <bool> compact;
+    in property <bool> tight;
+    SectionTitle { y: root.tight ? 3px : root.compact ? 8px : 16px; width: parent.width - 44px; text: Ui.tr("Application"); }
+    private property <length> field-width: (self.width - 56px) / 2;
+    private property <length> label-y: tight ? 30px : compact ? 36px : 52px;
+    LabelText {
+        x: 22px; y: root.label-y; height: 19px; width: root.field-width;
+        text: Ui.tr("Language");
+    }
+    ComboBox {
+        x: 22px; y: root.label-y + 21px; width: root.field-width; height: 34px;
+        accessible-label: Ui.tr("Language");
+        model: SettingsData.languages;
+        current-index <=> SettingsData.language;
+        selected(value) => { SettingsData.change("language", self.current-index); }
+    }
+    LabelText {
+        x: 34px + root.field-width; y: root.label-y; height: 19px; width: root.field-width;
+        text: Ui.tr("Appearance");
+    }
+    ComboBox {
+        x: 34px + root.field-width; y: root.label-y + 21px; width: root.field-width; height: 34px;
+        accessible-label: Ui.tr("Appearance");
+        model: [Ui.tr("Light"), Ui.tr("Dark")];
+        current-index <=> Ui.theme;
+        selected(value) => { SettingsData.change("theme", self.current-index); }
+    }
+    private property <bool> split-actions: SettingsData.privacy-review && self.height < self.label-y + 134px;
+    progress := LanguageProgress {
+        x: 22px; y: root.label-y + (root.tight ? 60px : 62px);
+        width: root.split-actions ? root.field-width : parent.width - 44px;
+        height: 34px;
+        inspect => { root.inspect(); }
+    }
+    if SettingsData.privacy-review : Btn {
+        x: root.split-actions ? 34px + root.field-width : 22px;
+        y: root.split-actions ? progress.y : progress.y + progress.height + 4px;
+        width: root.split-actions ? root.field-width : parent.width - 44px;
+        compact: true; text: Ui.tr("Protect Existing Files");
+        enabled: !SettingsData.protecting;
+        clicked => { root.protect(); }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <bool> busy;
+    private property <string> confirmation;
+    private property <bool> reading-details: confirmation == "skipped" || confirmation == "startup" || confirmation == "language";
+    private property <length> title-space: self.height < 580px ? 44px : 63px;
+    private property <bool> unreadable: SettingsData.blocked && !SettingsData.folder-blocked;
+    private property <bool> show-notice: SettingsData.blocked || SettingsData.folder-blocked || SettingsData.shared-folder;
+    LabelText {
+        x: 0px; y: 0px; height: min(root.title-space, 48px); width: 100%;
+        text: Ui.tr("Settings");
+        font-size: root.height < 580px ? 26px : 30px; font-weight: 700;
+    }
+    if root.confirmation == "" && SettingsData.failure-details != "" : Btn {
+        x: parent.width - self.width; y: 4px; width: min(290px, parent.width / 2);
+        text: Ui.tr("Review Skipped Files"); compact: true;
+        clicked => { root.confirmation = "skipped"; }
+    }
+    if root.reading-details : Card {
+        y: 63px; width: parent.width; height: parent.height - self.y;
+        SectionTitle {
+            width: parent.width - 230px;
+            text: root.confirmation == "language" ? Ui.tr("Translation Details")
+                : root.confirmation == "startup" ? Ui.tr("Start with Windows") : Ui.tr("Review Skipped Files");
+        }
+        Btn {
+            x: parent.width - 175px; y: 12px; width: 152px;
+            text: Ui.tr("Close"); compact: true;
+            clicked => { root.confirmation = ""; }
+        }
+        if root.confirmation == "language" : Rectangle {
+            x: 22px; y: 59px; width: parent.width - 44px; height: parent.height - 81px;
+            summary := Text {
+                x: 0px; y: 0px; width: parent.width; height: self.preferred-height;
+                text: SettingsData.language-progress; color: Ui.teal; font-size: 15px;
+                font-weight: 600; wrap: word-wrap;
+            }
+            rows := ListView {
+                x: 0px; y: summary.height + 14px; width: parent.width; height: parent.height - self.y;
+                horizontal-scrollbar-policy: always-off;
+                for line[i] in SettingsData.language-details : Rectangle {
+                    width: rows.visible-width - 16px; height: item.preferred-height + 12px;
+                    background: mod(i, 2) == 0 ? Ui.stripe : Ui.surface;
+                    item := Text {
+                        x: 8px; y: 6px; width: parent.width - 16px; height: self.preferred-height;
+                        text: line; wrap: word-wrap; color: Ui.ink; font-size: 14px;
+                    }
+                }
+            }
+        }
+        if root.confirmation != "language" : details := ScrollView {
+            x: 22px; y: 65px; width: parent.width - 44px; height: parent.height - 88px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width; content-height: reasons.height + 8px;
+            reasons := Text {
+                x: 0px; y: 0px; width: details.visible-width - 16px;
+                height: self.preferred-height; wrap: word-wrap; color: Ui.ink;
+                font-size: 15px; text: root.confirmation == "startup" ? SettingsData.startup-note : SettingsData.failure-details;
+            }
+        }
+    }
+    // Only the separate diagnostic reader can scroll. Allocate the preferences
+    // the actual remaining height after both kinds of notice have been laid out.
+    if root.confirmation == "" : panel := Rectangle {
+        x: 0px; y: root.title-space;
+        width: parent.width; height: parent.height - self.y;
+        private property <bool> short: self.height < 530px;
+        notice := Card {
+            x: 0px; y: 0px;
+            width: parent.width;
+            visible: root.show-notice;
+            height: root.show-notice ? max(panel.short ? 42px : root.unreadable ? 72px : 50px, message.preferred-height + (panel.short ? 10px : 28px)) : 0px;
+            background: Ui.warning;
+            message := Text {
+                x: 20px; y: 0px;
+                width: parent.width - (root.unreadable ? 260px : 40px);
+                height: parent.height;
+                color: Ui.dark ? Ui.amber : #7b4908;
+                font-size: 14px;
+                text: SettingsData.folder-blocked ? Ui.tr("Changes last until you exit. To save them, reopen SpaceClarity in a writable folder.")
+                    : root.unreadable ? Ui.tr("Your settings file could not be read. You can replace it with the preferences shown here.")
+                    : Ui.tr("Folder privacy could not be verified. Other users may be able to read or change your saved files.");
+                wrap: word-wrap; vertical-alignment: center;
+            }
+            if root.unreadable : Btn {
+                x: parent.width - 225px; y: (parent.height - self.height) / 2; width: 205px;
+                compact: panel.short; text: Ui.tr("Replace settings");
+                clicked => { root.confirmation = "replace"; }
+            }
+        }
+        body := Rectangle {
+            x: 0px; y: notice.height + (root.show-notice ? (panel.short ? 7px : 14px) : 0px);
+            width: parent.width;
+            height: min(parent.height - self.y, SettingsData.startup-remove ? 590px : 536px);
+            private property <bool> compact: self.height < (SettingsData.startup-remove ? 590px : 530px) || self.width < 1000px;
+            private property <bool> tight: self.height < 435px || (SettingsData.startup-remove && self.height < 470px);
+            private property <length> gap: tight ? 8px : compact ? 12px : 16px;
+            cleanup := CleanupSettings {
+                x: 0px; y: 0px;
+                width: (parent.width - 18px) / 2;
+                compact: body.compact; tight: body.tight;
+                busy: root.busy;
+                restore => { root.confirmation = "hibernate"; }
+            }
+            ApplicationSettings {
+                compact: body.compact; tight: body.tight;
+                protect => { root.confirmation = "privacy"; }
+                inspect => { SettingsData.inspect-language(); root.confirmation = "language"; }
+                x: 0px; y: cleanup.height + body.gap;
+                width: cleanup.width;
+                height: parent.height - self.y;
+            }
+            background-card := BackgroundSettings {
+                compact: body.compact; tight: body.tight;
+                explain => { root.confirmation = "startup"; }
+                x: cleanup.width + 18px; y: 0px;
+                width: cleanup.width; height: parent.height;
+            }
+        }
+    }
+    if root.confirmation != "" && !root.reading-details : Card {
+        property <bool> protecting: root.confirmation == "privacy";
+        property <bool> replacing: root.confirmation == "replace";
+        x: (parent.width - self.width) / 2;
+        y: max(62px, (parent.height - self.height) / 2);
+        width: min(580px, parent.width); height: 220px;
+        Text {
+            x: 24px; y: 18px; width: parent.width - 48px; height: 58px;
+            color: Ui.ink; font-size: 20px; font-weight: 700;
+            wrap: word-wrap; vertical-alignment: center;
+            text: parent.protecting ? Ui.tr("Protect Existing Files") : parent.replacing ? Ui.tr("Replace the unreadable settings file?") : Ui.tr("Turn hibernation back on?");
+        }
+        Text {
+            x: 24px; y: 81px; width: parent.width - 48px; height: 58px;
+            color: Ui.muted; font-size: 15px; wrap: word-wrap;
+            text: parent.protecting ? Ui.tr("Limit access to your account and Windows for settings, history and dated reports in this folder. File contents stay unchanged.") : parent.replacing ? Ui.tr("Saving will replace that file with the preferences shown here.") : Ui.tr("Windows may reserve several gigabytes on the system drive.");
+        }
+        Btn {
+            x: parent.width - 420px; y: 152px; width: 158px;
+            text: Ui.tr("Cancel");
+            clicked => { root.confirmation = ""; }
+        }
+        Btn {
+            x: parent.width - 248px; y: 152px; width: 224px;
+            primary: true;
+            enabled: parent.replacing || (!root.busy && !SettingsData.hibernating);
+            text: parent.protecting ? Ui.tr("Protect Files") : parent.replacing ? Ui.tr("Replace settings") : Ui.tr("Turn on");
+            clicked => {
+                if parent.protecting { SettingsData.protect-state(); }
+                else if parent.replacing { SettingsData.replace(); }
+                else { SettingsData.hibernate(); }
+                root.confirmation = "";
+            }
+        }
+    }
+}

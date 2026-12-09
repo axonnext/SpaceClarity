@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
+
+// The four source directories are also the four top-level Rust modules.
+#[allow(non_snake_case)]
+mod Controls;
+#[allow(non_snake_case)]
+mod Core;
+#[allow(non_snake_case)]
+mod MainWindow;
+#[allow(non_snake_case)]
+mod ViewModels;
+
+use Controls::card;
+#[cfg(test)]
+use Core::format_bytes;
+use Core::{demo, document, engine, localise, platform, spacemap, storage};
+#[cfg(windows)]
+use MainWindow::instance;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+const HELP: &str = "SpaceClarity — Windows disk analyser and cleaner\n\n\
+spaceclarity                        Open the desktop app\n\
+spaceclarity --demo                 Open the app with fictional data\n\
+spaceclarity --background           Start in the tray if enabled\n\
+spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in the portable data location\n\
+spaceclarity --scan-report NAME.txt [--map DIRECTORY] [--demo]  Save a readable report\n\
+    Reports map the system drive unless --map specifies a directory.\n\
+spaceclarity --export-text FILE.axn2 NAME.txt   Create a readable copy\n\
+spaceclarity FILE.axn2               View an AXON Next document\n\
+spaceclarity --open-report FILE.axn2 View a saved scan report\n\
+spaceclarity --sample-report         View the bundled example report\n\
+spaceclarity --compare OLDER.axn2 NEWER.axn2\n\
+spaceclarity --shots DIRECTORY      Save screenshots of the demo screens\n\
+spaceclarity --export-icon FILE.ico\n\
+spaceclarity --version\n\nReports are read-only. All cleanup is reviewed in the desktop app.";
+
+fn report(path: PathBuf, map: Option<PathBuf>, demo_mode: bool) -> Result<(), String> {
+    let stop = AtomicBool::new(false);
+    let findings = if demo_mode {
+        demo::findings()
+    } else {
+        if !cfg!(windows) {
+            return Err("A live cleanup scan requires Windows.".into());
+        }
+        engine::scan(&stop)
+    };
+    let mut report = storage::Report::new(&findings, None);
+    drop(findings);
+    report.space_map = match (demo_mode, map) {
+        (true, Some(root)) => Some(
+            demo::map_for(&root).ok_or_else(|| "The demo has two drives, C: and D:.".to_owned())?,
+        ),
+        (true, None) => Some(demo::map()),
+        (_, Some(root)) => Some(spacemap::scan(&root, &stop).map_err(|e| e.to_string())?),
+        (false, None) => {
+            Some(spacemap::scan(&platform::system_drive(), &stop).map_err(|e| e.to_string())?)
+        }
+    };
+    let path = storage::write_cli_report(&path, &report).map_err(|e| e.to_string())?;
+    if report.space_map.as_ref().is_some_and(|map| map.truncated) {
+        eprintln!(
+            "Some names could not be represented in the report. Their sizes are included in the totals."
+        );
+    }
+    println!("Saved {}", path.display());
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReportInput {
+    File(PathBuf),
+    Sample,
+}
+
+impl ReportInput {
+    fn from_args(args: &[OsString]) -> Option<Self> {
+        match args {
+            [flag, path] if flag == "--open-report" => Some(Self::File(PathBuf::from(path))),
+            [flag] if flag == "--sample-report" => Some(Self::Sample),
+            [path]
+                if Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("axn2")) =>
+            {
+                Some(Self::File(PathBuf::from(path)))
+            }
+            _ => None,
+        }
+    }
+
+    fn read(&self) -> Result<document::Opened, String> {
+        use localise::t;
+        match self {
+            Self::File(path) => document::read(path).map_err(|error| {
+                format!(
+                    "{}\n{}\n\n{error}",
+                    t("Could not open AXON Next document"),
+                    path.display()
+                )
+            }),
+            Self::Sample => storage::sample_report()
+                .map(document::Opened::Scan)
+                .map_err(|error| format!("{}\n\n{error}", t("Could not open scan report"))),
+        }
+    }
+}
+
+fn open_report(source: ReportInput) -> Result<(), String> {
+    let display = storage::saved_display();
+    localise::set_language(&display.1);
+    let report = source.read()?;
+    let path = match source {
+        ReportInput::File(p) => p.to_string_lossy().into_owned(),
+        ReportInput::Sample => storage::SAMPLE_NAME.into(),
+    };
+    ViewModels::run_report(report, path, display)
+}
+
+fn desktop(demo: bool, background: bool, shots: Option<PathBuf>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // Independent demo instances never signal, read settings from, or activate a live session.
+        let _instance = if demo {
+            None
+        } else {
+            let Some(lock) = instance::enter(!background).map_err(|e| e.to_string())? else {
+                return Ok(());
+            };
+            Some(lock)
+        };
+        // Set the COM proxy identity policy before the GUI creates any COM
+        // objects. Keep its apartment alive throughout the elevated session.
+        let _com = if !demo && platform::elevation().map_err(|e| e.to_string())? {
+            Some(platform::cloaking::enable().map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        if !demo {
+            std::panic::set_hook(Box::new(|p| log_error(&p.to_string())));
+        }
+        ViewModels::run(demo, background, shots)
+    }
+    #[cfg(not(windows))]
+    {
+        if demo {
+            return ViewModels::run(true, false, shots);
+        }
+        let _ = background;
+        Err("The desktop app runs on Windows 10 and 11.".into())
+    }
+}
+
+// Panic logging is best-effort. A concurrent panic must never wait behind a
+// writer doing I/O. A poisoned guard is skipped instead of entering it again.
+#[cfg(any(windows, test))]
+fn try_log(lock: &std::sync::Mutex<()>, write: impl FnOnce()) {
+    if let Ok(_guard) = lock.try_lock() {
+        write();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn panic_logging_skips_busy_and_poisoned_writers() {
+    let lock = std::sync::Mutex::new(());
+    let held = lock.lock().unwrap();
+    try_log(&lock, || panic!("re-entrant writer"));
+    drop(held);
+    let mut ran = false;
+    try_log(&lock, || ran = true);
+    assert!(ran);
+    let _ = std::panic::catch_unwind(|| try_log(&lock, || panic!("fixture")));
+    assert!(lock.is_poisoned());
+    try_log(&lock, || panic!("poisoned writer"));
+}
+
+#[cfg(windows)]
+fn log_error(message: &str) {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    try_log(&WRITER, || {
+        if platform::standard_session_blocked() {
+            return;
+        }
+        if let Ok(dir) = storage::app_dir() {
+            let _ = storage::append_crash_log(&dir, message);
+        }
+    });
+}
+
+// An incompatible pair cannot be reported as a successful zero-change comparison.
+fn comparison_notice(
+    older: &storage::Report,
+    newer: &storage::Report,
+) -> Result<Option<&'static str>, String> {
+    match (&older.space_map, &newer.space_map) {
+        (Some(a), Some(b)) if a.truncated || b.truncated => {
+            Err("Choose two non-truncated maps to compare.".into())
+        }
+        (Some(a), Some(b)) if !storage::comparable_maps(a, b) => Err(format!(
+            "Choose two maps of the same location. The reports cover {} and {}.",
+            a.root, b.root
+        )),
+        (Some(a), Some(b)) if a.skipped != 0 || b.skipped != 0 => Ok(Some(
+            "Partial maps. Unmatched folders are omitted and totals may be incomplete.",
+        )),
+        (Some(_), None) | (None, Some(_))
+            if older.findings.is_empty() || newer.findings.is_empty() =>
+        {
+            Err(
+                "Choose two maps of the same location or two reports with comparable scan results."
+                    .into(),
+            )
+        }
+        _ => Ok(None),
+    }
+}
+
+#[test]
+fn cli_distinguishes_incompatible_and_partial_maps_from_identical_scans() {
+    let mut a = storage::Report::new(&[], Some(demo::map()));
+    let mut b = a.clone();
+    a.space_map.as_mut().unwrap().skipped = 0;
+    b.space_map.as_mut().unwrap().skipped = 0;
+    assert_eq!(comparison_notice(&a, &b), Ok(None));
+    b.space_map.as_mut().unwrap().skipped = 1;
+    assert!(comparison_notice(&a, &b).unwrap().is_some());
+    b.space_map.as_mut().unwrap().truncated = true;
+    assert!(comparison_notice(&a, &b).is_err());
+    b.space_map = None;
+    assert!(comparison_notice(&a, &b).is_err());
+    assert!(comparison_notice(&b, &a).is_err());
+    assert_eq!(comparison_notice(&b, &b), Ok(None));
+}
+
+fn run(args: Vec<OsString>) -> Result<(), String> {
+    if let Some(source) = ReportInput::from_args(&args) {
+        return open_report(source);
+    }
+    let is = |i: usize, s: &str| args.get(i).is_some_and(|a| a == s);
+    match args.len() {
+        0 => desktop(false, false, None),
+        1 if is(0, "--demo") => desktop(true, false, None),
+        1 if is(0, "--background") => desktop(false, true, None),
+        1 if is(0, "--help") || is(0, "-h") => {
+            println!("{HELP}");
+            Ok(())
+        }
+        1 if is(0, "--version") => {
+            println!("SpaceClarity {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        2 if is(0, "--shots") => desktop(true, false, Some((&args[1]).into())),
+        2 if is(0, "--export-icon") => {
+            card::save_icon(Path::new(&args[1])).map_err(|e| e.to_string())
+        }
+        3 if is(0, "--export-text") => {
+            let text = match document::read(Path::new(&args[1])).map_err(|e| e.to_string())? {
+                document::Opened::Scan(report) => {
+                    document::report_text(&report).map_err(|e| e.to_string())?
+                }
+                document::Opened::Other(doc) => document::other_text(&doc),
+            };
+            let path =
+                storage::write_text_copy(Path::new(&args[2]), &text).map_err(|e| e.to_string())?;
+            println!("Saved {}", path.display());
+            Ok(())
+        }
+        3 if is(0, "--compare") => {
+            let older =
+                storage::read_report(&PathBuf::from(&args[1])).map_err(|e| e.to_string())?;
+            let newer =
+                storage::read_report(&PathBuf::from(&args[2])).map_err(|e| e.to_string())?;
+            if let Some(warning) = comparison_notice(&older, &newer)? {
+                eprintln!("{warning}");
+            }
+            for diff in storage::compare(&older, &newer) {
+                println!("{:+} bytes  {}", diff.delta, diff.path);
+            }
+            Ok(())
+        }
+        _ if args.len() >= 2 && is(0, "--scan-report") => {
+            let mut demo = false;
+            let mut map = None;
+            let mut i = 2;
+            while i < args.len() {
+                if is(i, "--demo") && !demo {
+                    demo = true;
+                    i += 1;
+                } else if is(i, "--map") && i + 1 < args.len() && map.is_none() {
+                    map = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else {
+                    return Err(HELP.into());
+                }
+            }
+            report((&args[1]).into(), map, demo)
+        }
+        _ => Err(HELP.into()),
+    }
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    let has_console = !args.is_empty()
+        && unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(u32::MAX) != 0
+                || !windows_sys::Win32::System::Console::GetConsoleWindow().is_null()
+        };
+    #[cfg(windows)]
+    let desktop_launch = args.is_empty()
+        || args.as_slice() == [OsString::from("--demo")]
+        || (!has_console && ReportInput::from_args(&args).is_some());
+    if let Err(err) = run(args) {
+        eprintln!("{err}");
+        #[cfg(windows)]
+        if desktop_launch {
+            MainWindow::show_error(&err);
+        }
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn switches_never_fall_through_to_live_cleanup() {
+        assert!(run(vec!["--clean".into()]).is_err());
+        assert!(
+            run(vec![
+                "--scan-report".into(),
+                "x.axn2".into(),
+                "--noninteractive-delete".into()
+            ])
+            .is_err()
+        );
+    }
+    #[test]
+    fn report_launches_accept_exact_arguments_and_preserve_paths() {
+        let path = OsString::from(r"C:\Scan reports\Été.AXN2");
+        let file = ReportInput::File(PathBuf::from(&path));
+        assert_eq!(
+            ReportInput::from_args(std::slice::from_ref(&path)),
+            Some(file)
+        );
+        assert_eq!(
+            ReportInput::from_args(&["--open-report".into(), path.clone()]),
+            Some(ReportInput::File(path.clone().into()))
+        );
+        assert_eq!(
+            ReportInput::from_args(&["--sample-report".into()]),
+            Some(ReportInput::Sample)
+        );
+        assert_eq!(ReportInput::from_args(&["--open-report".into()]), None);
+        assert_eq!(
+            ReportInput::from_args(&["--sample-report".into(), path.clone()]),
+            None
+        );
+        assert_eq!(
+            ReportInput::from_args(&["--scan-report".into(), path]),
+            None
+        );
+    }
+
+    #[test]
+    fn direct_load_reports_missing_files_and_loads_the_real_sample() {
+        let root =
+            std::env::temp_dir().join(format!("spaceclarity-missing-{}", std::process::id()));
+        let missing = root.join("report.axn2");
+        let err = ReportInput::File(missing.clone()).read().unwrap_err();
+        assert!(err.contains(missing.to_string_lossy().as_ref()));
+        assert!(
+            matches!(ReportInput::Sample.read().unwrap(),document::Opened::Scan(r) if r.space_map.is_some())
+        );
+    }
+
+    #[test]
+    fn direct_file_view_decodes_reports_and_rejects_invalid_input_without_modifying_files() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let stem = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "spaceclarity-report-input-{}-{stem}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("My report.AXN2");
+        let input = ReportInput::File(path.clone());
+        let saved = storage::sample_report().unwrap();
+        storage::write_report(&path, &saved).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(input.read().unwrap(), document::Opened::Scan(saved));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        for text in [r#"{document_type:"settings" data:{}}"#, "{malformed"] {
+            fs::write(&path, text).unwrap();
+            assert!(input.read().is_err());
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn size_labels_use_binary_units() {
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+    }
+}

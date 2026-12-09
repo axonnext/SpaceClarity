@@ -1,0 +1,494 @@
+//! Object identity and directory guards used during both scan and cleanup.
+use std::fs::{self, File};
+use std::io;
+use std::path::{Component, Path};
+use std::time::SystemTime;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Identity {
+    volume: u64,
+    index: u64,
+    birth: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
+    pub id: Identity,
+    pub directory: bool,
+    pub readonly: bool,
+    #[cfg(windows)]
+    pub attributes: u32,
+    pub bytes: u64,
+    pub modified: SystemTime,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Inventory,
+    GuardAncestor,
+    Delete,
+    /// A Windows cleanup candidate must allow an exclusive open.
+    DeleteWindows,
+    /// Only for a read-only regular cache file explicitly approved by the user.
+    DeleteReadonlyCache,
+    Recycle,
+}
+
+fn rejected(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
+/// DOS strips spaces before the first extension when parsing a device name.
+/// The original path (including non-Unicode data) is always opened unchanged.
+pub(crate) fn is_dos_device(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+pub(crate) fn regular_absolute(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|item| matches!(item, Component::ParentDir))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        {
+            return false;
+        }
+        // Never let DOS device aliases, alternate streams, or name trimming
+        // change what the operating system opens.
+        for part in path.components() {
+            if let Component::Normal(name) = part {
+                let s = name.to_string_lossy();
+                if s.ends_with([' ', '.'])
+                    || s.contains([':', '/', '\\', '\0'])
+                    || is_dos_device(name)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let (rights, share) = match access {
+        Access::Inventory => (
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        ),
+        Access::GuardAncestor => (FILE_READ_ATTRIBUTES | FILE_TRAVERSE, FILE_SHARE_READ),
+        Access::DeleteWindows => (FILE_READ_ATTRIBUTES | DELETE, 0),
+        Access::Delete | Access::DeleteReadonlyCache => {
+            (FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ)
+        }
+        Access::Recycle => (
+            FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+        ),
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(rights)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let stamp = file_stamp(&file, access)?;
+    if matches!(access, Access::Inventory) {
+        // A read-only scan permits directory writers. Reject a transient
+        // ancestor redirection even if the original path is later restored.
+        crate::Core::spacemap::verify_read_path(&file, path)?;
+    }
+    Ok((file, stamp))
+}
+
+#[cfg(windows)]
+fn file_stamp(file: &File, access: Access) -> io::Result<Stamp> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the File owns a live handle and the API initializes the full output on success.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let directory = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
+        || (!directory && info.nNumberOfLinks != 1)
+    {
+        return Err(rejected("Linked, special, or multiply linked object"));
+    }
+    // Ordinary deletion and recycling never override read-only protection.
+    if matches!(
+        access,
+        Access::Delete | Access::DeleteWindows | Access::Recycle
+    ) && info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0
+    {
+        return Err(rejected("Read-only item"));
+    }
+    if matches!(access, Access::DeleteReadonlyCache)
+        && (directory
+            || info.dwFileAttributes & FILE_ATTRIBUTE_READONLY == 0
+            || !cache_attributes(info.dwFileAttributes))
+    {
+        return Err(rejected("Expected a read-only regular cache file"));
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if index == 0 {
+        return Err(rejected(
+            "Filesystem did not supply a stable file identifier",
+        ));
+    }
+    let created = info.ftCreationTime;
+    Ok(Stamp {
+        id: Identity {
+            volume: info.dwVolumeSerialNumber.into(),
+            index,
+            birth: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+        },
+        directory,
+        readonly: info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0,
+        attributes: info.dwFileAttributes,
+        bytes: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+        modified: file.metadata()?.modified()?,
+    })
+}
+
+#[cfg(windows)]
+fn cache_attributes(attributes: u32) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    attributes
+        & (FILE_ATTRIBUTE_SYSTEM
+            | FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        == 0
+}
+
+impl Stamp {
+    /// System and cloud attributes are independent of the read-only bit.
+    /// Keep managed discovery observational even for protected OS files.
+    pub(super) fn cleanup_allowed(&self) -> bool {
+        #[cfg(windows)]
+        return cache_attributes(self.attributes);
+        #[cfg(not(windows))]
+        true
+    }
+
+    pub(super) fn readonly_cache_file(&self) -> bool {
+        if self.directory || !self.readonly {
+            return false;
+        }
+        self.cleanup_allowed()
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
+    use std::os::unix::fs::MetadataExt;
+    if matches!(access, Access::DeleteReadonlyCache) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Read-only cleanup requires Windows",
+        ));
+    }
+    let before = fs::symlink_metadata(path)?;
+    if before.is_symlink() || (!before.is_dir() && (!before.is_file() || before.nlink() != 1)) {
+        return Err(rejected("Linked or special object"));
+    }
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if matches!(
+        access,
+        Access::Delete | Access::DeleteWindows | Access::Recycle
+    ) && meta.permissions().readonly()
+    {
+        return Err(rejected("Read-only item"));
+    }
+    if before.dev() != meta.dev() || before.ino() != meta.ino() {
+        return Err(rejected("Object changed while opening it"));
+    }
+    Ok((
+        file,
+        Stamp {
+            id: Identity {
+                volume: meta.dev(),
+                index: meta.ino(),
+                birth: 0,
+            },
+            directory: meta.is_dir(),
+            readonly: meta.permissions().readonly(),
+            bytes: meta.len(),
+            modified: meta.modified()?,
+        },
+    ))
+}
+
+/// Read timestamps and attributes from the object listed by a held directory
+/// cursor. A path that now names a different object cannot supply its metadata.
+pub(crate) fn enumerated_metadata(
+    entry: &crate::Core::spacemap::Entry,
+) -> io::Result<fs::Metadata> {
+    open_enumerated(entry).map(|(_, _, metadata)| metadata)
+}
+
+pub(super) fn open_enumerated(
+    entry: &crate::Core::spacemap::Entry,
+) -> io::Result<(File, Stamp, fs::Metadata)> {
+    use crate::Core::spacemap::Entry;
+    let path = match entry {
+        Entry::Directory(path, _) | Entry::File(path, ..) => path,
+        Entry::Skipped => return Err(rejected("Skipped directory entry")),
+    };
+    if !regular_absolute(path) {
+        return Err(rejected("Invalid inventory path"));
+    }
+    let (file, stamp) = open(path, Access::Inventory)?;
+    let metadata = file.metadata()?;
+    let matches = match entry {
+        Entry::Directory(_, expected) => {
+            stamp.directory && expected.is_none_or(|id| id == stamp.id.index)
+        }
+        Entry::File(_, bytes, id, modified) => {
+            #[cfg(windows)]
+            let write_time = std::os::windows::fs::MetadataExt::last_write_time(&metadata);
+            #[cfg(not(windows))]
+            let write_time = metadata
+                .modified()?
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |t| t.as_nanos() as u64);
+            !stamp.directory
+                && (stamp.id.volume, stamp.id.index) == *id
+                && metadata.len() == *bytes
+                && write_time == *modified
+        }
+        Entry::Skipped => false,
+    };
+    if !matches {
+        return Err(rejected("Directory entry changed during discovery"));
+    }
+    Ok((file, stamp, metadata))
+}
+
+/// Measure on the same verified handle as the review. A failed query is
+/// unknown, never a reason to use the (possibly sparse) logical length.
+#[cfg(windows)]
+pub(super) fn allocation(file: &File, stamp: &Stamp) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: the live handle and sized output match FileStandardInfo.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&mut info as *mut FILE_STANDARD_INFO).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+        || info.Directory
+        || info.DeletePending
+        || info.NumberOfLinks != 1
+        || u64::try_from(info.EndOfFile).ok()? != stamp.bytes
+    {
+        return None;
+    }
+    let allocated = u64::try_from(info.AllocationSize).ok()?;
+    if stamp.attributes & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE) == 0 {
+        return Some(allocated);
+    }
+    let mut compression = FILE_COMPRESSION_INFO::default();
+    // SAFETY: FileCompressionInfo receives a full FILE_COMPRESSION_INFO.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileCompressionInfo,
+            (&mut compression as *mut FILE_COMPRESSION_INFO).cast(),
+            std::mem::size_of_val(&compression) as u32,
+        )
+    } == 0
+    {
+        return None;
+    }
+    Some(allocated.min(u64::try_from(compression.CompressedFileSize).ok()?))
+}
+
+#[cfg(unix)]
+pub(super) fn allocation(file: &File, stamp: &Stamp) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() != stamp.bytes {
+        return None;
+    }
+    meta.blocks().checked_mul(512)
+}
+
+/// Pin ancestors from the volume root down. A junction check on the final
+/// component alone would accept paths reached through a junction higher up.
+pub(crate) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
+    if !regular_absolute(path) {
+        return Err(rejected("Expected an absolute local path"));
+    }
+    let mut chain: Vec<_> = path.ancestors().collect();
+    chain.reverse();
+    let mut handles = Vec::with_capacity(chain.len());
+    for parent in chain {
+        let (handle, stamp) = open(parent, Access::GuardAncestor)?;
+        if !stamp.directory {
+            return Err(rejected("An ancestor is not a directory"));
+        }
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+#[cfg(windows)]
+pub(super) fn remove(file: &File, _path: &Path, _directory: bool) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let data = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the disposition structure matches the information class and the
+    // handle refers to the exact object whose identity was verified by caller.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&data as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&data) as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Never change a path's attributes or retry by name. Older Windows versions
+/// and filesystems that do not implement this operation simply skip the file.
+#[cfg(windows)]
+pub(super) fn remove_readonly_cache(file: &File, expected: &Stamp) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    if &file_stamp(file, Access::DeleteReadonlyCache)? != expected {
+        return Err(rejected("Read-only cache file changed since scan"));
+    }
+    let data = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    // SAFETY: File owns the verified handle until this synchronous call returns.
+    // The class and input size match FILE_DISPOSITION_INFO_EX exactly.
+    let result = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&data as *const FILE_DISPOSITION_INFO_EX).cast(),
+            std::mem::size_of_val(&data) as u32,
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn remove_readonly_cache(_file: &File, _expected: &Stamp) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Read-only cleanup requires Windows",
+    ))
+}
+
+#[cfg(all(unix, test))]
+pub(super) fn remove(_file: &File, path: &Path, directory: bool) -> io::Result<()> {
+    if directory {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(all(unix, not(test)))]
+pub(super) fn remove(_file: &File, _path: &Path, _directory: bool) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Cleanup requires Windows",
+    ))
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn test_recycle_lock(path: &Path) -> io::Result<File> {
+    open(path, Access::Recycle).map(|(file, _)| file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn dos_aliases_include_pre_extension_spaces_zero_and_superscripts() {
+        for name in [
+            "con .txt",
+            "PRN...",
+            "aux",
+            "nUL .log",
+            "Clock$",
+            "conin$.dat",
+            "CONOUT$",
+        ] {
+            assert!(is_dos_device(OsStr::new(name)), "{name}");
+        }
+        for prefix in ["CoM", "lPt"] {
+            for digit in "0123456789¹²³".chars() {
+                assert!(is_dos_device(OsStr::new(&format!("{prefix}{digit}  .log"))));
+            }
+        }
+        for name in [
+            "console", "COM10", "com.bin", "lpt¹2", "my.CON", ".config", "COM 1",
+        ] {
+            assert!(!is_dos_device(OsStr::new(name)), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reject_device_components_and_alternate_streams_before_opening() {
+        for path in [
+            r"C:\cache\CON .txt",
+            r"C:\Lpt0.bin\cache",
+            r"C:\cache\COM¹",
+            r"C:\cache\x:stream",
+        ] {
+            assert!(!regular_absolute(Path::new(path)), "{path}");
+        }
+        assert!(regular_absolute(Path::new(r"C:\cache\COM10.bin")));
+    }
+}

@@ -1,0 +1,796 @@
+//! Worker threads own the live review data. Only small progress snapshots cross
+//! into Slint while a job is in flight. Joining returns the authoritative result.
+use super::{MainWindow, ProgressData, ProgressRow};
+use crate::{
+    Controls::spinner::ring,
+    Core::{
+        catalog::Action,
+        engine::{
+            self, Finding, Outcome,
+            progress::{Progress, ScanPace, Status},
+        },
+        format_bytes,
+        localise::t,
+        storage::{self, Report},
+    },
+};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Instant,
+};
+
+pub(super) struct ScanResult {
+    pub items: Vec<Finding>,
+    pub report: Report,
+    pub saved: Option<std::io::Result<std::path::PathBuf>>,
+}
+
+impl ScanResult {
+    pub(super) fn demo(items: Vec<Finding>) -> Self {
+        Self {
+            report: Report::new(&items, None),
+            items,
+            saved: None,
+        }
+    }
+}
+
+pub(super) enum Work {
+    Scanned(Box<ScanResult>),
+    Failed(&'static str),
+    Cleaned(Outcome),
+    Cancelled,
+}
+
+pub(super) struct Job {
+    cleaning: bool,
+    started: Instant,
+    progress: Arc<Progress>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<Work>>,
+    spawn_error: Option<String>,
+}
+
+fn scan_error(state: &Status) -> Option<&'static str> {
+    state.error.or_else(|| {
+        (!state.ready || state.active.is_some() || state.finished != state.total)
+            .then_some("The scan did not finish. Scan again.")
+    })
+}
+
+// Publish only completed cleanup findings. A write failure still leaves the review available.
+fn finish_scan(
+    items: Vec<Finding>,
+    cancel: &AtomicBool,
+    tracker: &Progress,
+    save: impl FnOnce(&Report) -> std::io::Result<std::path::PathBuf>,
+) -> Work {
+    if cancel.load(Ordering::Acquire) {
+        return Work::Cancelled;
+    }
+    if let Some(error) = scan_error(&tracker.snapshot()) {
+        return Work::Failed(error);
+    }
+    if !tracker.begin_save(cancel) {
+        return Work::Cancelled;
+    }
+    let report = Report::new(&items, None);
+    let saved = Some(save(&report));
+    Work::Scanned(Box::new(ScanResult {
+        items,
+        report,
+        saved,
+    }))
+}
+
+impl Job {
+    pub(super) fn scan(demo: bool, readonly: bool) -> Self {
+        Self::start(false, move |cancel, tracker| {
+            if demo {
+                return Work::Scanned(Box::new(ScanResult::demo(demo_scan(cancel, tracker))));
+            }
+            let items = engine::scan_with_progress(cancel, tracker, readonly);
+            finish_scan(items, cancel, tracker, storage::save_report)
+        })
+    }
+
+    pub(super) fn clean(demo: bool, findings: Vec<Finding>, recycle: bool, readonly: bool) -> Self {
+        Self::start(true, move |cancel, tracker| {
+            Work::Cleaned(if demo {
+                demo_cleanup(&findings, recycle, cancel, tracker)
+            } else {
+                engine::clean_with_progress(
+                    &findings,
+                    recycle,
+                    cancel,
+                    tracker,
+                    readonly,
+                    crate::MainWindow::prompts::confirm_oversized,
+                )
+            })
+        })
+    }
+
+    fn start(
+        cleaning: bool,
+        work: impl FnOnce(&Arc<AtomicBool>, &Progress) -> Work + Send + 'static,
+    ) -> Self {
+        let progress = Arc::new(if cleaning {
+            Progress::interactive_cleanup()
+        } else {
+            Progress::default()
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let tracker = progress.clone();
+        let token = stop.clone();
+        let spawned = thread::Builder::new()
+            .name(if cleaning { "Cleanup" } else { "Scan" }.into())
+            .spawn(move || work(&token, &tracker));
+        let (handle, spawn_error) = match spawned {
+            Ok(handle) => (Some(handle), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        Self {
+            cleaning,
+            started: Instant::now(),
+            progress,
+            stop,
+            handle,
+            spawn_error,
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        self.progress.request_stop(&self.stop);
+    }
+
+    pub(super) fn refresh(&self, w: &MainWindow) {
+        present(
+            w,
+            self.cleaning,
+            self.stop.load(Ordering::Acquire),
+            &self.progress.snapshot(),
+            self.started.elapsed().as_secs_f32(),
+        );
+    }
+
+    pub(super) fn tick(&mut self, w: &MainWindow) -> Option<Result<Work, String>> {
+        if let Some(e) = self.spawn_error.take() {
+            return Some(Err(e));
+        }
+        if !self.handle.as_ref()?.is_finished() {
+            self.refresh(w);
+            return None;
+        }
+        let result = self
+            .handle
+            .take()?
+            .join()
+            .map_err(|_| t("The worker stopped unexpectedly. Scan again."));
+        let stopped = self.stop.load(Ordering::Acquire);
+        // Partial scans don't become a review. Completed removals still count if
+        // the user stopped a cleanup before the last item was processed.
+        Some(match result {
+            Ok(Work::Failed(error)) => Err(t(error)),
+            Ok(Work::Scanned(_)) if stopped => Ok(Work::Cancelled),
+            Ok(Work::Scanned(rows)) => {
+                let state = self.progress.snapshot();
+                if let Some(error) = scan_error(&state) {
+                    return Some(Err(t(error)));
+                }
+                // Publish the last snapshot even when the worker finished before
+                // the first poll. Returning the data records the scan, not a page change.
+                show_complete(w, &state);
+                Ok(Work::Scanned(rows))
+            }
+            Ok(Work::Cleaned(outcome)) => {
+                show_cleanup_end(w, &self.progress.snapshot(), &outcome, stopped);
+                if stopped {
+                    w.set_notice(
+                        t("Cleanup stopped. The totals include completed operations.").into(),
+                    );
+                }
+                Ok(Work::Cleaned(outcome))
+            }
+            other => other,
+        })
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elapsed: f32) {
+    let data = w.global::<ProgressData>();
+    data.set_complete(false);
+    data.set_cleanup_title(Default::default());
+    data.set_cleanup_note(Default::default());
+    data.set_saving(state.saving);
+    let known = state.ready && state.total > 0;
+    let fraction = if known {
+        (state.finished as f64 / state.total as f64) as f32
+    } else {
+        0.0
+    };
+    if !known
+        || !data.get_known()
+        || cleaning != data.get_cleaning()
+        || data.get_fraction() != fraction
+    {
+        data.set_ring(ring(
+            cleaning,
+            known.then_some(fraction),
+            elapsed,
+            w.global::<super::Ui>().get_dark(),
+        ));
+    }
+    if data.get_tick().size().width == 0 {
+        data.set_tick(Image::from_rgba8_premultiplied(slint::SharedPixelBuffer::<
+            slint::Rgba8Pixel,
+        >::clone_from_slice(
+            include_bytes!(concat!(env!("OUT_DIR"), "/progress-tick.rgba")),
+            32,
+            32,
+        )));
+    }
+    data.set_cleaning(cleaning);
+    data.set_stopping(stopping);
+    data.set_known(known);
+    data.set_fraction(fraction);
+    data.set_amount(if cleaning || !state.ready {
+        Default::default()
+    } else {
+        format_bytes(state.bytes).into()
+    });
+    let activity = if state.saving {
+        t("Saving report…")
+    } else if !state.ready {
+        t(if cleaning {
+            "Rechecking selected locations…"
+        } else {
+            "Finding cleanup locations…"
+        })
+    } else if state.active.is_some() {
+        format!(
+            "{} {}",
+            t(if cleaning { "Processing" } else { "Checking" }),
+            t(&state.location)
+        )
+    } else {
+        String::new()
+    };
+    data.set_activity(activity.into());
+    let mut caption = String::new();
+    if known {
+        let label = t(if cleaning {
+            "Reviewed items processed"
+        } else {
+            "Locations checked"
+        });
+        caption = format!("{label}  {} / {}", state.finished, state.total);
+        if !cleaning && state.inspected > 0 {
+            caption.push_str(&format!(
+                "   ·   {}  {}",
+                t("Entries examined"),
+                state.inspected
+            ));
+        }
+    }
+    data.set_caption(caption.into());
+    let rows: Vec<_> = state
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|_| !cleaning)
+        .map(|(index, group)| {
+            let done = group.finished == group.locations;
+            ProgressRow {
+                title: t(&group.name).into(),
+                amount: if done || group.bytes > 0 {
+                    format_bytes(group.bytes).into()
+                } else {
+                    Default::default()
+                },
+                done,
+                active: state.active == Some(index),
+            }
+        })
+        .collect();
+    // A large directory can update the examined count for many ticks before
+    // any group changes. Keep the existing model and its scroll position.
+    if !data.get_rows().iter().eq(rows.iter().cloned()) {
+        data.set_rows(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+fn show_complete(w: &MainWindow, state: &Status) {
+    let mut completed = state.clone();
+    completed.saving = false;
+    present(w, false, false, &completed, 0.);
+    let data = w.global::<ProgressData>();
+    if state.total == 0 {
+        // A valid, empty catalogue has no denominator for the running meter.
+        data.set_ring(ring(
+            false,
+            Some(1.),
+            0.,
+            w.global::<super::Ui>().get_dark(),
+        ));
+        data.set_fraction(1.);
+        data.set_known(true);
+        data.set_caption(format!("{}  0 / 0", t("Locations checked")).into());
+    }
+    data.set_activity(t("No files were removed.").into());
+    data.set_complete(true);
+}
+
+pub(super) fn show_cleanup_end(w: &MainWindow, state: &Status, outcome: &Outcome, stopped: bool) {
+    // Preserve the true processed fraction on cancellation. No timer advances
+    // this page and there is no active job to repeat when the receipt opens.
+    present(w, true, false, state, 0.);
+    let data = w.global::<ProgressData>();
+    let title = if stopped {
+        "Cleanup stopped"
+    } else if outcome.skipped != 0 {
+        "Cleanup finished with skips"
+    } else {
+        "Cleanup complete"
+    };
+    data.set_cleanup_title(t(title).into());
+    data.set_activity(
+        format!(
+            "{}  {}   ·   {}  {}",
+            t("Permanently removed"),
+            format_bytes(outcome.bytes),
+            t("Skipped"),
+            outcome.skipped
+        )
+        .into(),
+    );
+    data.set_cleanup_note(
+        t(if outcome.skipped != 0 {
+            "Review the results to see what was skipped."
+        } else {
+            "Your cleanup results are ready."
+        })
+        .into(),
+    );
+    data.set_complete(true);
+}
+
+fn preview_findings() -> Vec<Finding> {
+    // The review screenshot selects the first three installers in addition
+    // to the scan defaults. Use this same set for progress and completion.
+    let mut extras = 3;
+    crate::Core::demo::findings()
+        .into_iter()
+        .filter(|row| {
+            if super::cleanup::initial_selection(row, false) {
+                return true;
+            }
+            if row.rule.action == Action::Installer && extras > 0 {
+                extras -= 1;
+                return true;
+            }
+            false
+        })
+        .collect()
+}
+
+pub(super) fn show_demo(w: &MainWindow, cleaning: bool) {
+    let rows = if cleaning {
+        preview_findings()
+    } else {
+        crate::Core::demo::findings()
+    };
+    let tracker = Progress::default();
+    let units = |r: &Finding| if cleaning { demo_units(r) } else { 1 };
+    tracker.prepare(rows.iter().map(|r| (r.rule.group.as_str(), units(r))));
+    let target = tracker.snapshot().total * (if cleaning { 65 } else { 58 }) / 100;
+    let mut done = 0;
+    for row in &rows {
+        tracker.start(&row.rule.group, &row.rule.label);
+        if done + units(row) > target {
+            tracker.advance(target - done);
+            break;
+        }
+        done += units(row);
+        if !cleaning {
+            tracker.examine(row.files);
+        }
+        tracker.finish_location(done, row.bytes);
+    }
+    present(w, cleaning, false, &tracker.snapshot(), 0.0);
+}
+
+pub(super) fn show_scan_summary(w: &MainWindow) {
+    let tracker = Progress::default();
+    let rows = crate::Core::demo::findings();
+    tracker.prepare(rows.iter().map(|r| (r.rule.group.as_str(), 1)));
+    for (i, row) in rows.iter().enumerate() {
+        tracker.start(&row.rule.group, &row.rule.label);
+        tracker.examine(row.files);
+        tracker.finish_location(i as u64 + 1, row.bytes);
+    }
+    show_complete(w, &tracker.snapshot());
+}
+
+pub(super) fn demo_result() -> Outcome {
+    let mut result = Outcome::default();
+    for row in preview_findings() {
+        record_demo(&row, false, &mut result);
+    }
+    result
+}
+
+fn demo_scan(cancel: &AtomicBool, p: &Progress) -> Vec<Finding> {
+    let pace = ScanPace::begin();
+    let rows = crate::Core::demo::findings();
+    p.prepare(rows.iter().map(|r| (r.rule.group.as_str(), 1)));
+    for (i, row) in rows.iter().enumerate() {
+        p.start(&row.rule.group, &row.rule.label);
+        if !pace.checkpoint(i + 1, rows.len(), cancel) {
+            return Vec::new();
+        }
+        p.examine(row.files);
+        p.finish_location(i as u64 + 1, row.bytes);
+    }
+    rows
+}
+
+fn demo_units(r: &Finding) -> u64 {
+    if r.rule.action.removes_files() || r.rule.action == Action::RecycleBin {
+        r.files.max(1)
+    } else {
+        1
+    }
+}
+
+fn record_demo(row: &Finding, recycle: bool, result: &mut Outcome) {
+    match row.rule.action {
+        Action::InspectOnly => (),
+        Action::RecycleBin
+        | Action::File
+        | Action::SystemTree
+        | Action::Tree
+        | Action::Cache
+        | Action::Installer
+        | Action::Leftover
+        | Action::LargeDownload => {
+            result.removed += row.files;
+            if recycle && row.rule.action.can_recycle() {
+                result.recycled_files += row.files;
+                result.recycled_bytes += row.bytes;
+            } else {
+                result.bytes += row.bytes;
+            }
+        }
+        Action::Steam(_) | Action::WindowsOld => result.handoffs += 1,
+        Action::Hibernate => result.system_actions += 1,
+    }
+}
+
+fn demo_cleanup(rows: &[Finding], recycle: bool, cancel: &AtomicBool, p: &Progress) -> Outcome {
+    let mut result = Outcome::default();
+    let mut done = 0;
+    p.prepare(rows.iter().map(|r| (r.rule.group.as_str(), demo_units(r))));
+    let rows: Vec<_> = engine::cleanup_order(rows).collect();
+    for (idx, &r) in rows.iter().enumerate() {
+        p.start(&r.rule.group, &r.rule.label);
+        if !p.pace_cleanup(idx + 1, rows.len(), cancel) {
+            for row in &rows[idx..] {
+                result.skip_cancelled(row);
+            }
+            break;
+        }
+        let before = result.bytes;
+        record_demo(r, recycle, &mut result);
+        if result.bytes > before && r.rule.action != Action::RecycleBin {
+            result.recovered.push(crate::Core::history::Recovery::new(
+                r,
+                result.bytes - before,
+            ));
+        }
+        done += demo_units(r);
+        p.finish_location(done, result.bytes - before);
+    }
+    result
+}
+
+// Called on the single Slint test thread. Force the race where the worker
+// has already exited before the event loop polls it for the first time.
+#[cfg(test)]
+pub(super) fn check_fast_scan(w: &MainWindow) {
+    let finished = |run: fn(&Progress)| {
+        let job = Job::start(false, move |_, p| {
+            run(p);
+            Work::Scanned(Box::new(ScanResult::demo(vec![])))
+        });
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        while !job.handle.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        job.refresh(w);
+        job
+    };
+    let mut fast = finished(|p| {
+        p.prepare([("Browser caches", 1)]);
+        p.start("Browser caches", "Edge");
+        p.examine(31);
+        p.finish_location(1, 0);
+    });
+    let data = w.global::<ProgressData>();
+    assert!(matches!(fast.tick(w), Some(Ok(Work::Scanned(rows))) if rows.items.is_empty()));
+    assert!(data.get_complete() && data.get_known());
+    assert_eq!(data.get_fraction(), 1.);
+    assert!(data.get_caption().contains("1 / 1") && data.get_caption().contains("31"));
+    assert_eq!(data.get_rows().row_count(), 1);
+    assert!(data.get_rows().row_data(0).unwrap().done);
+    assert!(fast.tick(w).is_none());
+
+    let mut empty = finished(|p| p.prepare([]));
+    assert!(!data.get_complete());
+    assert!(matches!(empty.tick(w), Some(Ok(Work::Scanned(rows))) if rows.items.is_empty()));
+    assert!(data.get_complete() && data.get_caption().contains("0 / 0"));
+    assert_eq!(data.get_rows().row_count(), 0);
+    let mut cancelled = finished(|p| p.prepare([]));
+    cancelled.cancel();
+    assert!(matches!(cancelled.tick(w), Some(Ok(Work::Cancelled))));
+    assert!(!data.get_complete());
+
+    let mut incomplete = finished(|p| p.prepare([("Browser caches", 1)]));
+    assert!(matches!(incomplete.tick(w), Some(Err(_))));
+    let mut failed =
+        finished(|p| p.fail("Could not find the Windows cleanup locations. Scan again."));
+    assert!(
+        matches!(failed.tick(w), Some(Err(e)) if e == t("Could not find the Windows cleanup locations. Scan again."))
+    );
+    assert!(!data.get_complete());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_scan_saves_only_cleanup_findings() {
+        use std::fs;
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("spaceclarity-job-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let fixture = Fixture(dir);
+        let tracker = Progress::default();
+        tracker.prepare([]);
+        let stop = AtomicBool::new(false);
+        let work = finish_scan(crate::Core::demo::findings(), &stop, &tracker, |report| {
+            let state = tracker.snapshot();
+            assert!(state.saving);
+            assert!(report.space_map.is_none());
+            tracker.request_stop(&stop);
+            assert!(!stop.load(Ordering::Acquire));
+            let path = fixture.0.join("cleanup.axn2");
+            storage::write_report(&path, report)?;
+            Ok(path)
+        });
+        let Work::Scanned(scan) = work else {
+            panic!("expected a cleanup scan")
+        };
+        let saved = storage::read_report(&scan.saved.unwrap().unwrap()).unwrap();
+        assert_eq!(scan.report, saved);
+        assert!(!saved.findings.is_empty());
+        assert!(saved.space_map.is_none());
+    }
+
+    #[test]
+    fn demo_scan_has_cleanup_findings_without_a_map_or_automatic_save() {
+        let scan = ScanResult::demo(crate::Core::demo::findings());
+        assert!(!scan.report.findings.is_empty());
+        assert!(scan.report.space_map.is_none());
+        assert!(scan.saved.is_none());
+    }
+
+    #[test]
+    fn cancelled_and_incomplete_scans_never_publish() {
+        let tracker = Progress::default();
+        let stop = AtomicBool::new(false);
+        let run = || finish_scan(vec![], &stop, &tracker, |_| panic!("must not save"));
+        assert!(matches!(run(), Work::Failed(_)));
+        tracker.prepare([]);
+        tracker.request_stop(&stop);
+        assert!(!tracker.begin_save(&stop));
+        assert!(matches!(run(), Work::Cancelled));
+    }
+
+    #[test]
+    fn write_failure_retains_cleanup_findings_for_review() {
+        let tracker = Progress::default();
+        tracker.prepare([]);
+        let result = finish_scan(
+            crate::Core::demo::findings(),
+            &AtomicBool::new(false),
+            &tracker,
+            |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+        );
+        let Work::Scanned(scan) = result else {
+            panic!("cleanup results should be retained")
+        };
+        assert!(!scan.items.is_empty());
+        assert!(scan.report.space_map.is_none());
+        assert!(!scan.report.findings.is_empty());
+        assert_eq!(
+            scan.saved.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn progress_raster_is_fixed_size_even_for_nonfinite_values() {
+        for (fraction, elapsed) in [
+            (None, f32::MAX),
+            (None, f32::INFINITY),
+            (Some(f32::NAN), 0.0),
+            (Some(-1.0), 0.0),
+            (Some(0.75), 0.0),
+            (Some(2.0), 0.0),
+        ] {
+            let size = ring(fraction.is_some(), fraction, elapsed, false).size();
+            assert_eq!((size.width, size.height), (216, 216));
+        }
+    }
+
+    #[test]
+    fn cancelled_demo_counts_remaining_items_without_removing_any() {
+        let rows = preview_findings();
+        let tracker = Progress::default();
+        let summary = demo_cleanup(&rows, false, &AtomicBool::new(true), &tracker);
+        assert_eq!(summary.skipped, tracker.snapshot().total);
+        assert!(summary.skipped > 0);
+        assert_eq!(
+            (summary.bytes, summary.removed, summary.system_actions),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn preview_matches_review_and_distinguishes_recycled_files() {
+        let selected = preview_findings();
+        let expected = demo_result();
+        let mut recycled = Outcome::default();
+        for row in &selected {
+            record_demo(row, true, &mut recycled);
+        }
+        assert_eq!(recycled.recycled_files, 3);
+        assert_eq!(expected.bytes, recycled.bytes + recycled.recycled_bytes);
+        assert_eq!(expected.removed, recycled.removed);
+        assert_eq!(expected.handoffs, 0);
+        assert_eq!(expected.system_actions, 0);
+    }
+
+    #[test]
+    fn mixed_bin_and_download_simulation_keeps_new_recycling_separate() {
+        let all = crate::Core::demo::findings();
+        let one = |a| all.iter().find(|r| r.rule.action == a).unwrap().clone();
+        let rows = [one(Action::Installer), one(Action::RecycleBin)];
+        let result = demo_cleanup(&rows, true, &AtomicBool::new(false), &Progress::default());
+        assert_eq!(result.bytes, rows[1].bytes);
+        assert_eq!(result.permanently_removed_files(), rows[1].files);
+        assert_eq!(result.recycled_bytes, rows[0].bytes);
+        assert_eq!(result.recycled_files, rows[0].files);
+        assert!(result.recovered.is_empty());
+    }
+
+    #[test]
+    fn windows_simulation_credits_only_checked_locations_as_permanent() {
+        assert!(
+            preview_findings()
+                .iter()
+                .all(|f| !f.rule.action.windows_cleanup())
+        );
+        let all = crate::Core::demo::findings();
+        let selected = [Action::SystemTree, Action::File].map(|action| {
+            all.iter()
+                .find(|f| f.rule.action == action)
+                .unwrap()
+                .clone()
+        });
+        let files = selected.iter().map(|f| f.files).sum::<u64>();
+        let bytes = selected.iter().map(|f| f.bytes).sum::<u64>();
+        for recycle in [true, false] {
+            let tracker = Progress::default();
+            let result = demo_cleanup(&selected, recycle, &AtomicBool::new(false), &tracker);
+            assert_eq!(result.bytes, bytes);
+            assert_eq!(result.permanently_removed_files(), files);
+            assert_eq!(result.recycled_bytes, 0);
+            assert_eq!(result.handoffs, 0);
+            assert_eq!(result.skipped, 0);
+            let progress = tracker.snapshot();
+            assert_eq!((progress.finished, progress.total), (files, files));
+        }
+    }
+
+    #[test]
+    fn reviewed_appdata_follows_the_same_recycle_choice_as_downloads() {
+        let all = crate::Core::demo::findings();
+        let one = |action| {
+            all.iter()
+                .find(|f| f.rule.action == action)
+                .unwrap()
+                .clone()
+        };
+        let selected = [
+            one(Action::Leftover),
+            one(Action::Installer),
+            one(Action::LargeDownload),
+        ];
+        let bytes = selected.iter().map(|f| f.bytes).sum::<u64>();
+        let files = selected.iter().map(|f| f.files).sum::<u64>();
+        for recycle in [false, true] {
+            let progress = Progress::default();
+            let result = demo_cleanup(&selected, recycle, &AtomicBool::new(false), &progress);
+            let snapshot = progress.snapshot();
+            assert_eq!((snapshot.finished, snapshot.total), (files, files));
+            assert_eq!(result.removed, files);
+            assert_eq!(result.skipped, 0);
+            assert_eq!(result.bytes, if recycle { 0 } else { bytes });
+            assert_eq!(result.recycled_bytes, if recycle { bytes } else { 0 });
+            assert_eq!(result.recycled_files, if recycle { files } else { 0 });
+            assert_eq!(
+                result.recovered.len(),
+                if recycle { 0 } else { selected.len() }
+            );
+        }
+    }
+
+    #[test]
+    fn unverified_appdata_cannot_show_simulated_savings() {
+        let mut item = crate::Core::demo::findings()
+            .into_iter()
+            .find(|f| f.rule.action == Action::Leftover)
+            .unwrap();
+        item.rule.action = Action::InspectOnly;
+        let mut result = Outcome::default();
+        record_demo(&item, true, &mut result);
+        record_demo(&item, false, &mut result);
+        assert_eq!(
+            (
+                result.bytes,
+                result.removed,
+                result.recycled_bytes,
+                result.recycled_files
+            ),
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn dropping_job_waits_for_worker_shutdown() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let observed = stopped.clone();
+        let job = Job::start(false, move |token, _| {
+            while !token.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            observed.store(true, Ordering::Release);
+            Work::Cancelled
+        });
+        drop(job);
+        assert!(stopped.load(Ordering::Acquire));
+    }
+}

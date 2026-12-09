@@ -1,0 +1,646 @@
+import { LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export struct ReportRow {
+    label: string, path: string, category: string, files: string, size: string, section: bool,
+}
+
+export global ReportsData {
+    in-out property <bool> standalone;
+    in-out property <bool> dialogs;
+    in-out property <bool> loaded;
+    in-out property <bool> document-view;
+    in-out property <bool> plain-view;
+    in-out property <string> plain-text;
+    in-out property <int> text-page;
+    in-out property <int> page-count;
+    callback turn-page(int);
+    in-out property <bool> other-document;
+    in-out property <string> document-title;
+    in-out property <string> document-summary;
+    in-out property <[ReportRow]> document-rows;
+    in-out property <string> source;
+    in-out property <string> scan-time;
+    in-out property <string> candidate-size;
+    in-out property <string> candidate-files;
+    in-out property <string> locations;
+    in-out property <bool> has-cleanup;
+    in-out property <bool> has-map;
+    in-out property <string> mapped-size;
+    in-out property <string> map-info;
+    in-out property <string> map-caption;
+    in-out property <string> map-counts;
+    in-out property <string> baseline;
+    in-out property <bool> compatible;
+    in-out property <int> current-tab;
+    in-out property <string> query;
+    in-out property <[ReportRow]> rows;
+    in-out property <string> empty-message;
+    in-out property <[string]> history;
+    in-out property <bool> show-history;
+    in-out property <bool> show-details;
+    in-out property <ReportRow> selected;
+    callback pick(bool);
+    callback export-report();
+    callback export-text();
+    callback close-report();
+    callback open-history(int);
+    callback select-tab(int);
+    callback filter(string);
+    callback clear-baseline();
+    callback copy-text(string);
+    callback browse-map();
+}
+
+component Metric inherits Card {
+    in property <string> title;
+    in property <string> value;
+    in property <string> detail;
+    in property <bool> emphasis;
+    background: root.emphasis ? Ui.strong : Ui.surface;
+    border-color: root.emphasis && !Ui.dark ? Ui.strong : Ui.line;
+    horizontal-stretch: 1;
+    LabelText {
+        x: 17px; y: 10px; width: parent.width - 34px; height: 18px;
+        text: root.title; font-size: 13px;
+        color: root.emphasis ? #c6e8df : Ui.muted;
+    }
+    LabelText {
+        x: 16px; y: 24px; width: parent.width - 32px; height: 42px;
+        text: root.value; font-size: 26px; font-weight: 700;
+        font-family: "SpaceClarity Display"; overflow: clip;
+        color: root.emphasis ? white : Ui.ink;
+    }
+    LabelText {
+        x: 17px; y: 62px; width: parent.width - 34px; height: 17px;
+        text: root.detail; font-size: 12px;
+        color: root.emphasis ? #c6e8df : Ui.muted;
+    }
+}
+
+// Always browse the map embedded in this report, including in Open With sessions.
+component DriveMetric inherits Metric {
+    private property <bool> available: ReportsData.has-map && !ReportsData.show-history && !ReportsData.show-details;
+    title: Ui.tr("Drive mapped") + (ReportsData.has-map ? "   ·   " + ReportsData.map-caption : "");
+    value: ReportsData.mapped-size;
+    detail: ReportsData.map-counts;
+    background: hit.has-hover || keys.has-focus ? Ui.soft : Ui.surface;
+    border-color: keys.has-focus || hit.has-hover ? Ui.teal : Ui.line;
+    border-width: keys.has-focus ? 2px : 1px;
+    accessible-role: button;
+    accessible-enabled: root.available;
+    accessible-label: root.title + "  " + root.value + "  " + root.detail
+        + (ReportsData.has-map ? "  " + Ui.tr("Browse saved Disk Atlas") : "");
+    accessible-action-default => { if root.available { ReportsData.browse-map(); } }
+    forward-focus: keys;
+    if ReportsData.has-map : LabelText {
+        x: parent.width - 34px; width: 22px; height: parent.height;
+        horizontal-alignment: center;
+        text: "›"; color: Ui.teal; font-weight: 700; font-size: 24px;
+    }
+    hit := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { ReportsData.browse-map(); }
+    }
+    keys := FocusScope {
+        width: 0px; enabled: root.available;
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                ReportsData.browse-map();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component ReportEntry inherits Rectangle {
+    in property <ReportRow> entry;
+    in property <bool> alternate;
+    in property <bool> header;
+    private property <length> amount-x: self.width - 139px;
+    private property <length> files-x: self.amount-x - (ReportsData.current-tab < 2 ? 114px : 0px);
+    private property <length> group-x: self.files-x - (ReportsData.current-tab == 0 ? self.width * 0.20 : 0px);
+    height: root.header ? 31px : 47px;
+    background: root.header ? (Ui.dark ? Ui.soft : #e6efec)
+        : hit.has-hover || keys.has-focus ? Ui.soft : root.alternate ? Ui.stripe : Ui.surface;
+    border-width: keys.has-focus ? 1px : 0px;
+    border-color: Ui.teal;
+    accessible-role: button;
+    accessible-label: root.entry.label + "  " + root.entry.category + "  " + root.entry.path + "  " + root.entry.files + "  " + root.entry.size;
+    accessible-action-default => { root.inspect(); }
+    forward-focus: keys;
+
+    function inspect() {
+        if !root.header {
+            ReportsData.selected = root.entry;
+            ReportsData.show-details = true;
+        }
+    }
+    LabelText {
+        x: 15px; y: root.header || root.entry.path == "" ? 0px : 4px;
+        width: root.group-x - 32px; height: root.header || root.entry.path == "" ? parent.height : 21px;
+        text: root.entry.label; color: root.header ? Ui.muted : Ui.ink;
+        font-size: root.header ? 12px : 14px; font-weight: 600;
+    }
+    if !root.header && root.entry.path != "" : LabelText {
+        x: 15px; y: 24px; width: root.group-x - 32px; height: 18px;
+        text: root.entry.path; color: Ui.muted; font-size: 12px;
+    }
+    if ReportsData.current-tab == 0 : LabelText {
+        x: root.group-x; width: root.files-x - self.x - 8px; height: parent.height;
+        text: root.entry.category; color: Ui.muted; font-size: root.header ? 12px : 13px;
+        font-weight: root.header ? 600 : 400;
+    }
+    if ReportsData.current-tab < 2 : LabelText {
+        x: root.files-x; width: root.amount-x - self.x - 4px; height: parent.height;
+        horizontal-alignment: right;
+        text: root.entry.files; font-size: root.header ? 12px : 13px;
+        color: root.header ? Ui.muted : Ui.ink; font-weight: root.header ? 600 : 400;
+    }
+    LabelText {
+        x: root.amount-x; width: parent.width - self.x - 20px; height: parent.height;
+        horizontal-alignment: right; text: root.entry.size;
+        color: root.header ? Ui.muted : Ui.teal; font-weight: 600;
+        font-size: root.header ? 12px : 14px;
+    }
+    hit := TouchArea {
+        enabled: !root.header;
+        mouse-cursor: pointer;
+        clicked => { root.inspect(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        enabled: !root.header && !ReportsData.show-history && !ReportsData.show-details;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.inspect();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component ReportTable inherits Rectangle {
+    private property <[ReportRow]> model: ReportsData.rows;
+    changed model => { records.content-y = 0px; }
+    clip: true;
+    border-radius: 10px;
+    background: Ui.surface;
+    heading := ReportEntry {
+        y: 0px; width: parent.width;
+        header: true;
+        accessible-role: text;
+        entry: {
+            section: false,
+            label: ReportsData.current-tab == 1 ? Ui.tr("Folder") : Ui.tr("Location"),
+            path: "",
+            category: ReportsData.current-tab == 0 ? Ui.tr("Category") : "",
+            files: ReportsData.current-tab < 2 ? Ui.tr("Files") : "",
+            size: ReportsData.current-tab == 3 ? Ui.tr("Change") : Ui.tr("Size"),
+        };
+    }
+    records := ListView {
+        y: heading.height; width: parent.width; height: parent.height - self.y;
+        horizontal-scrollbar-policy: always-off;
+        for record[index] in root.model : ReportEntry {
+            width: records.visible-width;
+            alternate: mod(index, 2) == 1;
+            entry: record;
+        }
+    }
+    if root.model.length == 0 : LabelText {
+        x: 20px; width: parent.width - 40px;
+        y: heading.height; height: parent.height - self.y;
+        horizontal-alignment: center; color: Ui.muted;
+        text: ReportsData.empty-message;
+    }
+}
+
+component ReportDialog inherits Rectangle {
+    background: Ui.dark ? #020a0db3 : #0c262e58;
+    private property <ReportRow> entry: ReportsData.selected;
+    function close() {
+        ReportsData.show-history = false;
+        ReportsData.show-details = false;
+    }
+    TouchArea { clicked => { root.close(); } }
+    Card {
+        width: min(620px, parent.width - 50px);
+        height: ReportsData.show-history ? min(410px, parent.height - 26px) : root.entry.path == "" ? 166px : 264px;
+        TouchArea { }
+        LabelText {
+            x: 23px; y: 17px; width: parent.width - 46px; height: 31px;
+            text: ReportsData.show-history ? Ui.tr("Saved reports") : root.entry.label;
+            font-weight: 700; font-size: 20px;
+        }
+        if ReportsData.show-history : ListView {
+            x: 18px; y: 56px; width: parent.width - 36px; height: parent.height - 120px;
+            horizontal-scrollbar-policy: always-off;
+            for name[i] in ReportsData.history : Btn {
+                compact: true;
+                width: parent.width - 12px;
+                text: name;
+                clicked => {
+                    root.close();
+                    ReportsData.open-history(i);
+                }
+            }
+        }
+        if ReportsData.show-details : LabelText {
+            x: 23px; y: 52px; width: parent.width - 46px; height: 24px;
+            color: Ui.muted;
+            text: root.entry.category + (root.entry.category != "" && root.entry.size != "" ? "   ·   " : "")
+                + root.entry.size + (root.entry.files != "" ? "   ·   " + root.entry.files + " " + Ui.tr("files") : "");
+        }
+        if ReportsData.show-details && root.entry.path != "" : TextEdit {
+            x: 22px; y: 88px; width: parent.width - 44px; height: 105px;
+            text: root.entry.path; wrap: char-wrap; read-only: true; font-size: 14px;
+        }
+        HorizontalLayout {
+            x: 22px; y: parent.height - 54px;
+            width: parent.width - 44px; height: 34px;
+            alignment: end; spacing: 9px;
+            Btn {
+                visible: ReportsData.show-details && root.entry.path != "";
+                enabled: self.visible;
+                text: Ui.tr("Copy path"); compact: true;
+                clicked => { ReportsData.copy-text(root.entry.path); }
+            }
+            Btn {
+                text: Ui.tr("Close"); compact: true; primary: true;
+                clicked => { root.close(); }
+            }
+        }
+    }
+    keyboard := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.close(); return accept; }
+            return reject;
+        }
+    }
+    init => { keyboard.focus(); }
+}
+
+// Text items receive data as literal strings. Paths are never interpreted as
+// links, image sources, rich text, or commands.
+component DocumentLine inherits Rectangle {
+    in property <ReportRow> entry;
+    private property <bool> heading: entry.section;
+    private property <bool> field: !heading && ReportsData.other-document;
+    private property <bool> detail: !heading && !ReportsData.other-document && entry.path != "";
+    private property <length> inset: 26px;
+    private property <length> available: self.width - 2 * inset;
+    private property <length> right-width: root.heading || ReportsData.other-document ? 0px : 142px;
+    private property <string> metadata: (entry.category == "" ? "" : entry.category)
+        + (entry.category == "" || entry.files == "" ? "" : "   ·   ")
+        + (entry.files == "" ? "" : Ui.tr("Files") + "  " + entry.files);
+    height: max(title.y + title.height, body.y + body.height) + (root.heading ? 10px : 11px);
+    background: root.heading ? (Ui.dark ? Ui.soft : #edf5f2)
+        : root.detail && (hit.has-hover || keys.has-focus) ? (Ui.dark ? Ui.stripe : #f4faf8) : Ui.surface;
+    accessible-role: text;
+    accessible-label: entry.label + "  " + metadata + "  " + entry.path + "  " + entry.size;
+    forward-focus: keys;
+    function inspect() {
+        if root.detail {
+            ReportsData.selected = root.entry;
+            ReportsData.show-details = true;
+        }
+    }
+    title := Text {
+        x: root.inset; y: 10px;
+        width: root.field ? root.available * 0.34 : root.available - root.right-width - meta.width;
+        height: self.preferred-height;
+        text: root.entry.label + (root.heading && root.entry.files != "" && root.entry.files != "0" ? "   ·   " + root.entry.files : "");
+        font-size: root.heading ? 16px : root.field ? 14px : 15px; font-weight: root.heading ? 700 : 600;
+        wrap: char-wrap; color: root.heading ? Ui.teal : root.field ? Ui.muted : Ui.ink;
+    }
+    meta := Text {
+        x: title.x + title.width; y: title.y + 1px;
+        width: !root.heading && root.metadata != "" ? root.available * 0.39 : 0px;
+        height: self.width > 0px ? self.preferred-height : 0px;
+        text: self.width > 0px ? root.metadata : "";
+        horizontal-alignment: right; font-size: 13px; color: Ui.muted; wrap: char-wrap;
+    }
+    amount := Text {
+        x: parent.width - root.inset - root.right-width;
+        y: title.y; width: root.right-width;
+        height: root.entry.size == "" ? 0px : self.preferred-height;
+        text: root.entry.size; horizontal-alignment: right;
+        font-weight: 700; font-size: 15px; color: Ui.teal; wrap: char-wrap;
+    }
+    body := Text {
+        x: root.field ? title.x + title.width + 20px : root.inset;
+        width: root.width - root.inset - self.x;
+        y: root.field ? title.y : max(title.y + title.height, max(meta.y + meta.height, amount.y + amount.height))
+             + (self.text == "" ? 0px : 4px);
+        height: self.text == "" ? 0px : self.preferred-height;
+        text: root.entry.path; wrap: char-wrap;
+        font-size: ReportsData.other-document ? 14px : 13px;
+        color: ReportsData.other-document ? Ui.ink : Ui.muted;
+    }
+    if !root.heading : Rectangle {
+        x: root.inset; width: root.available;
+        height: 1px; y: parent.height - self.height; background: Ui.line;
+    }
+    hit := TouchArea {
+        enabled: root.detail;
+        accessible-role: button;
+        accessible-enabled: root.detail;
+        accessible-label: Ui.tr("Details") + "  " + root.entry.label;
+        accessible-action-default => { root.inspect(); }
+        mouse-cursor: pointer;
+        clicked => { root.inspect(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        enabled: root.detail && !ReportsData.show-history && !ReportsData.show-details;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.inspect();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component ReportDocument inherits Card {
+    private property <[ReportRow]> model: ReportsData.document-rows;
+    changed model => { records.content-y = 0px; }
+    border-radius: 12px;
+    forward-focus: reader-keys;
+    init => { reader-keys.focus(); }
+    reader-keys := FocusScope {
+        width: 0px;
+        enabled: !ReportsData.show-history && !ReportsData.show-details;
+        key-pressed(event) => {
+            if event.text == Key.Home { records.content-y = 0px; }
+            else if event.text == Key.End {
+                records.content-y = min(0px, records.visible-height - records.content-height);
+            } else if event.text == Key.PageDown || event.text == Key.DownArrow {
+                records.content-y = max(min(0px, records.visible-height - records.content-height),
+                    records.content-y - (event.text == Key.PageDown ? records.visible-height * 0.9 : 40px));
+            } else if event.text == Key.PageUp || event.text == Key.UpArrow {
+                records.content-y = min(0px,
+                    records.content-y + (event.text == Key.PageUp ? records.visible-height * 0.9 : 40px));
+            } else { return reject; }
+            return accept;
+        }
+    }
+
+    Image {
+        x: 24px; y: 20px;
+        width: 24px; height: 24px; source: @image-url("../Controls/nav-reports.svg"); colorize: Ui.teal;
+    }
+    LabelText {
+        x: 58px; y: 14px; width: parent.width - self.x - stamp.width - 32px; height: 36px;
+        text: ReportsData.document-title; font-size: 23px; font-weight: 700;
+    }
+    stamp := LabelText {
+        width: ReportsData.scan-time == "" ? 0px : self.preferred-width;
+        x: parent.width - self.width - 26px; y: 18px; height: 27px;
+        text: ReportsData.scan-time; font-size: 13px; color: Ui.muted;
+    }
+    summary := Text {
+        x: 26px; y: 54px; width: parent.width - 52px;
+        height: ReportsData.other-document ? 0px : self.preferred-height;
+        font-size: 14px; color: Ui.muted; wrap: word-wrap;
+        text: ReportsData.document-summary;
+    }
+    if ReportsData.other-document : Rectangle {
+        x: 26px; y: 61px; width: parent.width - 52px; height: 1px; background: Ui.line;
+    }
+    records := ListView {
+        x: 1px; width: parent.width - 2px;
+        y: summary.y + summary.height + (ReportsData.other-document ? 8px : 17px);
+        height: parent.height - self.y - 10px;
+        horizontal-scrollbar-policy: always-off;
+        for record in root.model : DocumentLine {
+            width: records.visible-width;
+            entry: record;
+        }
+    }
+}
+
+export component PlainReader inherits Card {
+    in property <string> body;
+    in property <string> title;
+    in property <int> page;
+    in property <int> pages;
+    callback turn(int);
+    changed body => {
+        reader.set-selection-offsets(0, 0);
+        reader.content-y = 0px;
+    }
+    HorizontalLayout {
+        x: 16px; y: 12px; width: parent.width - 32px; height: 34px; spacing: 8px;
+        LabelText { text: root.title; font-size: 16px; font-weight: 600; horizontal-stretch: 1; }
+        if root.pages > 1 : Btn {
+            compact: true; text: Ui.tr("Back"); enabled: root.page > 0;
+            clicked => { root.turn(root.page - 1); }
+        }
+        if root.pages > 1 : LabelText {
+            text: (root.page + 1) + " / " + root.pages;
+            horizontal-stretch: 0; color: Ui.muted; horizontal-alignment: center;
+        }
+        if root.pages > 1 : Btn {
+            compact: true; text: Ui.tr("Next"); enabled: root.page + 1 < root.pages;
+            clicked => { root.turn(root.page + 1); }
+        }
+        Btn {
+            compact: true; text: root.pages > 1 ? Ui.tr("Copy page") : Ui.tr("Copy text");
+            enabled: root.body != "";
+            clicked => { ReportsData.copy-text(root.body); }
+        }
+    }
+    reader := TextEdit {
+        x: 14px; y: 56px; width: parent.width - 28px; height: parent.height - self.y - 14px;
+        text: root.body; read-only: true; wrap: char-wrap; font-size: 15px;
+    }
+}
+
+component ReportContent inherits Rectangle {
+    private property <bool> baseline-bar: !ReportsData.document-view && ReportsData.current-tab == 3;
+    private property <bool> map-bar: !ReportsData.document-view && ReportsData.current-tab == 1 && ReportsData.has-map;
+    private property <length> body-y: guidance.y + guidance.height + (guidance.visible ? 10px : 0px);
+    guidance := Text {
+        visible: ReportsData.has-cleanup && !ReportsData.has-map;
+        y: 45px; width: parent.width; height: self.visible ? self.preferred-height : 0px;
+        text: Ui.tr("Open a Disk Atlas report to see Folders, Largest Files and Drive Mapped.");
+        color: Ui.muted; font-size: 13px; wrap: word-wrap;
+    }
+    if !ReportsData.document-view : HorizontalLayout {
+        y: root.body-y; height: 89px; width: parent.width; spacing: 12px;
+        if ReportsData.has-cleanup : Metric {
+            emphasis: true; title: Ui.tr("Candidate size");
+            value: ReportsData.candidate-size; detail: ReportsData.locations;
+        }
+        if ReportsData.has-cleanup : Metric {
+            title: Ui.tr("Candidate files"); value: ReportsData.candidate-files;
+        }
+        if ReportsData.has-map : DriveMetric {}
+    }
+    HorizontalLayout {
+        y: 0px; width: parent.width; height: 34px;
+        spacing: 6px;
+        Btn {
+            text: Ui.tr("Plain text"); compact: true; flat: true; selected: ReportsData.plain-view;
+            clicked => { ReportsData.select-tab(5); }
+        }
+        Btn {
+            text: Ui.tr("Document"); compact: true; flat: true;
+            selected: ReportsData.document-view && !ReportsData.plain-view;
+            clicked => { ReportsData.select-tab(4); }
+        }
+        if ReportsData.has-cleanup : Btn {
+            text: Ui.tr("Cleanup candidates"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 0;
+            clicked => { ReportsData.select-tab(0); }
+        }
+        if ReportsData.has-map : Btn {
+            text: Ui.tr("Folders"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 1;
+            clicked => { ReportsData.select-tab(1); }
+        }
+        if ReportsData.has-map : Btn {
+            text: Ui.tr("Largest files"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 2;
+            clicked => { ReportsData.select-tab(2); }
+        }
+        Btn {
+            visible: ReportsData.baseline != "";
+            enabled: self.visible;
+            min-width: self.visible ? 32px : 0px;
+            max-width: self.visible ? parent.width : 0px;
+            text: Ui.tr("Changes"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 3;
+            clicked => { ReportsData.select-tab(3); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Btn {
+            visible: ReportsData.document-view && ReportsData.has-map;
+            enabled: self.visible;
+            min-width: self.visible ? 32px : 0px;
+            max-width: self.visible ? parent.width : 0px;
+            compact: true; text: Ui.tr("Browse saved Disk Atlas");
+            clicked => { ReportsData.browse-map(); }
+        }
+        LineEdit {
+            visible: !ReportsData.document-view;
+            min-width: self.visible ? 98px : 0px;
+            max-width: self.visible ? parent.width : 0px;
+            enabled: self.visible && (!root.baseline-bar || ReportsData.compatible);
+            text <=> ReportsData.query;
+            placeholder-text: Ui.tr("Search report");
+            preferred-width: min(284px, root.width * 0.32);
+            edited(s) => { ReportsData.filter(s); }
+        }
+    }
+    if root.baseline-bar || root.map-bar : HorizontalLayout {
+        y: root.body-y + 100px; width: parent.width; height: 34px; spacing: 8px;
+        LabelText {
+            text: root.baseline-bar ? ReportsData.baseline : ReportsData.map-info;
+            color: Ui.muted; font-size: 13px; horizontal-stretch: 1;
+        }
+        Btn {
+            compact: true;
+            text: root.baseline-bar ? Ui.tr("Clear baseline") : Ui.tr("Browse saved Disk Atlas");
+            clicked => {
+                if root.baseline-bar { ReportsData.clear-baseline(); }
+                else { ReportsData.browse-map(); }
+            }
+        }
+    }
+    if ReportsData.plain-view : PlainReader {
+        y: root.body-y; width: parent.width; height: parent.height - self.y;
+        title: ReportsData.document-title + (ReportsData.scan-time == "" ? "" : "    ·    " + ReportsData.scan-time);
+        body: ReportsData.plain-text; page: ReportsData.text-page; pages: ReportsData.page-count;
+        turn(n) => { ReportsData.turn-page(n); }
+    }
+    if ReportsData.document-view && !ReportsData.plain-view : ReportDocument {
+        y: root.body-y;
+        width: parent.width; height: parent.height - self.y;
+    }
+    if !ReportsData.document-view : ReportTable {
+        y: root.body-y + (root.baseline-bar || root.map-bar ? 143px : 103px);
+        width: parent.width; height: parent.height - self.y;
+    }
+}
+
+export component ReportsPage inherits Rectangle {
+    HorizontalLayout {
+        width: parent.width; height: 39px; y: 0px; spacing: 17px;
+        LabelText {
+            text: ReportsData.standalone || ReportsData.loaded ? Ui.tr("View reports") : Ui.tr("Reports"); font-size: 27px; font-weight: 700;
+            horizontal-stretch: 0;
+        }
+        LabelText {
+            color: Ui.teal; text: ReportsData.source; font-size: 13px; horizontal-stretch: 1;
+        }
+        LabelText {
+            text: ReportsData.document-view ? "" : ReportsData.scan-time; font-size: 13px; color: Ui.muted; horizontal-stretch: 0;
+        }
+        Btn {
+            visible: ReportsData.history.length > 0;
+            enabled: self.visible;
+            min-width: self.visible ? 32px : 0px;
+            max-width: self.visible ? parent.width : 0px;
+            text: Ui.tr("Saved reports"); compact: true;
+            clicked => { ReportsData.show-history = true; }
+        }
+    }
+    HorizontalLayout {
+        y: 48px; width: parent.width; height: 34px; spacing: 8px;
+        Btn {
+            text: Ui.tr("Open report"); primary: true; compact: true;
+            enabled: ReportsData.dialogs;
+            clicked => { ReportsData.pick(false); }
+        }
+        Btn {
+            visible: ReportsData.loaded && !ReportsData.other-document;
+            min-width: self.visible ? 32px : 0px;
+            max-width: self.visible ? parent.width : 0px;
+            text: Ui.tr("Choose baseline"); compact: true; enabled: self.visible && ReportsData.dialogs;
+            clicked => { ReportsData.pick(true); }
+        }
+        Btn {
+            visible: ReportsData.loaded && !ReportsData.other-document;
+            min-width: self.visible ? 32px : 0px;
+            max-width: self.visible ? parent.width : 0px;
+            text: Ui.tr("Save report"); compact: true; enabled: self.visible && ReportsData.dialogs;
+            clicked => { ReportsData.export-report(); }
+        }
+        Btn {
+            visible: ReportsData.loaded;
+            text: Ui.tr("Save text copy"); compact: true;
+            enabled: self.visible && ReportsData.dialogs;
+            clicked => { ReportsData.export-text(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Btn {
+            visible: ReportsData.loaded;
+            enabled: self.visible && !ReportsData.show-history && !ReportsData.show-details;
+            text: ReportsData.other-document ? Ui.tr("Close") : Ui.tr("Close report"); compact: true;
+            clicked => { ReportsData.close-report(); }
+        }
+    }
+    if !ReportsData.loaded : Card {
+        y: 106px; width: parent.width; height: parent.height - self.y;
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: parent.height / 2 - 45px; height: 32px;
+            text: Ui.tr("No report open"); font-size: 21px; font-weight: 600;
+            horizontal-alignment: center;
+        }
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: parent.height / 2 - 7px; height: 28px;
+            text: Ui.tr("Open a report to read it as plain text here.");
+            color: Ui.muted; horizontal-alignment: center;
+        }
+    }
+    if ReportsData.loaded : ReportContent {
+        y: 97px; width: root.width; height: root.height - self.y;
+    }
+    if ReportsData.show-history || ReportsData.show-details : ReportDialog {
+        width: root.width; height: root.height;
+    }
+}

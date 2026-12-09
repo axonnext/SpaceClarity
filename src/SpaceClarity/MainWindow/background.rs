@@ -1,0 +1,258 @@
+//! Optional, read-only checks, with a shared daily notification budget.
+use super::tray::Tray;
+use crate::Core::now;
+use crate::Core::{engine, localise::t, platform, storage::Settings};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const DAY: u64 = 86_400;
+const WEEK: u64 = 7 * DAY;
+const GIB: u64 = 1 << 30;
+
+fn ready(last: u64, interval: u64, time: u64) -> bool {
+    last == 0 || time.saturating_sub(last) >= interval
+}
+
+/// A forecast is supplementary to an actual threshold crossing. An uncertain
+/// or stale trend cannot trigger a notification.
+fn approaching(free: u64, threshold: u64, daily: Option<u64>) -> bool {
+    free >= threshold
+        && daily.is_some_and(|rate| rate > 0 && free - threshold <= rate.saturating_mul(7))
+}
+
+struct Job {
+    stop: Arc<AtomicBool>,
+    started: Instant,
+    result: mpsc::Receiver<u64>,
+}
+
+pub struct Background {
+    worker: Option<Job>,
+    next_space: Option<Instant>,
+    space_policy: Option<(u64, u32)>,
+    last_poll: Option<Instant>,
+}
+
+impl Background {
+    pub fn new() -> Self {
+        Self {
+            worker: None,
+            next_space: None,
+            space_policy: None,
+            last_poll: None,
+        }
+    }
+
+    pub fn pause(settings: &mut Settings) {
+        settings.snooze_until = now().saturating_add(DAY);
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(job) = &self.worker {
+            job.stop.store(true, Ordering::Release);
+        }
+    }
+
+    fn update_space_policy(&mut self, settings: &Settings) {
+        let policy = settings
+            .low_space
+            .then_some((settings.threshold_gb, settings.interval_minutes));
+        if self.space_policy != policy {
+            self.next_space = None;
+            self.space_policy = policy;
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        settings: &mut Settings,
+        tray: Option<&Tray>,
+        history: &crate::Core::history::History,
+    ) -> bool {
+        self.update_space_policy(settings);
+        let time = now();
+        if (!settings.weekly && !settings.low_space) || tray.is_none() {
+            self.cancel();
+            self.next_space = None;
+            return false;
+        }
+        if self
+            .last_poll
+            .is_some_and(|p| p.elapsed() < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.last_poll = Some(Instant::now());
+        let tray = tray.unwrap();
+        let mut changed = false;
+        let can_notify = time >= settings.snooze_until && ready(settings.last_alert, DAY, time);
+        let can_scan = settings.weekly
+            && can_notify
+            && platform::idle_seconds() >= 300
+            && platform::on_ac_power();
+
+        if let Some(job) = &self.worker {
+            if !can_scan || job.started.elapsed() >= Duration::from_secs(300) {
+                job.stop.store(true, Ordering::Release);
+            }
+            match job.result.try_recv() {
+                Ok(bytes) => {
+                    if job.stop.load(Ordering::Acquire) {
+                        settings.next_weekly_retry = time.saturating_add(1800);
+                    } else {
+                        settings.last_weekly = time;
+                        settings.next_weekly_retry = 0;
+                        if bytes >= GIB && can_notify {
+                            if tray.notify(
+                                &t("Cache review"),
+                                &format!(
+                                    "{} • {}",
+                                    crate::Core::format_bytes(bytes),
+                                    t("Open to review")
+                                ),
+                            ) {
+                                settings.last_alert = time;
+                            }
+                        }
+                    }
+                    self.worker = None;
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    settings.next_weekly_retry = time.saturating_add(1800);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if settings.low_space
+            && can_notify
+            && ready(settings.last_alert, DAY, time)
+            && self.next_space.is_none_or(|date| Instant::now() >= date)
+        {
+            self.next_space = Instant::now().checked_add(Duration::from_secs(
+                settings.interval_minutes.clamp(30, 60) as u64 * 60,
+            ));
+            if let Ok((free, _)) = platform::disk_space(&platform::system_drive()) {
+                let floor = settings.threshold_gb.clamp(1, 500) * GIB;
+                let message = if free < floor {
+                    Some((
+                        t("Low disk space"),
+                        format!("{} • {}", crate::Core::format_bytes(free), t("Free space")),
+                    ))
+                } else if history.periodic()
+                    && approaching(free, floor, history.system_warning_rate(time))
+                {
+                    Some((
+                        t("Storage forecast"),
+                        format!(
+                            "{} · {}",
+                            crate::Core::format_bytes(floor),
+                            t("Free space may reach your limit within a week.")
+                        ),
+                    ))
+                } else {
+                    None
+                };
+                if let Some((title, body)) = message
+                    && tray.notify(&title, &body)
+                {
+                    settings.last_alert = time;
+                    changed = true;
+                }
+            }
+        }
+        if settings.weekly && settings.last_weekly == 0 {
+            settings.last_weekly = time;
+            return true;
+        }
+        if can_scan
+            && self.worker.is_none()
+            && ready(settings.last_weekly, WEEK, time)
+            && time >= settings.next_weekly_retry
+            && ready(settings.last_alert, DAY, time)
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let token = stop.clone();
+            let (send, result) = mpsc::channel();
+            let started = thread::Builder::new()
+                .name("Weekly cache review".into())
+                .spawn(move || {
+                    let bytes = engine::scan_weekly(&token)
+                        .iter()
+                        .fold(0u64, |n, f| n.saturating_add(f.bytes));
+                    let _ = send.send(bytes);
+                });
+            if started.is_err() {
+                settings.next_weekly_retry = time.saturating_add(1800);
+                return true;
+            }
+            self.worker = Some(Job {
+                stop,
+                started: Instant::now(),
+                result,
+            });
+        }
+        changed
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn low_space_changes_invalidate_only_the_previous_deadline() {
+        let mut bg = Background::new();
+        let mut s = Settings {
+            low_space: true,
+            weekly: true,
+            ..Settings::default()
+        };
+        bg.update_space_policy(&s);
+        for change in 0..3 {
+            let deadline = Instant::now() + Duration::from_secs(1800);
+            bg.next_space = Some(deadline);
+            bg.update_space_policy(&s);
+            assert_eq!(bg.next_space, Some(deadline));
+            match change {
+                0 => s.threshold_gb += 1,
+                1 => s.interval_minutes = 60,
+                _ => s.low_space = false,
+            }
+            bg.update_space_policy(&s);
+            assert!(bg.next_space.is_none());
+        }
+    }
+
+    #[test]
+    fn forecast_requires_a_valid_trend_and_a_close_threshold() {
+        assert!(approaching(17 * GIB, 10 * GIB, Some(GIB)));
+        assert!(!approaching(18 * GIB, 10 * GIB, Some(GIB)));
+        assert!(!approaching(10 * GIB, 10 * GIB, None));
+        assert!(!approaching(10 * GIB, 10 * GIB, Some(0)));
+        assert!(!approaching(8 * GIB, 10 * GIB, Some(GIB)));
+    }
+
+    #[test]
+    fn cooldown_survives_clock_changes_and_exact_boundary() {
+        assert!(ready(0, DAY, 5));
+        assert!(!ready(100, DAY, 90));
+        assert!(!ready(100, DAY, 100 + DAY - 1));
+        assert!(ready(100, DAY, 100 + DAY));
+    }
+}

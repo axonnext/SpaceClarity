@@ -1,0 +1,157 @@
+import { ScrollView } from "std-widgets.slint";
+import { AnimatedBar, ProgressRing } from "../Controls/progress.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export struct ProgressRow {
+    title: string, amount: string, active: bool, done: bool,
+}
+
+export global ProgressData {
+    in-out property <image> ring;
+    in-out property <image> tick;
+    in-out property <bool> cleaning;
+    in-out property <bool> complete;
+    in-out property <string> cleanup-title;
+    in-out property <string> cleanup-note;
+    out property <string> completion-title: cleaning ? cleanup-title : Ui.tr("Scan complete");
+    in-out property <bool> stopping;
+    in-out property <bool> saving;
+    in-out property <bool> known;
+    in-out property <float> fraction;
+    in-out property <string> amount;
+    in-out property <string> activity;
+    in-out property <string> caption;
+    in-out property <[ProgressRow]> rows;
+    callback cancel();
+    callback view-results();
+}
+
+component ProgressEntry inherits Rectangle {
+    in property <ProgressRow> item;
+    border-radius: 8px;
+    background: root.item.active ? Ui.soft : transparent;
+    if root.item.done : Image {
+        x: 10px; width: 16px; height: 16px;
+        source: ProgressData.tick; colorize: Ui.teal;
+    }
+    if !root.item.done : Rectangle {
+        x: 12px; width: 11px; height: 11px; border-radius: 6px;
+        border-width: 1.5px;
+        border-color: root.item.active ? Ui.teal : (Ui.dark ? Ui.muted : #b8cac8);
+        if root.item.active : Rectangle {
+            width: 5px; height: 5px; border-radius: 3px; background: Ui.teal;
+        }
+    }
+    LabelText {
+        x: 34px; width: parent.width - (root.item.amount == "" ? 42px : 129px);
+        height: 100%;
+        color: root.item.active ? Ui.teal : root.item.done ? Ui.ink : Ui.muted;
+        font-weight: root.item.active ? 650 : 500;
+        text: root.item.title;
+    }
+    LabelText {
+        x: parent.width - 92px; width: 82px; height: 100%;
+        horizontal-alignment: right;
+        color: root.item.active ? Ui.teal : Ui.muted;
+        font-size: 13px;
+        text: root.item.amount;
+    }
+}
+
+export component ProgressPage inherits Rectangle {
+    private property <bool> compact: root.height < 500px;
+    private property <length> row-size: root.compact ? 29px : 35px;
+    private property <length> ring-size: root.compact ? 72px : 106px;
+    private property <length> heading-height: root.compact ? 42px : 56px;
+    private property <length> summary-height: ProgressData.amount != "" ? 30px : 0px;
+    private property <length> top-height: root.ring-size + root.heading-height + root.summary-height + (root.compact ? 38px : 50px);
+    private property <length> footer-height: root.compact ? 79px : 101px;
+    private property <length> list-height: ProgressData.rows.length == 0 ? 0px :
+        min(22px + ceil(ProgressData.rows.length / 2) * root.row-size,
+            max(65px, root.height - root.top-height - root.footer-height - 8px));
+    private property <length> details-height: ProgressData.cleaning ? 55px : root.list-height;
+
+    Rectangle {
+        width: min(root.width - 16px, 742px);
+        height: root.top-height + root.details-height + root.footer-height;
+        y: max(0px, (root.height - self.height) * 0.43);
+        ProgressRing {
+            y: 0px; width: root.ring-size;
+            source: ProgressData.ring;
+            accessible-label: ProgressData.complete ? ProgressData.completion-title : ProgressData.activity;
+            known: ProgressData.known;
+            fraction: ProgressData.fraction;
+        }
+        LabelText {
+            y: root.ring-size + (root.compact ? 3px : 8px);
+            height: root.heading-height; width: 100%;
+            horizontal-alignment: center;
+            text: ProgressData.complete ? ProgressData.completion-title : ProgressData.stopping ? Ui.tr("Stopping…") :
+                  ProgressData.cleaning ? Ui.tr("Cleaning up…") : Ui.tr("Looking around your PC…");
+            font-size: root.compact ? 28px : 34px;
+            font-weight: 700;
+        }
+        if ProgressData.amount != "" : HorizontalLayout {
+            y: root.ring-size + root.heading-height + 5px;
+            width: 100%; height: root.summary-height;
+            alignment: center; spacing: 10px;
+            LabelText { text: ProgressData.complete ? Ui.tr("Total found") : Ui.tr("Found so far"); font-size: 17px; color: Ui.muted; }
+            LabelText { text: ProgressData.amount; font-size: 18px; font-weight: 700; color: Ui.teal; }
+        }
+        LabelText {
+            y: root.ring-size + root.heading-height + root.summary-height + 5px;
+            width: 100%; height: 26px; horizontal-alignment: center;
+            text: ProgressData.activity; color: Ui.muted; font-size: 15px;
+        }
+        if root.list-height > 0px : Card {
+            y: root.top-height; width: 100%; height: root.list-height;
+            panel := ScrollView {
+                x: 10px; y: 11px; width: parent.width - 20px; height: parent.height - 22px;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: ceil(ProgressData.rows.length / 2) * root.row-size;
+                for item[i] in ProgressData.rows : ProgressEntry {
+                    width: (panel.visible-width - (panel.content-height > panel.visible-height ? 30px : 16px)) / 2;
+                    x: mod(i, 2) * (self.width + 16px);
+                    y: floor(i / 2) * root.row-size;
+                    height: root.row-size;
+                    item: item;
+                }
+            }
+        }
+        if ProgressData.cleaning : Rectangle {
+            y: root.top-height; height: root.details-height;
+            width: min(510px, parent.width);
+            AnimatedBar {
+                y: 3px; height: 8px; width: 100%;
+                known: ProgressData.known;
+                fraction: ProgressData.fraction;
+            }
+            LabelText {
+                y: 20px; height: 28px; width: 100%; horizontal-alignment: center;
+                font-size: 14px; color: Ui.muted;
+                text: ProgressData.complete ? ProgressData.cleanup-note : Ui.tr("Files in use are skipped.");
+            }
+        }
+        LabelText {
+            y: root.top-height + root.details-height;
+            height: root.compact ? 33px : 44px;
+            width: 100%; horizontal-alignment: center;
+            color: Ui.muted; font-size: 13px;
+            text: ProgressData.caption;
+        }
+        Btn {
+            y: parent.height - self.height - 3px;
+            width: max(155px, self.preferred-width);
+            enabled: !ProgressData.stopping && !ProgressData.saving;
+            primary: ProgressData.complete;
+            text: ProgressData.complete ? (ProgressData.cleaning ? Ui.tr("View cleanup results") : Ui.tr("View results")) :
+                  ProgressData.saving ? Ui.tr("Saving report…") : ProgressData.cleaning ? Ui.tr("Stop cleanup") : Ui.tr("Cancel scan");
+            compact: root.compact;
+            clicked => {
+                if ProgressData.complete { ProgressData.view-results(); }
+                else { ProgressData.cancel(); }
+            }
+        }
+    }
+}

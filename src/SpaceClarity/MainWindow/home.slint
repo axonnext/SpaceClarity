@@ -1,0 +1,151 @@
+import { ScrollView } from "std-widgets.slint";
+import { Ui, Btn, LabelText, Card } from "../Controls/common.slint";
+import { SettingsData } from "settings.slint";
+
+export struct Capacity { name: string, free: string, total: string, used: string, fraction: float, known: bool }
+export global Drives {
+    in-out property <Capacity> system;
+    // One formatted value for both pages. An unavailable settings file is
+    // not evidence that this user has removed zero bytes.
+    out property <string> lifetime: SettingsData.blocked || SettingsData.folder-blocked ? "" : SettingsData.lifetime;
+    in-out property <string> history-headline;
+    in-out property <string> history-detail;
+    in-out property <[Capacity]> others;
+    in-out property <bool> can-elevate;
+    callback elevate();
+    callback scan();
+}
+component Meter inherits Rectangle {
+    in property <float> fill;
+    background: Ui.dark ? Ui.line : #e7efed;
+    border-radius: 10px;
+    Rectangle {
+        x: 0; width: parent.width * root.fill; border-radius: 10px;
+        background: root.fill >= 0.9 ? (Ui.dark ? Ui.red : #e47064)
+            : root.fill >= 0.75 ? (Ui.dark ? Ui.amber : #e4a537)
+            : Ui.dark ? Ui.teal : #16a48f;
+    }
+}
+export component HomePage inherits Rectangle {
+    in property <bool> pending;
+    callback open-tool(int);
+    view := ScrollView {
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, content.height + 28px);
+        content := Rectangle {
+            width: min(view.visible-width - 24px, 780px);
+            x: (view.visible-width - self.width)/2;
+            height: 425px + 99px * Drives.others.length + (Drives.can-elevate ? 54px : 0px);
+            y: max(12px, (view.visible-height - self.height) / 2 - 6px);
+            title-measure := Text {
+                visible: false; text: Ui.tr("Make room on your PC.");
+                font-size: 41px; font-weight: 800; font-family: "SpaceClarity Display";
+            }
+            LabelText {
+                x: 0px; y: 0px; height: 57px;
+                width: parent.width - (Drives.lifetime == "" ? 0px : 218px);
+                text: title-measure.text; font-weight: 800;
+                font-size: min(41px, 41px * (self.width / max(1px, title-measure.preferred-width)));
+                font-family: "SpaceClarity Display";
+            }
+            if Drives.lifetime != "" : Rectangle {
+                x: parent.width - self.width; y: 1px; height: 56px; width: 200px;
+                LabelText {
+                    x: 0px; y: 0px; width: 100%; height: 21px;
+                    text: Ui.tr("Lifetime bytes removed"); color: Ui.muted;
+                    font-size: 13px; horizontal-alignment: right;
+                }
+                LabelText {
+                    x: 0px; y: 21px; width: 100%; height: 35px;
+                    text: Drives.lifetime; color: Ui.teal; horizontal-alignment: right;
+                    font-size: 26px; font-weight: 750; font-family: "SpaceClarity Display";
+                }
+            }
+            LabelText {
+                x: 1px; y: 63px; height: 28px; width: 100%;
+                text: Ui.tr("See what’s filling your drives and choose what to clean.");
+                font-size: 17px; color: Ui.muted;
+            }
+            disk := Card {
+                y: 118px; height: 233px; width: 100%;
+                Rectangle {
+                    x: 26px; y: 24px; width: 46px; height: 46px; border-radius: 13px; background: Ui.soft;
+                    Image { width: 27px; height: 27px; source: @image-url("../Controls/drive.svg"); colorize: Ui.teal; }
+                }
+                LabelText { x: 85px; y: 24px; height: 24px; width: parent.width - 306px; text: Drives.system.name; font-size: 17px; font-weight: 650; }
+                LabelText { x: 85px; y: 48px; height: 22px; width: parent.width - 306px; text: Drives.system.total; color: Ui.muted; }
+                if Drives.system.known && Drives.system.fraction >= 0.90 : Rectangle {
+                    x: parent.width - self.width - 26px; y: 31px;
+                    width: warning.preferred-width + 27px; height: 31px; border-radius: 16px; background: Ui.dark ? Ui.danger-bg : #fcebe7;
+                    warning := Text { text: Ui.tr("Almost full"); color: Ui.red; font-size: 13px; font-weight: 600; }
+                }
+                if Drives.system.known : HorizontalLayout {
+                    x: 26px; y: 89px; width: parent.width - 52px; height: 59px; spacing: 13px; alignment: start;
+                    Text { text: Drives.system.free; font-size: 46px; color: Ui.ink; font-weight: 800; font-family: "SpaceClarity Display"; vertical-alignment: center; }
+                    Text { text: Ui.tr("free of") + " " + Drives.system.total; font-size: 17px; color: Ui.muted; vertical-alignment: center; }
+                }
+                if !Drives.system.known : LabelText { x: 26px; width: parent.width - 52px; text: Ui.tr("Free space is unavailable for this drive."); }
+                if Drives.system.known && disk.width >= 675px : Rectangle {
+                    x: parent.width - self.width - 26px; y: 88px; width: 216px; height: 60px;
+                    border-radius: 12px; border-width: focus.has-focus ? 2px : 1px;
+                    border-color: focus.has-focus ? Ui.teal
+                        : hit.has-hover ? (Ui.dark ? Ui.teal : #85c4b8)
+                        : Ui.dark ? Ui.line : #cfe7e1;
+                    background: hit.pressed ? (Ui.dark ? Ui.soft.brighter(0.15) : #d2ebe5)
+                        : hit.has-hover ? Ui.soft : Ui.dark ? Ui.stripe : #f3faf8;
+                    animate background { duration: 105ms; }
+                    accessible-role: button;
+                    accessible-label: Ui.tr("Space Rewind") + ". " + Drives.history-headline + ". " + Drives.history-detail;
+                    accessible-action-default => { root.open-tool(0); }
+                    forward-focus: focus;
+                    Image { x: 13px; width: 22px; height: 22px; source: @image-url("../Controls/rewind.svg"); colorize: Ui.teal; }
+                    LabelText {
+                        x: 45px; y: 8px; width: parent.width - 70px; height: 23px;
+                        font-size: 14px; font-weight: 650; color: Ui.teal;
+                        text: Drives.history-headline;
+                    }
+                    LabelText {
+                        x: 45px; y: 30px; width: parent.width - 70px; height: 20px;
+                        font-size: 12px; color: Ui.muted; text: Drives.history-detail;
+                    }
+                    Image { x: parent.width - 26px; width: 15px; height: 15px; source: @image-url("../Controls/rewind-open.svg"); colorize: Ui.teal; }
+                    hit := TouchArea { mouse-cursor: pointer; clicked => { root.open-tool(0); } }
+                    focus := FocusScope {
+                        width: 0px;
+                        key-pressed(e) => {
+                            if e.text == " " || e.text == "\n" { root.open-tool(0); return accept; }
+                            return reject;
+                        }
+                    }
+                }
+                Meter { x: 26px; y: 166px; width: parent.width - 52px; height: 12px; fill: Drives.system.fraction; }
+                if Drives.system.known : LabelText { x: 26px; y: 188px; height: 22px; width: 50%; text: Drives.system.used + " " + Ui.tr("used"); color: Ui.muted; }
+                if Drives.system.known : LabelText { x: parent.width / 2; y: 188px; height: 22px; width: parent.width / 2 - 26px; horizontal-alignment: right; text: round(100 * Drives.system.fraction) + "% " + Ui.tr("full"); color: Ui.muted; }
+            }
+            for d[i] in Drives.others : Card {
+                y: 364px + 99px*i; height: 86px; width: 100%;
+                LabelText { x: 22px; y: 13px; width: 45%; height: 23px; font-size: 15px; font-weight: 600; text: d.name; }
+                LabelText { x: parent.width / 2; width: parent.width / 2 - 22px; y: 13px; height: 23px; horizontal-alignment: right;
+                    text: d.free + " " + Ui.tr("free") + "    ·    " + round(d.fraction*100) + "% " + Ui.tr("full"); color: Ui.muted; }
+                Meter { x: 22px; y: 52px; width: parent.width - 44px; height: 8px; fill: d.fraction; }
+            }
+            actions := HorizontalLayout {
+                x: 0; y: 379px + 99px * Drives.others.length; height: 46px; width: 100%; spacing: 20px;
+                Btn { enabled: !root.pending; primary: true; has-icon: true; icon: @image-url("../Controls/search.svg"); text: Ui.tr("Scan my PC"); clicked => { Drives.scan(); } }
+                Btn { enabled: !root.pending; text: Ui.tr("Make room"); clicked => { root.open-tool(1); } }
+                LabelText { text: root.pending ? Ui.tr("Enabling hibernation…") : Ui.tr("You review the results before anything is removed."); color: Ui.muted; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+            if Drives.can-elevate : HorizontalLayout {
+                x: 0; y: actions.y + 54px; width: parent.width; height: 42px; spacing: 15px;
+                Btn {
+                    enabled: !root.pending; compact: true;
+                    text: Ui.tr("Restart as administrator"); clicked => { Drives.elevate(); }
+                }
+                LabelText {
+                    text: Ui.tr("Some Windows folders may require administrator access.");
+                    wrap: word-wrap; color: Ui.muted; font-size: 13px; horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+}

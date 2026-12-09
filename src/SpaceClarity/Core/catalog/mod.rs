@@ -1,0 +1,2338 @@
+//! Read-only discovery. Only programme-defined actions can be produced by this catalogue.
+use std::collections::HashSet;
+use std::fs::{self, Metadata};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+mod access;
+pub(crate) use access::{user_access_active, user_access_available, with_user_access};
+pub(crate) mod steam;
+#[cfg(windows)]
+pub(crate) mod system;
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum Action {
+    Tree,
+    /// Fixed Windows locations. Only explicitly reviewed regular files may be removed.
+    SystemTree,
+    /// Named cache trees, including Steam and Epic browser profiles. Temporary
+    /// files and diagnostics retain ordinary read-only protection.
+    Cache,
+    /// Individual system crash dump, subject to the same review as Windows folders.
+    File,
+    Installer,
+    LargeDownload,
+    /// An old, unmatched AppData folder. Always requires manual review.
+    Leftover,
+    /// Informational rows without a live inventory never authorise removal.
+    InspectOnly,
+    RecycleBin,
+    Steam(u32),
+    WindowsOld,
+    Hibernate,
+}
+
+impl Action {
+    pub fn is_download(self) -> bool {
+        matches!(self, Self::Installer | Self::LargeDownload)
+    }
+
+    pub fn can_recycle(self) -> bool {
+        self.is_download() || self == Self::Leftover
+    }
+
+    pub fn inspect_only(self) -> bool {
+        self == Self::InspectOnly
+    }
+
+    pub fn windows_cleanup(self) -> bool {
+        matches!(self, Self::SystemTree | Self::File)
+    }
+
+    pub fn needs_review(self) -> bool {
+        self.inspect_only()
+            || self.windows_cleanup()
+            || self.can_recycle()
+            || matches!(
+                self,
+                Self::Steam(_) | Self::Hibernate | Self::WindowsOld | Self::RecycleBin
+            )
+    }
+
+    pub fn directory(self) -> bool {
+        matches!(
+            self,
+            Self::Tree | Self::SystemTree | Self::Cache | Self::Leftover
+        )
+    }
+
+    pub fn removes_files(self) -> bool {
+        !self.inspect_only() && (self.directory() || self.is_download() || self == Self::File)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub path: PathBuf,
+    pub action: Action,
+    pub group: String,
+    pub default_selected: bool,
+    pub min_age_days: u64,
+    pub min_bytes: u64,
+}
+
+/// The catalogue and cleanup engine share the same target definitions.
+/// Absolute base directories come only from live Windows discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowsTarget {
+    Updates,
+    Delivery,
+    Temp,
+    Minidumps,
+    MemoryDump,
+    Archived,
+    Queued,
+}
+
+impl WindowsTarget {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Updates,
+        Self::Delivery,
+        Self::Temp,
+        Self::Minidumps,
+        Self::MemoryDump,
+        Self::Archived,
+        Self::Queued,
+    ];
+
+    pub(crate) fn spec(self) -> (&'static str, &'static str, &'static str, u64, Action) {
+        const UPDATE: &str = "Windows may download these files again.";
+        const DUMP: &str = "Deleting dumps removes information used to diagnose crashes.";
+        match self {
+            Self::Updates => (
+                "Downloaded Windows updates",
+                "SoftwareDistribution/Download",
+                UPDATE,
+                0,
+                Action::SystemTree,
+            ),
+            Self::Delivery => (
+                "Delivery Optimization cache",
+                "ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache",
+                UPDATE,
+                0,
+                Action::SystemTree,
+            ),
+            Self::Temp => (
+                "Windows temporary files",
+                "Temp",
+                "Temporary files older than one day.",
+                1,
+                Action::SystemTree,
+            ),
+            Self::Minidumps => ("System minidumps", "Minidump", DUMP, 0, Action::SystemTree),
+            Self::MemoryDump => ("System crash dump", "MEMORY.DMP", DUMP, 0, Action::File),
+            Self::Archived => (
+                "Archived error reports",
+                "Microsoft/Windows/WER/ReportArchive",
+                "Deletes archived Windows error reports.",
+                0,
+                Action::SystemTree,
+            ),
+            Self::Queued => (
+                "Queued error reports",
+                "Microsoft/Windows/WER/ReportQueue",
+                "Deletes pending reports before Windows can send them.",
+                0,
+                Action::SystemTree,
+            ),
+        }
+    }
+
+    pub(crate) fn accepts(self, root: &Path, path: &Path) -> bool {
+        match self {
+            Self::MemoryDump => path == root,
+            _ => path.strip_prefix(root).is_ok_and(|rel| {
+                !rel.as_os_str().is_empty()
+                    && rel
+                        .components()
+                        .all(|p| matches!(p, std::path::Component::Normal(_)))
+            }),
+        }
+    }
+}
+
+impl Rule {
+    /// Shape check in addition to exact live rule, root and file identity checks.
+    pub(crate) fn windows_target(&self) -> Option<WindowsTarget> {
+        if !self.action.windows_cleanup() || self.group != "Windows leftovers" {
+            return None;
+        }
+        WindowsTarget::ALL.into_iter().find(|target| {
+            let (label, rel, _, age, action) = target.spec();
+            self.label == label
+                && self.path.ends_with(rel)
+                && self.action == action
+                && self.min_age_days == age
+        })
+    }
+
+    pub(crate) fn leftover_target(&self) -> bool {
+        self.action == Action::Leftover
+            && matches!(
+                self.group.as_str(),
+                "Leftover app folders" | "Unverified app folders"
+            )
+            && !self.default_selected
+            && self.min_age_days == LEFTOVER_DAYS
+            && self.min_bytes == LEFTOVER_BYTES
+            && self.path.file_name().and_then(|s| s.to_str()) == Some(self.label.as_str())
+    }
+
+    pub fn requires_review(&self) -> bool {
+        self.action.needs_review() || self.group == "Windows leftovers"
+    }
+
+    /// Low-risk defaults eligible for automated plans. The cleanup viewer
+    /// handles the reviewed Recycle Bin inventory separately.
+    pub fn auto_selectable(&self) -> bool {
+        self.default_selected && !self.requires_review() && self.action.removes_files()
+    }
+
+    #[cfg(test)]
+    pub fn weekly(&self) -> bool {
+        matches!(
+            self.group.as_str(),
+            "Temporary" | "Browsers" | "Applications" | "Crash reports"
+        )
+    }
+}
+
+pub(crate) const LAUNCHER_DETAIL: &str = "Clears the entire launcher browser cache, including cookies and saved sessions. You may need to sign in again.";
+const MIB: u64 = 1024 * 1024;
+const DAY: u64 = 86_400;
+const LEFTOVER_DAYS: u64 = 90;
+const LEFTOVER_BYTES: u64 = 50 * MIB;
+// Exact disposable leaves only. A Chromium profile also contains passwords,
+// offline application data, signed-in sessions and extension storage.
+const CACHE_NAMES: [&str; 3] = ["Cache", "Code Cache", "GPUCache"];
+const GRAPHICS_NAMES: [&str; 6] = [
+    "ShaderCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+];
+
+fn web_leaf(name: &str) -> bool {
+    CACHE_NAMES
+        .into_iter()
+        .chain(GRAPHICS_NAMES)
+        .any(|part| name.eq_ignore_ascii_case(part))
+}
+
+fn private_web_data(name: &str) -> bool {
+    [
+        "Local Storage",
+        "Session Storage",
+        "IndexedDB",
+        "Network",
+        "Service Worker",
+        "File System",
+        "Saved Games",
+        "Saves",
+        "Storage",
+        "Extensions",
+        "Accounts",
+        "Cookies",
+        "Login Data",
+        "User Data Backup",
+        "Saved",
+        "SaveGames",
+        "Game Data",
+        "Downloads",
+        "Documents",
+        "Archive",
+        "Archives",
+        "Backup",
+        "Backups",
+    ]
+    .iter()
+    .any(|protected| name.eq_ignore_ascii_case(protected))
+}
+
+fn chromium_profile(path: &Path) -> bool {
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    matches!(name, "Default" | "Guest Profile")
+        || name
+            .strip_prefix("Profile ")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+struct Locations {
+    local: PathBuf,
+    roaming: PathBuf,
+    low: Option<PathBuf>,
+    downloads: Option<PathBuf>,
+    windows: PathBuf,
+    common: PathBuf,
+    programs: Vec<PathBuf>,
+    personal: Vec<PathBuf>,
+    profile: Option<PathBuf>,
+}
+
+fn cancelled(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::Relaxed)
+}
+
+fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn is_system(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 4 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+// Check the namespace before touching the filesystem. Redirected shell folders and Steam
+// library paths may refer to a network share; discovery is confined to local volumes.
+pub(crate) fn local_volume(path: &Path) -> bool {
+    if !crate::Core::engine::fs_guard::regular_absolute(path) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let letter = match prefix.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
+            _ => return false,
+        };
+        if !letter.is_ascii_alphabetic() {
+            return false;
+        }
+        let root = [u16::from(letter), 58, 92, 0];
+        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+fn trusted(path: &Path) -> bool {
+    if !local_volume(path) {
+        return false;
+    }
+    let ancestors: Vec<_> = path.ancestors().collect();
+    ancestors
+        .into_iter()
+        .rev()
+        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| !is_link(&m)))
+}
+
+fn hold(path: &Path) -> Option<Vec<crate::Core::spacemap::DirGuard>> {
+    if !local_volume(path) {
+        return None;
+    }
+    crate::Core::spacemap::hold_directories(path).ok()
+}
+
+/// Only passive scans may tolerate concurrently open directory writers. Cleanup
+/// always repeats discovery under strict guards, including inventory checks.
+#[derive(Clone, Copy)]
+enum Discovery {
+    Scan,
+    Recheck,
+}
+
+impl Discovery {
+    fn observe<T>(
+        self,
+        parent: &Path,
+        read: impl FnOnce(fs::ReadDir) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        if !local_volume(parent) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let guards = match self {
+            Self::Scan => crate::Core::spacemap::hold_read_directories(parent)?,
+            Self::Recheck => crate::Core::spacemap::hold_directories(parent)?,
+        };
+        let observations = read(fs::read_dir(parent)?)?;
+        if let Self::Scan = self {
+            crate::Core::spacemap::revalidate_read_directories(&guards)?;
+        }
+        Ok(observations)
+    }
+
+    fn directories(self, parent: &Path, stop: &AtomicBool) -> Vec<PathBuf> {
+        if cancelled(stop) {
+            return vec![];
+        }
+        self.observe(parent, |entries| {
+            Ok(entries
+                .take_while(|_| !cancelled(stop))
+                .flatten()
+                .filter_map(|e| {
+                    let m = fs::symlink_metadata(e.path()).ok()?;
+                    (m.is_dir() && !is_link(&m)).then(|| e.path())
+                })
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+
+    fn collect_program_names(
+        self,
+        root: &Path,
+        packages: bool,
+        stop: &AtomicBool,
+        installed: &mut InstalledApps,
+    ) -> std::io::Result<()> {
+        let observed = self.observe(root, |entries| {
+            let mut found = InstalledApps::default();
+            for entry in entries.take_while(|_| !cancelled(stop)) {
+                let Ok(Ok(name)) = entry.map(|e| e.file_name().into_string()) else {
+                    found.partial = true;
+                    continue;
+                };
+                found.add_name(if packages {
+                    name.split('_').next().unwrap_or(&name)
+                } else {
+                    &name
+                });
+            }
+            Ok(found)
+        })?;
+        installed.names.extend(observed.names);
+        installed.partial |= observed.partial;
+        Ok(())
+    }
+}
+
+fn folded(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|c| {
+            // Disk and VerbatimDisk are two spellings of the same local
+            // drive. A redirected folder and TEMP may use opposite forms.
+            #[cfg(windows)]
+            if let std::path::Component::Prefix(prefix) = c {
+                use std::path::Prefix;
+                if let Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) = prefix.kind() {
+                    return format!("{}:", char::from(letter.to_ascii_lowercase()));
+                }
+            }
+            c.as_os_str().to_string_lossy().to_lowercase()
+        })
+        .collect()
+}
+
+fn underneath(path: &Path, root: &Path) -> bool {
+    let p = folded(path);
+    p.starts_with(&folded(root))
+}
+
+fn installer(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|s| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "exe" | "msi" | "msix" | "msixbundle" | "appx" | "appxbundle"
+        )
+    })
+}
+
+fn age_ok(time: SystemTime, now: SystemTime, days: u64) -> bool {
+    now.duration_since(time)
+        .ok()
+        .is_some_and(|d| d >= Duration::from_secs(days * DAY))
+}
+
+struct Catalogue<'a> {
+    access: Discovery,
+    rules: Vec<Rule>,
+    seen: HashSet<Vec<String>>,
+    loc: &'a Locations,
+    stop: &'a AtomicBool,
+    now: SystemTime,
+}
+
+impl Catalogue<'_> {
+    fn add(
+        &mut self,
+        group: &str,
+        label: &str,
+        detail: &str,
+        path: PathBuf,
+        action: Action,
+        default_selected: bool,
+        min_age_days: u64,
+        min_bytes: u64,
+    ) {
+        // Shell folders can be relocated anywhere. Exclude both a personal folder and any
+        // apparent cache tree containing it, including a redirected Documents or Downloads.
+        let protected = self
+            .loc
+            .personal
+            .iter()
+            .chain(self.loc.downloads.iter().filter(|_| !action.is_download()));
+        if cancelled(self.stop)
+            || !trusted(&path)
+            || protected
+                .into_iter()
+                .any(|p| underneath(p, &path) || underneath(&path, p))
+            || !self.seen.insert(folded(&path))
+        {
+            return;
+        }
+        let id = format!("{group}/{}", path.to_string_lossy().to_lowercase());
+        self.rules.push(Rule {
+            id,
+            group: group.into(),
+            label: label.into(),
+            detail: detail.into(),
+            path,
+            action,
+            default_selected,
+            min_age_days,
+            min_bytes,
+        });
+    }
+
+    fn cache(&mut self, group: &str, label: &str, path: PathBuf) {
+        self.cache_rule(group, label, path, Action::Cache);
+    }
+
+    // Preserve read-only files in package archives, offline data and locations
+    // inferred from directory layout, even if the writable files are disposable.
+    fn ordinary_app_cache(&mut self, label: &str, path: PathBuf) {
+        self.cache_rule("Applications", label, path, Action::Tree);
+    }
+
+    fn cache_rule(&mut self, group: &str, label: &str, path: PathBuf, action: Action) {
+        self.add(
+            group,
+            label,
+            "Rebuildable cached files. Close the application to release files in use.",
+            path,
+            action,
+            true,
+            0,
+            0,
+        );
+    }
+
+    fn shader_cache(&mut self, label: &str, path: PathBuf) {
+        self.add(
+            "Shader caches",
+            label,
+            "Compiled graphics data. Games may briefly stutter while rebuilding it.",
+            path,
+            Action::Cache,
+            true,
+            0,
+            0,
+        );
+    }
+
+    fn web_cache(&mut self, group: &str, label: &str, root: &Path) {
+        if cancelled(self.stop) || !trusted(root) {
+            return;
+        }
+        for leaf in CACHE_NAMES.into_iter().chain(GRAPHICS_NAMES) {
+            self.cache(group, label, root.join(leaf));
+        }
+    }
+
+    // Only Steam and Epic have explicit whole-profile rules. Other launchers
+    // are searched for individual browser cache leaves below.
+    fn launcher_profile(&mut self, label: &str, path: PathBuf) {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+            self.add(
+                "Applications",
+                label,
+                LAUNCHER_DETAIL,
+                path,
+                Action::Cache,
+                true,
+                0,
+                0,
+            );
+        }
+    }
+
+    fn launcher_web_cache(&mut self, label: &str, base: &Path) {
+        let mut stack = vec![(base.to_owned(), 0)];
+        while let Some((root, depth)) = stack.pop() {
+            if cancelled(self.stop) {
+                return;
+            }
+            let Some(_guard) = hold(&root) else { continue };
+            let children = self.access.directories(&root, self.stop);
+            // A lone Code Cache or GPUCache is a Chromium signature. A plain
+            // Cache on its own is ambiguous unless it contains Cache_Data.
+            let chromium = children.iter().any(|dir| {
+                let n = dir.file_name().unwrap_or_default();
+                n.eq_ignore_ascii_case("Code Cache")
+                    || n.eq_ignore_ascii_case("GPUCache")
+                    || (n.eq_ignore_ascii_case("Cache") && hold(&dir.join("Cache_Data")).is_some())
+            });
+            let known_graphics = root
+                == self
+                    .loc
+                    .local
+                    .join("Electronic Arts/EA Desktop/CEF/BrowserCache/EADesktop")
+                || (root.parent()
+                    == Some(self.loc.local.join("Battle.net/BrowserCaches").as_path())
+                    && root.file_name().and_then(|s| s.to_str()).is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+                    }));
+            for dir in children {
+                let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if web_leaf(name)
+                    && (chromium || (known_graphics && !name.eq_ignore_ascii_case("Cache")))
+                {
+                    // Inferred locations never get a read-only override.
+                    self.ordinary_app_cache(label, dir);
+                } else if depth < 6
+                    && !private_web_data(name)
+                    && !name.eq_ignore_ascii_case("Cache_Data")
+                {
+                    stack.push((dir, depth + 1));
+                }
+            }
+        }
+    }
+
+    fn browsers(&mut self) {
+        for (label, rel) in [
+            ("Google Chrome", "Google/Chrome/User Data"),
+            ("Google Chrome", "Google/Chrome Beta/User Data"),
+            ("Google Chrome", "Google/Chrome Dev/User Data"),
+            ("Google Chrome", "Google/Chrome SxS/User Data"),
+            ("Google Chrome", "Google/Chrome for Testing/User Data"),
+            ("Microsoft Edge", "Microsoft/Edge/User Data"),
+            ("Microsoft Edge", "Microsoft/Edge Beta/User Data"),
+            ("Microsoft Edge", "Microsoft/Edge Dev/User Data"),
+            ("Microsoft Edge", "Microsoft/Edge SxS/User Data"),
+            ("Brave", "BraveSoftware/Brave-Browser/User Data"),
+            ("Vivaldi", "Vivaldi/User Data"),
+            ("Chromium", "Chromium/User Data"),
+        ] {
+            let root = self.loc.local.join(rel);
+            for profile in self.access.directories(&root, self.stop) {
+                let name = profile.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if chromium_profile(&profile) {
+                    self.web_cache("Browsers", label, &profile);
+                } else if name.strip_prefix("Profile ").is_some_and(|suffix| {
+                    !suffix.trim().is_empty()
+                        && !suffix.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                            ["backup", "backups", "archive", "archives", "copy", "old"]
+                                .iter()
+                                .any(|w| word.eq_ignore_ascii_case(w))
+                        })
+                }) {
+                    // Chromium also accepts named profile directories. A prefix
+                    // alone could identify a backup or unrelated user folder.
+                    // Check the profile marker without reading any preferences.
+                    let recognised = self.access.observe(&profile, |_| {
+                        let m = fs::symlink_metadata(profile.join("Preferences"))?;
+                        Ok(m.is_file() && !is_link(&m))
+                    });
+                    if matches!(recognised, Ok(true)) {
+                        for leaf in CACHE_NAMES.into_iter().chain(GRAPHICS_NAMES) {
+                            self.cache_rule("Browsers", label, profile.join(leaf), Action::Tree);
+                        }
+                    }
+                } else if GRAPHICS_NAMES
+                    .iter()
+                    .any(|part| name.eq_ignore_ascii_case(part))
+                {
+                    // Only browser-wide graphics caches belong at this level.
+                    self.cache("Browsers", label, profile);
+                }
+            }
+        }
+        for rel in [
+            "Mozilla/Firefox/Profiles",
+            "Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Local/Mozilla/Firefox/Profiles",
+        ] {
+            for root in self
+                .access
+                .directories(&self.loc.local.join(rel), self.stop)
+            {
+                self.cache("Browsers", "Mozilla Firefox", root.join("cache2"));
+            }
+        }
+        for (label, profile) in [("Opera", "Opera Stable"), ("Opera GX", "Opera GX Stable")] {
+            for base in [&self.loc.local, &self.loc.roaming] {
+                let root = base.join("Opera Software").join(profile);
+                self.web_cache("Browsers", label, &root);
+                self.web_cache("Browsers", label, &root.join("Default"));
+            }
+        }
+    }
+
+    fn spotify(&mut self, root: &Path) {
+        let browser = root.join("Browser");
+        self.web_cache("Applications", "Spotify", &browser);
+        // Spotify can keep a separate web view per account. Do not treat
+        // Browser, an account directory, Storage or an offline library as cache.
+        for profile in self.access.directories(&browser, self.stop) {
+            let name = profile.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if web_leaf(name) || private_web_data(name) {
+                continue;
+            }
+            if chromium_profile(&profile) {
+                self.web_cache("Applications", "Spotify", &profile);
+            } else {
+                // The account name is variable, so require a Chromium disk cache
+                // signature. Never give an inferred profile read-only override.
+                let marker = profile.join("Cache/Cache_Data");
+                if trusted(&marker) && marker.is_dir() {
+                    for leaf in CACHE_NAMES.into_iter().chain(GRAPHICS_NAMES) {
+                        self.ordinary_app_cache("Spotify", profile.join(leaf));
+                    }
+                }
+            }
+        }
+        self.ordinary_app_cache("Spotify streaming cache", root.join("Data"));
+    }
+
+    fn apps(&mut self) {
+        let loc = self.loc;
+        for (label, rel) in [
+            ("Discord", "discord"),
+            ("Discord PTB", "discordptb"),
+            ("Discord Canary", "discordcanary"),
+            ("Slack", "Slack"),
+            ("Microsoft Teams Classic", "Microsoft/Teams"),
+        ] {
+            self.web_cache("Applications", label, &loc.roaming.join(rel));
+        }
+        let teams = loc
+            .local
+            .join("Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView");
+        for p in self.access.directories(&teams, self.stop) {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            if name == "Default" || name.starts_with("WV2Profile") {
+                self.web_cache("Applications", "Microsoft Teams", &p);
+            }
+        }
+        for rel in [
+            "Spotify",
+            "Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/LocalCache/Spotify",
+        ] {
+            self.spotify(&loc.local.join(rel));
+        }
+        for (label, rel) in [
+            ("npm", "npm-cache/_cacache"),
+            ("pip", "pip/Cache"),
+            ("Yarn", "Yarn/Cache"),
+            ("NuGet", "NuGet/v3-cache"),
+        ] {
+            self.ordinary_app_cache(label, loc.local.join(rel));
+        }
+        for (label, rel) in [
+            ("Visual Studio Code", "Code"),
+            ("Visual Studio Code Insiders", "Code - Insiders"),
+        ] {
+            let root = loc.roaming.join(rel);
+            self.web_cache("Applications", label, &root);
+            self.cache("Applications", label, root.join("CachedData"));
+            self.ordinary_app_cache(label, root.join("CachedExtensionVSIXs"));
+        }
+        self.launcher_profile("Steam browser cache", loc.local.join("Steam/htmlcache"));
+        for p in self
+            .access
+            .directories(&loc.local.join("EpicGamesLauncher/Saved"), self.stop)
+        {
+            let name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if name.starts_with("webcache") {
+                self.launcher_profile("Epic Games Launcher", p);
+            }
+        }
+        for (label, rel) in [
+            ("Battle.net", "Battle.net"),
+            ("EA app", "Electronic Arts/EA Desktop"),
+            ("Ubisoft Connect", "Ubisoft Game Launcher"),
+            ("Riot Client", "Riot Games/Riot Client"),
+            ("GOG Galaxy", "GOG.com/Galaxy"),
+        ] {
+            self.launcher_web_cache(label, &loc.local.join(rel));
+        }
+    }
+
+    fn routine(&mut self) {
+        self.add(
+            "Temporary",
+            "User temporary files",
+            "Files last changed at least one day ago.",
+            self.loc.local.join("Temp"),
+            Action::Tree,
+            true,
+            1,
+            0,
+        );
+        self.browsers();
+        self.apps();
+        for (label, rel) in [
+            ("Application crash dumps", "CrashDumps"),
+            ("Windows Error Reporting", "Microsoft/Windows/WER"),
+        ] {
+            self.add(
+                "Crash reports",
+                label,
+                "Diagnostic files saved after a crash.",
+                self.loc.local.join(rel),
+                Action::Tree,
+                true,
+                0,
+                0,
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn configured_temp(&mut self, temp: PathBuf) {
+        // TEMP and TMP can be customised. Limit a second, non-default cache root to
+        // dedicated Temp/Tmp folders and keep it out of system and installation trees.
+        let temp_name = temp.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if ["temp", "tmp"]
+            .iter()
+            .any(|v| temp_name.eq_ignore_ascii_case(v))
+            && !self
+                .loc
+                .programs
+                .iter()
+                .chain([&self.loc.windows, &self.loc.common])
+                .any(|protected| underneath(&temp, protected) || underneath(protected, &temp))
+        {
+            self.add(
+                "Temporary",
+                "User temporary files",
+                "Files last changed at least one day ago.",
+                temp,
+                Action::Tree,
+                true,
+                1,
+                0,
+            );
+        }
+    }
+
+    fn shaders(&mut self) {
+        for (label, rel) in [
+            ("DirectX", "D3DSCache"),
+            ("NVIDIA", "NVIDIA/DXCache"),
+            ("NVIDIA", "NVIDIA/GLCache"),
+            ("NVIDIA", "NVIDIA Corporation/NV_Cache"),
+            ("AMD", "AMD/DxCache"),
+            ("AMD", "AMD/DxcCache"),
+            ("AMD", "AMD/GLCache"),
+            ("AMD", "AMD/VkCache"),
+            ("Intel", "Intel/ShaderCache"),
+        ] {
+            self.shader_cache(label, self.loc.local.join(rel));
+        }
+        self.shader_cache(
+            "NVIDIA",
+            self.loc.common.join("NVIDIA Corporation/NV_Cache"),
+        );
+        if let Some(low) = &self.loc.low {
+            for (label, rel) in [
+                ("NVIDIA", "NVIDIA/PerDriverVersion/DXCache"),
+                ("NVIDIA", "NVIDIA/PerDriverVersion/GLCache"),
+                ("Intel", "Intel/ShaderCache"),
+            ] {
+                self.shader_cache(label, low.join(rel));
+            }
+        }
+    }
+
+    fn system(&mut self, elevated: bool) {
+        let locations = self.loc;
+        if let Some(root) = locations.windows.ancestors().last() {
+            self.system_at(root, elevated);
+        }
+    }
+
+    // Read every accessible fixed target under the actual process permissions.
+    // Elevation affects defaults, never which locations may be measured.
+    // The Windows.old and hibernation handoffs have their own Windows prompts.
+    fn system_at(&mut self, root: &Path, elevated: bool) {
+        for target in WindowsTarget::ALL {
+            let (label, rel, detail, age, action) = target.spec();
+            let base = match target {
+                WindowsTarget::Archived | WindowsTarget::Queued => &self.loc.common,
+                _ => &self.loc.windows,
+            };
+            self.add(
+                "Windows leftovers",
+                label,
+                detail,
+                base.join(rel),
+                action,
+                elevated,
+                age,
+                0,
+            );
+        }
+        self.add(
+            "Windows.old",
+            "Previous Windows installation",
+            "Open Windows Storage to review removal. This can remove the option to roll back.",
+            root.join("Windows.old"),
+            Action::WindowsOld,
+            false,
+            0,
+            0,
+        );
+        self.add(
+            "Hibernation",
+            "Hibernation file",
+            "Disabling hibernation also disables Fast Startup. You can enable hibernation again in Settings.",
+            root.join("hiberfil.sys"),
+            Action::Hibernate,
+            false,
+            0,
+            0,
+        );
+    }
+
+    fn downloads(&mut self) {
+        let Some(root) = &self.loc.downloads else {
+            return;
+        };
+        if !trusted(root) || root.parent().is_none() {
+            return;
+        }
+        // A redirected Downloads folder could be a user's Desktop, their entire profile, or Windows.
+        let loc = self.loc;
+        if loc
+            .personal
+            .iter()
+            .any(|p| underneath(p, root) || underneath(root, p))
+            || loc
+                .programs
+                .iter()
+                .chain([&loc.windows, &loc.local, &loc.roaming, &loc.common])
+                .any(|p| underneath(root, p) || underneath(p, root))
+        {
+            return;
+        }
+        use crate::Core::spacemap::{DirGuard, Entry, Frame, revalidate_read_directories};
+        // Pin the complete chain, including Downloads. Keep each parent cursor
+        // and its strict guard alive while enumerating all its descendants.
+        let Some(parents) = hold(root) else { return };
+        let Ok(first) = Frame::open(root, 0, None) else {
+            return;
+        };
+        let start = self.rules.len();
+        let mut stack = vec![(first, None, start)];
+        while let Some((frame, _, checkpoint)) = stack.last_mut() {
+            if cancelled(self.stop) {
+                self.discard_downloads_since(start);
+                return;
+            }
+            let entry = match frame.next() {
+                Ok(Some(entry)) => entry,
+                end => {
+                    if end.is_err() || frame.guard.revalidate().is_err() {
+                        self.discard_downloads_since(*checkpoint);
+                    }
+                    stack.pop();
+                    continue;
+                }
+            };
+            let (path, packaged, m) = match &entry {
+                Entry::Skipped => continue,
+                Entry::Directory(path, expected) => {
+                    if !crate::Core::engine::fs_guard::regular_absolute(path) {
+                        continue;
+                    }
+                    let Ok(pin) = DirGuard::open(path) else {
+                        continue;
+                    };
+                    let Ok(child) = Frame::open(path, 0, *expected) else {
+                        continue;
+                    };
+                    if crate::Core::engine::fs_guard::enumerated_metadata(&entry)
+                        .is_ok_and(|m| !is_system(&m))
+                    {
+                        stack.push((child, Some(pin), self.rules.len()));
+                    }
+                    continue;
+                }
+                Entry::File(path, bytes, ..) => {
+                    let packaged = installer(path);
+                    // Subfolders can contain extracted portable applications. Keep
+                    // installer extensions out of both lists below Downloads.
+                    if (packaged && path.parent() != Some(root.as_path()))
+                        || (!packaged && *bytes < 250 * MIB)
+                    {
+                        continue;
+                    }
+                    let Ok(m) = crate::Core::engine::fs_guard::enumerated_metadata(&entry) else {
+                        continue;
+                    };
+                    if is_system(&m) {
+                        continue;
+                    }
+                    (path.clone(), packaged, m)
+                }
+            };
+            let days = if packaged { 7 } else { 30 };
+            let min = if packaged { 0 } else { 250 * MIB };
+            if m.len() < min {
+                continue;
+            }
+            let (Ok(created), Ok(modified)) = (m.created(), m.modified()) else {
+                continue;
+            };
+            let mut touched = created.max(modified);
+            if !packaged {
+                let Ok(accessed) = m.accessed() else { continue };
+                touched = touched.max(accessed);
+            }
+            let Ok(elapsed) = self.now.duration_since(touched) else {
+                continue;
+            };
+            let elapsed = elapsed.as_secs() / DAY;
+            if elapsed < days {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let (group, action, detail) = if packaged {
+                (
+                    "Old installers",
+                    Action::Installer,
+                    format!("Downloaded {elapsed} days ago."),
+                )
+            } else {
+                (
+                    "Large downloads",
+                    Action::LargeDownload,
+                    format!("Untouched for {elapsed} days."),
+                )
+            };
+            self.add(group, &name, &detail, path, action, false, days, min);
+        }
+        if revalidate_read_directories(&parents).is_err() {
+            self.discard_downloads_since(start);
+        }
+    }
+
+    // Roll back only this subtree, including its duplicate-detection keys.
+    fn discard_downloads_since(&mut self, checkpoint: usize) {
+        for rule in self.rules.drain(checkpoint..) {
+            self.seen.remove(&folded(&rule.path));
+        }
+    }
+
+    fn leftovers(&mut self, installed: &InstalledApps) {
+        // A missing uninstall record does not invalidate the names we did read.
+        // Keep uncertainty visible in the group and in the review identity. In
+        // both cases only a complete, live file inventory can be selected.
+        let group = if installed.partial || installed.names.is_empty() {
+            "Unverified app folders"
+        } else {
+            "Leftover app folders"
+        };
+        for root in [
+            Some(&self.loc.local),
+            Some(&self.loc.roaming),
+            self.loc.low.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // A redirected AppData root must never turn a drive, the user's
+            // home folder or an installation directory into a cleanup scope.
+            if root.parent().is_none()
+                || self
+                    .loc
+                    .profile
+                    .as_ref()
+                    .is_none_or(|p| underneath(p, root))
+                || self
+                    .loc
+                    .programs
+                    .iter()
+                    .chain([&self.loc.windows, &self.loc.common])
+                    .any(|p| underneath(root, p) || underneath(p, root))
+            {
+                continue;
+            }
+            for path in self.access.directories(root, self.stop) {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                else {
+                    continue;
+                };
+                if excluded_leftover(&name, &installed.names)
+                    || self
+                        .loc
+                        .personal
+                        .iter()
+                        .chain(self.loc.downloads.iter())
+                        .any(|p| underneath(p, &path) || underneath(&path, p))
+                    || installed.locations.iter().any(|p| underneath(p, &path))
+                {
+                    continue;
+                }
+                let Some(days) = old_tree(&path, self.now, self.stop) else {
+                    continue;
+                };
+                let detail = format!("Last changed {days} days ago. Review for saved data.");
+                self.add(
+                    group,
+                    &name,
+                    &detail,
+                    path,
+                    Action::Leftover,
+                    false,
+                    LEFTOVER_DAYS,
+                    LEFTOVER_BYTES,
+                );
+            }
+        }
+    }
+}
+
+/// Each readable label is useful even if another field or an entire registry
+/// view is inaccessible. Name matching can exclude, never authorise.
+#[derive(Default)]
+struct InstalledApps {
+    names: HashSet<String>,
+    locations: HashSet<PathBuf>,
+    partial: bool,
+}
+
+impl InstalledApps {
+    fn add_name(&mut self, label: &str) {
+        let full = norm(label);
+        if full.len() >= 3 {
+            self.names.insert(full);
+        }
+        for word in label.split(|c: char| !c.is_alphanumeric()) {
+            let word = norm(word);
+            if word.len() >= 4 {
+                self.names.insert(word);
+            }
+        }
+    }
+
+    fn record(&mut self, subkey: &str, read: impl Fn(&str) -> Result<Option<String>, ()>) {
+        // The key name itself can identify an application whose values are protected.
+        self.add_name(subkey);
+        for field in ["DisplayName", "Publisher", "InstallLocation"] {
+            match read(field) {
+                Ok(Some(value)) if field == "InstallLocation" => {
+                    let location = Path::new(value.trim().trim_matches('"'));
+                    if location.is_absolute() {
+                        self.locations.insert(location.to_owned());
+                    }
+                    if let Some(name) = location.file_name().and_then(|n| n.to_str()) {
+                        self.add_name(name);
+                    }
+                }
+                Ok(Some(value)) => self.add_name(&value),
+                Ok(None) => {} // Optional and absent is distinct from present but unreadable.
+                Err(()) => self.partial = true,
+            }
+        }
+    }
+}
+
+fn norm(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
+    const NEVER: &[&str] = &[
+        "Microsoft",
+        "Windows",
+        "Packages",
+        "Temp",
+        "Programs",
+        "Publishers",
+        "Comms",
+        "ConnectedDevicesPlatform",
+        "D3DSCache",
+        "CrashDumps",
+        "IsolatedStorage",
+        "VirtualStore",
+        "PlaceholderTileLogoFolder",
+        "Package Cache",
+        "Microsoft Help",
+        "Microsoft_Corporation",
+        "MicrosoftEdge",
+        "History",
+        "Application Data",
+        "NVIDIA",
+        "NVIDIA Corporation",
+        "AMD",
+        "ATI",
+        "Intel",
+        "Realtek",
+        "npm",
+        "npm-cache",
+        "pip",
+        "Yarn",
+        "NuGet",
+        "pnpm",
+        "pnpm-cache",
+        "node-gyp",
+        "Python",
+        "Java",
+        "Sun",
+        "Oracle",
+        "Adobe",
+        "Google",
+        "Mozilla",
+        "BraveSoftware",
+        "Opera Software",
+        "Vivaldi",
+        "Chromium",
+        "Steam",
+        "discord",
+        "discordptb",
+        "discordcanary",
+        "Spotify",
+        "Slack",
+        "Code",
+        "Code - Insiders",
+        "Battle.net",
+        "EpicGamesLauncher",
+        "Electronic Arts",
+        "Ubisoft Game Launcher",
+        "Riot Games",
+        "GOG.com",
+        "Roomy",
+        "SpaceClarity",
+        "Framecalm",
+        "SquirrelTemp",
+        "Downloaded Installations",
+        "ElevatedDiagnostics",
+        "MicrosoftEdgeUpdate",
+        "OneDrive",
+    ];
+    let n = norm(name);
+    name.starts_with(['.', '{'])
+        || n.chars().count() < 4
+        || NEVER.iter().any(|v| name.eq_ignore_ascii_case(v))
+        || installed
+            .iter()
+            .any(|i| i.contains(&n) || (i.len() >= 4 && n.contains(i)))
+}
+
+// Return the age of the newest change, including the root and every child
+// directory. A skipped, linked, special or replaced entry invalidates the tree.
+fn old_tree(path: &Path, now: SystemTime, stop: &AtomicBool) -> Option<u64> {
+    use crate::Core::spacemap::{DirGuard, Entry, Frame, revalidate_read_directories};
+    let parents = hold(path)?;
+    let root = fs::symlink_metadata(path).ok()?;
+    let mut newest = root.modified().ok()?;
+    if !root.is_dir() || is_link(&root) || is_system(&root) || !age_ok(newest, now, LEFTOVER_DAYS) {
+        return None;
+    }
+    let mut stack = vec![(Frame::open(path, 0, None).ok()?, None)];
+    let mut bytes = 0u64;
+    while let Some((frame, _pin)) = stack.last_mut() {
+        if cancelled(stop) {
+            return None;
+        }
+        let Some(entry) = frame.next().ok()? else {
+            frame.guard.revalidate().ok()?;
+            stack.pop();
+            continue;
+        };
+        let m = crate::Core::engine::fs_guard::enumerated_metadata(&entry).ok()?;
+        newest = newest.max(m.modified().ok()?);
+        if is_system(&m) || !age_ok(newest, now, LEFTOVER_DAYS) {
+            return None;
+        }
+        match entry {
+            Entry::Directory(path, expected) => {
+                let pin = DirGuard::open(&path).ok()?;
+                stack.push((Frame::open(&path, 0, expected).ok()?, Some(pin)));
+            }
+            Entry::File(_, size, ..) => bytes = bytes.checked_add(size)?,
+            Entry::Skipped => return None,
+        }
+    }
+    revalidate_read_directories(&parents).ok()?;
+    (bytes >= LEFTOVER_BYTES).then_some(now.duration_since(newest).ok()?.as_secs() / DAY)
+}
+
+pub fn discover_scoped(stop: &AtomicBool, weekly: bool) -> Vec<Rule> {
+    discover(stop, weekly, Discovery::Recheck).unwrap_or_default()
+}
+
+/// None means Windows discovery failed. An empty catalogue can be legitimate,
+/// for example when there are no elevated system locations to inspect.
+pub fn discover_for_scan(stop: &AtomicBool, weekly: bool) -> Option<Vec<Rule>> {
+    discover(stop, weekly, Discovery::Scan)
+}
+
+fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Vec<Rule>> {
+    #[cfg(windows)]
+    {
+        let elevated = crate::Core::platform::elevation().ok()?;
+        let loc = system::locations()?;
+        let mut c = Catalogue {
+            access,
+            rules: vec![],
+            seen: HashSet::new(),
+            loc: &loc,
+            stop,
+            now: SystemTime::now(),
+        };
+        if !weekly {
+            // Reserve fixed OS paths first in both modes. A redirected profile
+            // must never turn them into ordinary user cache rules.
+            c.system(elevated);
+        }
+        if !cancelled(stop) {
+            let personal = with_user_access(|| {
+                c.routine();
+                if let Some(temp) = system::user_temp() {
+                    c.configured_temp(temp);
+                }
+                if weekly || cancelled(stop) {
+                    return;
+                }
+                system::mark_running(&mut c.rules);
+                c.shaders();
+                c.rules.push(Rule {
+                    id: "recycle-bin".into(),
+                    group: "Recycle Bin".into(),
+                    label: "Recycle Bin".into(),
+                    detail:
+                        "Uncheck anything you want to keep. Checked items are permanently deleted."
+                            .into(),
+                    path: PathBuf::new(),
+                    action: Action::RecycleBin,
+                    default_selected: true,
+                    min_age_days: 0,
+                    min_bytes: 0,
+                });
+                c.downloads();
+                if let Some(root) = system::steam_root(&loc) {
+                    steam::discover(&mut c, &root);
+                }
+                if let Some(names) = system::installed_names(&loc, stop, access) {
+                    c.leftovers(&names);
+                }
+            });
+            if personal.is_err() && !elevated {
+                return None;
+            }
+        }
+        Some(c.rules)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (stop, weekly, access);
+        Some(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_drive_spelling_cannot_bypass_personal_folder_checks() {
+        let docs = Path::new(r"C:\Users\Test\Documents");
+        let alt = Path::new(r"\\?\c:\Users\Test\Documents");
+        assert_eq!(folded(docs), folded(alt));
+        assert!(underneath(&alt.join("Temp"), docs));
+        assert!(underneath(&docs.join("Temp"), alt));
+        assert!(!underneath(
+            Path::new(r"\\?\D:\Users\Test\Documents\Temp"),
+            docs
+        ));
+        assert!(!underneath(
+            Path::new(r"\\?\C:\Users\Test\Documents2\Temp"),
+            docs
+        ));
+    }
+    #[test]
+    fn folder_names_are_conservative() {
+        let installed = HashSet::from(["acmeeditor".into(), "腾讯".into()]);
+        for name in [
+            "Microsoft",
+            "SpaceClarity",
+            "sPaCeClArItY",
+            "数据",
+            "腾讯游戏助手",
+            "ACME Editor 2",
+            "acme",
+            "{unlisted}",
+            ".config",
+        ] {
+            assert!(excluded_leftover(name, &installed), "{name}");
+        }
+        assert!(!excluded_leftover("OldUnrecognisedApp", &installed));
+    }
+    #[test]
+    fn installer_extensions_are_exact() {
+        assert!(installer(Path::new("backup.MSIXBUNDLE")));
+        assert!(!installer(Path::new("backup.exe.txt")));
+    }
+    #[test]
+    fn size_and_age_boundaries() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * DAY);
+        assert!(age_ok(now - Duration::from_secs(7 * DAY), now, 7));
+        assert!(!age_ok(now - Duration::from_secs(7 * DAY - 1), now, 7));
+        assert!(!age_ok(now + Duration::from_secs(1), now, 7));
+        assert!(!underneath(
+            Path::new("alpha/programs2"),
+            Path::new("alpha/programs")
+        ));
+    }
+}
+
+#[cfg(test)]
+mod catalogue_fixtures {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> (Fixture, Locations) {
+        let root = std::env::temp_dir().join(format!(
+            "spaceclarity-catalogue-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let loc = Locations {
+            local: root.join("Local"),
+            roaming: root.join("Roaming"),
+            low: Some(root.join("Low")),
+            common: root.join("ProgramData"),
+            windows: root.join("Windows"),
+            downloads: Some(root.join("Downloads")),
+            programs: vec![],
+            personal: vec![root.join("Documents")],
+            profile: Some(root.clone()),
+        };
+        (Fixture(root), loc)
+    }
+    fn catalogue<'a>(loc: &'a Locations, stop: &'a AtomicBool) -> Catalogue<'a> {
+        Catalogue {
+            access: Discovery::Recheck,
+            rules: vec![],
+            seen: HashSet::new(),
+            loc,
+            stop,
+            now: SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn download_frames_limit_installers_to_root_and_skip_links() {
+        let (fixture, loc) = fixture();
+        let root = loc.downloads.as_ref().unwrap();
+        fs::create_dir_all(root.join("project")).unwrap();
+        fs::write(root.join("setup.msi"), b"installer").unwrap();
+        for ext in ["exe", "MSI", "msix", "MsixBundle", "appx", "appxbundle"] {
+            fs::write(root.join(format!("project/nested.{ext}")), b"nested").unwrap();
+        }
+        fs::File::create(root.join("project/portable.EXE"))
+            .unwrap()
+            .set_len(250 * MIB)
+            .unwrap();
+        fs::File::create(root.join("project/archive.zip"))
+            .unwrap()
+            .set_len(250 * MIB)
+            .unwrap();
+        fs::write(root.join("small.txt"), b"small").unwrap();
+        let outside = fixture.0.join("outside.exe");
+        fs::write(&outside, b"external").unwrap();
+        fs::hard_link(&outside, root.join("linked.exe")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("alias.exe")).unwrap();
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut c = catalogue(&loc, &stop);
+            c.access = access;
+            c.now += Duration::from_secs(31 * DAY + DAY / 2);
+            c.downloads();
+            assert_eq!(c.rules.len(), 2);
+            for (file, action, age) in [
+                ("setup.msi", Action::Installer, "Downloaded 31 days ago."),
+                (
+                    "project/archive.zip",
+                    Action::LargeDownload,
+                    "Untouched for 31 days.",
+                ),
+            ] {
+                let row = c.rules.iter().find(|r| r.path == root.join(file)).unwrap();
+                assert_eq!(row.action, action);
+                assert_eq!(row.detail, age);
+                assert!(!row.default_selected);
+            }
+            c.discard_downloads_since(0);
+            assert!(c.rules.is_empty() && c.seen.is_empty());
+        }
+    }
+
+    #[test]
+    fn large_download_uses_the_newest_access_and_ignores_recent_files() {
+        let (_fixture, loc) = fixture();
+        let root = loc.downloads.as_ref().unwrap().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.now += Duration::from_secs(61 * DAY);
+        for (name, idle) in [("archive.zip", 42), ("active.zip", 29)] {
+            let file = fs::File::create(root.join(name)).unwrap();
+            file.set_len(250 * MIB).unwrap();
+            file.set_times(
+                fs::FileTimes::new()
+                    .set_accessed(c.now - Duration::from_secs(idle * DAY + DAY / 2)),
+            )
+            .unwrap();
+        }
+        c.downloads();
+        assert_eq!(c.rules.len(), 1);
+        let row = &c.rules[0];
+        assert_eq!(row.label, "archive.zip");
+        assert_eq!(row.detail, "Untouched for 42 days.");
+        assert_eq!(row.action, Action::LargeDownload);
+        assert!(row.requires_review() && !row.default_selected && !row.auto_selectable());
+    }
+
+    #[test]
+    fn replaced_download_cannot_supply_metadata_for_an_old_directory_entry() {
+        let (_fixture, loc) = fixture();
+        let root = loc.downloads.as_ref().unwrap();
+        fs::create_dir(root).unwrap();
+        let path = root.join("setup.msi");
+        fs::write(&path, b"old").unwrap();
+        let mut frame = crate::Core::spacemap::Frame::open(root, 0, None).unwrap();
+        let entry = frame.next().unwrap().unwrap();
+        assert!(crate::Core::engine::fs_guard::enumerated_metadata(&entry).is_ok());
+        fs::rename(&path, root.join("previous")).unwrap();
+        fs::write(&path, b"new").unwrap();
+        assert!(crate::Core::engine::fs_guard::enumerated_metadata(&entry).is_err());
+    }
+
+    #[test]
+    fn named_browser_profiles_need_a_real_marker_and_exclude_backups() {
+        let (_fixture, loc) = fixture();
+        let root = loc.local.join("Microsoft/Edge/User Data");
+        for profile in ["Profile Work", "Profile Work Backup", "Profile Other"] {
+            let dir = root.join(profile);
+            fs::create_dir_all(dir.join("Cache/Cache_Data")).unwrap();
+            fs::create_dir_all(dir.join("Code Cache")).unwrap();
+            fs::create_dir_all(dir.join("Local Storage")).unwrap();
+            if profile != "Profile Other" {
+                fs::write(dir.join("Preferences"), b"{}").unwrap();
+            }
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            root.join("Profile Work/Preferences"),
+            root.join("Profile Other/Preferences"),
+        )
+        .unwrap();
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut c = catalogue(&loc, &stop);
+            c.access = access;
+            c.browsers();
+            assert_eq!(c.rules.len(), 2);
+            for name in ["Cache", "Code Cache"] {
+                let path = root.join("Profile Work").join(name);
+                let row = c.rules.iter().find(|r| r.path == path).unwrap();
+                assert_eq!(row.action, Action::Tree);
+                assert!(row.auto_selectable());
+            }
+        }
+    }
+
+    #[test]
+    fn every_listed_cache_provider_is_discovered_and_rechecked() {
+        let (fixture, loc) = fixture();
+        let steam = fixture.0.join("Steam");
+        let examples = [
+            ("Applications", "Discord", &loc.roaming, "discord/Cache"),
+            (
+                "Applications",
+                "Spotify",
+                &loc.local,
+                "Spotify/Browser/Cache",
+            ),
+            (
+                "Applications",
+                "Visual Studio Code",
+                &loc.roaming,
+                "Code/CachedData",
+            ),
+            ("Applications", "Slack", &loc.roaming, "Slack/Code Cache"),
+            (
+                "Applications",
+                "Microsoft Teams Classic",
+                &loc.roaming,
+                "Microsoft/Teams/GPUCache",
+            ),
+            (
+                "Applications",
+                "Microsoft Teams",
+                &loc.local,
+                "Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile1/Cache",
+            ),
+            ("Applications", "npm", &loc.local, "npm-cache/_cacache"),
+            ("Applications", "pip", &loc.local, "pip/Cache"),
+            ("Applications", "Yarn", &loc.local, "Yarn/Cache"),
+            ("Applications", "NuGet", &loc.local, "NuGet/v3-cache"),
+            (
+                "Applications",
+                "Steam browser cache",
+                &loc.local,
+                "Steam/htmlcache",
+            ),
+            (
+                "Applications",
+                "Epic Games Launcher",
+                &loc.local,
+                "EpicGamesLauncher/Saved/webcache_4147",
+            ),
+            (
+                "Applications",
+                "Battle.net",
+                &loc.local,
+                "Battle.net/BrowserCaches/123/GPUCache",
+            ),
+            (
+                "Applications",
+                "EA app",
+                &loc.local,
+                "Electronic Arts/EA Desktop/CEF/BrowserCache/EADesktop/Code Cache",
+            ),
+            (
+                "Applications",
+                "Ubisoft Connect",
+                &loc.local,
+                "Ubisoft Game Launcher/Code Cache",
+            ),
+            (
+                "Applications",
+                "Riot Client",
+                &loc.local,
+                "Riot Games/Riot Client/GPUCache",
+            ),
+            (
+                "Applications",
+                "GOG Galaxy",
+                &loc.local,
+                "GOG.com/Galaxy/panel/GPUCache",
+            ),
+            (
+                "Browsers",
+                "Google Chrome",
+                &loc.local,
+                "Google/Chrome/User Data/Default/Cache",
+            ),
+            (
+                "Browsers",
+                "Microsoft Edge",
+                &loc.local,
+                "Microsoft/Edge/User Data/Profile 2/Code Cache",
+            ),
+            (
+                "Browsers",
+                "Brave",
+                &loc.local,
+                "BraveSoftware/Brave-Browser/User Data/Default/Cache",
+            ),
+            (
+                "Browsers",
+                "Vivaldi",
+                &loc.local,
+                "Vivaldi/User Data/Default/GPUCache",
+            ),
+            (
+                "Browsers",
+                "Mozilla Firefox",
+                &loc.local,
+                "Mozilla/Firefox/Profiles/profile.default/cache2",
+            ),
+            (
+                "Browsers",
+                "Opera",
+                &loc.local,
+                "Opera Software/Opera Stable/Cache",
+            ),
+            ("Shader caches", "NVIDIA", &loc.local, "NVIDIA/DXCache"),
+            ("Shader caches", "AMD", &loc.local, "AMD/DxCache"),
+            ("Shader caches", "AMD", &loc.local, "AMD/DxcCache"),
+            ("Shader caches", "AMD", &loc.local, "AMD/GLCache"),
+            ("Shader caches", "AMD", &loc.local, "AMD/VkCache"),
+            ("Shader caches", "Intel", &loc.local, "Intel/ShaderCache"),
+            ("Shader caches", "DirectX", &loc.local, "D3DSCache"),
+            (
+                "Shader caches",
+                "Steam shader cache",
+                &steam,
+                "steamapps/shadercache",
+            ),
+        ];
+        for (_, _, base, leaf) in examples {
+            fs::create_dir_all(base.join(leaf)).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut c = catalogue(&loc, &stop);
+            c.access = access;
+            c.routine();
+            c.shaders();
+            steam::discover(&mut c, &steam);
+            assert_eq!(c.rules.len(), examples.len());
+            for (group, label, base, leaf) in examples {
+                let path = base.join(leaf);
+                let row = c
+                    .rules
+                    .iter()
+                    .find(|r| r.path == path)
+                    .unwrap_or_else(|| panic!("Missing {label}: {path:?}"));
+                assert_eq!(row.group, group);
+                assert_eq!(row.label, label);
+                assert!(row.auto_selectable());
+                assert_eq!(row.weekly(), group != "Shader caches");
+            }
+        }
+    }
+
+    #[test]
+    fn browser_profiles_and_provider_saves_have_separate_roots() {
+        let (_fixture, loc) = fixture();
+        let rels = [
+            "Google/Chrome/User Data/Default/Cache",
+            "Google/Chrome/User Data/Profile 2/Code Cache",
+            "Google/Chrome/User Data/Guest Profile/GPUCache",
+            "Google/Chrome/User Data/Unrelated/Cache",
+            "Google/Chrome/User Data/Default/Extensions",
+            "Spotify/Data",
+            "Spotify/Storage",
+            "Battle.net/profile/Cache/Cache_Data",
+            "Battle.net/profile/GPUCache",
+            "Battle.net/custom/cache",
+        ];
+        for rel in rels {
+            fs::create_dir_all(loc.local.join(rel)).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.routine();
+        let names: HashSet<_> = c.rules.iter().map(|r| r.path.clone()).collect();
+        for rel in [
+            rels[0],
+            rels[1],
+            rels[2],
+            rels[5],
+            "Battle.net/profile/Cache",
+            rels[8],
+        ] {
+            assert!(names.contains(&loc.local.join(rel)), "{rel}");
+        }
+        for rel in [rels[3], rels[4], rels[6], rels[9]] {
+            assert!(!names.contains(&loc.local.join(rel)), "{rel}");
+        }
+        assert!(c.rules.iter().all(Rule::weekly));
+    }
+    #[test]
+    fn additional_profiles_only_target_named_disposable_leaves() {
+        let (_fixture, loc) = fixture();
+        let expected = [
+            loc.local.join("Google/Chrome Beta/User Data/Profile 12/DawnWebGPUCache"),
+            loc.local.join("Google/Chrome SxS/User Data/DawnGraphiteCache"),
+            loc.local.join("Microsoft/Edge Dev/User Data/Default/DawnCache"),
+            loc.local.join("Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Local/Mozilla/Firefox/Profiles/abc/cache2"),
+            loc.local.join("Opera Software/Opera GX Stable/Default/Cache"),
+            loc.roaming.join("Opera Software/Opera Stable/Default/Code Cache"),
+            loc.roaming.join("Code - Insiders/CachedData"),
+            loc.roaming.join("discord/DawnGraphiteCache"),
+            loc.local.join("Spotify/Browser/Default/Code Cache"),
+            loc.local.join("Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/LocalCache/Spotify/Browser/abc123/Cache"),
+            loc.local.join("Battle.net/BrowserCaches/73131118/GPUCache"),
+            loc.local.join("Battle.net/BrowserCaches/stray/GPUCache"),
+            loc.local.join("Electronic Arts/EA Desktop/CEF/BrowserCache/EADesktop/Code Cache"),
+        ];
+        for path in &expected {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::create_dir_all(expected[9].join("Cache_Data")).unwrap();
+        for unrelated in [
+            loc.local
+                .join("Microsoft/Edge Dev/User Data/Default/Service Worker/CacheStorage"),
+            loc.local
+                .join("Google/Chrome Beta/User Data/Profile Backup/Cache"),
+            loc.local.join("Spotify/Browser/abc123/Cache"),
+            loc.local.join("Spotify/Storage"),
+            loc.local
+                .join("Spotify/Browser/Local Storage/Cache/Cache_Data"),
+            loc.local.join("Battle.net/BrowserCaches/454321/Cache"),
+            loc.local
+                .join("Battle.net/BrowserCaches/73131118/Local Storage/Cache/Cache_Data"),
+            loc.local
+                .join("Electronic Arts/EA Desktop/CEF/BrowserCache/EADesktop/Network"),
+            loc.roaming.join("Code - Insiders/User/workspaceStorage"),
+        ] {
+            fs::create_dir_all(unrelated).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            &loc.roaming,
+            loc.local.join("Spotify/Browser/Default/GPUCache"),
+        )
+        .unwrap();
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut c = catalogue(&loc, &stop);
+            c.access = access;
+            c.routine();
+            let actual: HashSet<_> = c.rules.iter().map(|r| &r.path).collect();
+            assert_eq!(actual, expected.iter().collect());
+            assert_eq!(c.rules.len(), expected.len());
+            assert!(
+                c.rules
+                    .iter()
+                    .any(|r| r.path == expected[9] && r.action == Action::Tree)
+            );
+            assert!(c.rules.iter().all(|r| r.weekly() && r.auto_selectable()));
+            assert!(
+                c.rules
+                    .iter()
+                    .filter(|r| matches!(r.label.as_str(), "EA app" | "Battle.net"))
+                    .all(|r| r.action == Action::Tree)
+            );
+        }
+    }
+
+    #[test]
+    fn low_integrity_shader_paths_respect_personal_folders_and_cancellation() {
+        let (_fixture, mut loc) = fixture();
+        let low = loc.low.as_ref().unwrap();
+        let cache = low.join("NVIDIA/PerDriverVersion/DXCache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(low.join("NVIDIA/PerDriverVersion/Profiles")).unwrap();
+        loc.personal.push(cache.join("Documents"));
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.shaders();
+        assert!(c.rules.is_empty());
+        loc.personal.clear();
+        stop.store(true, Ordering::Relaxed);
+        let mut cancelled = catalogue(&loc, &stop);
+        cancelled.shaders();
+        assert!(cancelled.rules.is_empty());
+        loc.low = None;
+        stop.store(false, Ordering::Relaxed);
+        let mut missing = catalogue(&loc, &stop);
+        missing.shaders();
+        assert!(missing.rules.is_empty());
+    }
+
+    #[test]
+    fn a_redirected_personal_folder_disqualifies_a_cache_tree() {
+        let (_fixture, mut loc) = fixture();
+        let cache = loc.local.join("Spotify/Data");
+        loc.personal.push(cache.join("My Documents"));
+        fs::create_dir_all(cache.join("My Documents")).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.apps();
+        assert!(!c.rules.iter().any(|r| r.path == cache));
+    }
+    #[test]
+    fn steam_and_epic_offer_whole_profiles_once_and_recheck_the_exact_roots() {
+        let (_fixture, loc) = fixture();
+        let roots = [
+            "Steam/htmlcache",
+            "EpicGamesLauncher/Saved/webcache",
+            "EpicGamesLauncher/Saved/webcache_4147",
+            "EpicGamesLauncher/Saved/WEBcache-dev",
+            "EpicGamesLauncher/Saved/webcacheV2",
+        ]
+        .map(|path| loc.local.join(path));
+        for root in &roots {
+            fs::create_dir_all(root.join("Default/Cache")).unwrap();
+            fs::create_dir_all(root.join("Network")).unwrap();
+            fs::write(root.join("Network/Cookies"), b"fixture").unwrap();
+            fs::write(root.join("index"), b"index").unwrap();
+            fs::write(root.join("data_0"), b"segment").unwrap();
+        }
+        let saved = loc.local.join("EpicGamesLauncher/Saved");
+        fs::create_dir_all(saved.join("config/webcache/Default/Cache")).unwrap();
+        fs::create_dir_all(saved.join("other-webcache/GPUCache")).unwrap();
+        fs::create_dir_all(loc.local.join("Steam/other/htmlcache")).unwrap();
+        fs::write(saved.join("webcache.txt"), b"file").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&roots[0], saved.join("webcache-link")).unwrap();
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut c = catalogue(&loc, &stop);
+            c.access = access;
+            c.apps();
+            assert_eq!(c.rules.len(), roots.len());
+            for root in &roots {
+                let rule = c.rules.iter().find(|r| &r.path == root).unwrap();
+                assert_eq!(rule.action, Action::Cache);
+                assert!(rule.auto_selectable());
+                assert!(rule.detail.contains("cookies and saved sessions"));
+                assert!(rule.detail.contains("sign in again"));
+            }
+        }
+
+        // A former cache location must disappear from review if its directory
+        // has been replaced with a regular file.
+        fs::rename(&roots[0], loc.local.join("Steam/previous")).unwrap();
+        fs::write(&roots[0], b"replacement").unwrap();
+        let mut c = catalogue(&loc, &stop);
+        c.access = Discovery::Recheck;
+        c.apps();
+        assert_eq!(c.rules.len(), roots.len() - 1);
+        assert!(!c.rules.iter().any(|r| r.path == roots[0]));
+    }
+
+    #[test]
+    fn nested_launcher_profiles_require_cache_evidence_and_skip_private_trees() {
+        let (_fixture, loc) = fixture();
+        let expected = [
+            "Battle.net/a/b/c/d/e/f/Code Cache",
+            "Electronic Arts/EA Desktop/new/GPUCache",
+            "Ubisoft Game Launcher/new/Code Cache",
+            "Riot Games/Riot Client/embedded/Cache",
+            "GOG.com/Galaxy/panel/GPUCache",
+            "GOG.com/Galaxy/panel/Cache",
+        ]
+        .map(|p| loc.local.join(p));
+        for path in &expected {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::create_dir_all(expected[3].join("Cache_Data")).unwrap();
+        for rel in [
+            "Battle.net/a/b/c/d/e/f/g/GPUCache",
+            "Electronic Arts/EA Desktop/Saves/Code Cache",
+            "Ubisoft Game Launcher/unsure/Cache",
+            "Riot Games/Riot Client/embedded/Cache/Code Cache",
+            "GOG.com/Galaxy/Downloads/GPUCache",
+        ] {
+            fs::create_dir_all(loc.local.join(rel)).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(loc.roaming.join("GPUCache")).unwrap();
+            std::os::unix::fs::symlink(&loc.roaming, loc.local.join("Battle.net/link")).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut c = catalogue(&loc, &stop);
+            c.access = access;
+            c.apps();
+            assert_eq!(c.rules.len(), expected.len());
+            assert_eq!(
+                c.rules.iter().map(|r| &r.path).collect::<HashSet<_>>(),
+                expected.iter().collect()
+            );
+            for rule in &c.rules {
+                assert_eq!(rule.action, Action::Tree);
+            }
+        }
+    }
+
+    #[test]
+    fn readable_windows_targets_are_offered_in_both_modes_and_only_preselected_when_elevated() {
+        let (fixture, loc) = fixture();
+        fs::create_dir(fixture.0.join("Windows.old")).unwrap();
+        fs::write(fixture.0.join("hiberfil.sys"), b"fixture").unwrap();
+        for rel in [
+            "SoftwareDistribution/Download",
+            "ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache",
+            "Temp",
+            "Minidump",
+        ] {
+            fs::create_dir_all(loc.windows.join(rel)).unwrap();
+        }
+        fs::write(loc.windows.join("MEMORY.DMP"), b"fixture").unwrap();
+        for rel in [
+            "Microsoft/Windows/WER/ReportArchive",
+            "Microsoft/Windows/WER/ReportQueue",
+        ] {
+            fs::create_dir_all(loc.common.join(rel)).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut standard = catalogue(&loc, &stop);
+            standard.access = access;
+            standard.system_at(&fixture.0, false);
+            assert_eq!(standard.rules.len(), 9);
+            assert_eq!(
+                standard
+                    .rules
+                    .iter()
+                    .filter_map(Rule::windows_target)
+                    .collect::<Vec<_>>(),
+                WindowsTarget::ALL
+            );
+            assert!(standard.rules.iter().all(|r| r.requires_review()
+                && !r.auto_selectable()
+                && !r.weekly()
+                && !r.default_selected));
+            let mut elevated = catalogue(&loc, &stop);
+            elevated.access = access;
+            elevated.system_at(&fixture.0, true);
+            assert_eq!(elevated.rules.len(), 9);
+            assert_eq!(
+                elevated.rules.iter().filter(|r| r.default_selected).count(),
+                7
+            );
+            for row in &elevated.rules {
+                assert_eq!(row.default_selected, row.windows_target().is_some());
+                let mut renamed = row.clone();
+                renamed.group = "Renamed".into();
+                renamed.default_selected = true;
+                assert!(renamed.requires_review() && !renamed.auto_selectable());
+                assert!(row.requires_review() && !row.auto_selectable() && !row.weekly());
+                if let Some(target) = row.windows_target() {
+                    assert_eq!(row.min_age_days, u64::from(target == WindowsTarget::Temp));
+                }
+            }
+        }
+        let root = loc.windows.join("Minidump");
+        assert!(WindowsTarget::Minidumps.accepts(&root, &root.join("nested/report.txt")));
+        assert!(!WindowsTarget::Minidumps.accepts(&root, &root.join("../outside.dmp")));
+        assert!(!WindowsTarget::Minidumps.accepts(&root, &root));
+    }
+
+    #[test]
+    fn combined_scan_keeps_both_temp_roots_without_promoting_personal_rules() {
+        let (fixture, loc) = fixture();
+        let stop = AtomicBool::new(false);
+        fs::create_dir_all(loc.windows.join("Temp")).unwrap();
+        fs::create_dir_all(loc.local.join("Temp")).unwrap();
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut combined = catalogue(&loc, &stop);
+            combined.access = access;
+            combined.system_at(&fixture.0, true);
+            combined.routine();
+            assert_eq!(combined.rules.len(), 2);
+            assert_eq!(
+                combined.rules[0].windows_target(),
+                Some(WindowsTarget::Temp)
+            );
+            assert_eq!(combined.rules[1].action, Action::Tree);
+            assert_eq!(combined.rules[1].path, loc.local.join("Temp"));
+            assert!(combined.rules[1].windows_target().is_none());
+            assert!(!combined.rules[0].auto_selectable());
+            assert!(combined.rules[1].auto_selectable());
+            let mut standard = catalogue(&loc, &stop);
+            standard.access = access;
+            standard.system_at(&fixture.0, false);
+            standard.routine();
+            assert_eq!(standard.rules.len(), 2);
+            assert!(standard.rules[0].windows_target().is_some());
+            assert!(!standard.rules[0].default_selected);
+            assert_eq!(standard.rules[1].id, combined.rules[1].id);
+        }
+    }
+
+    #[test]
+    fn shader_caches_are_preselected_on_manual_scans_only() {
+        let (_fixture, loc) = fixture();
+        let paths = [
+            loc.local.join("D3DSCache"),
+            loc.local.join("AMD/DxCache"),
+            loc.local.join("Intel/ShaderCache"),
+            loc.local.join("NVIDIA/GLCache"),
+            loc.common.join("NVIDIA Corporation/NV_Cache"),
+            loc.low
+                .as_ref()
+                .unwrap()
+                .join("NVIDIA/PerDriverVersion/DXCache"),
+            loc.low
+                .as_ref()
+                .unwrap()
+                .join("NVIDIA/PerDriverVersion/GLCache"),
+            loc.low.as_ref().unwrap().join("Intel/ShaderCache"),
+        ];
+        for path in &paths {
+            fs::create_dir_all(path).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.shaders();
+        assert_eq!(c.rules.len(), paths.len());
+        for rule in c.rules {
+            assert_eq!(rule.action, Action::Cache);
+            assert!(rule.auto_selectable());
+            assert!(!rule.weekly());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passive_discovery_discards_observations_if_the_directory_changes() {
+        let (_fixture, loc) = fixture();
+        fs::create_dir(&loc.local).unwrap();
+        let result = Discovery::Scan.observe(&loc.local, |_| {
+            fs::rename(&loc.local, &loc.roaming)?;
+            fs::create_dir(&loc.local)?;
+            Ok("stale observation")
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn partial_app_inventory_retains_known_names_and_allows_manual_review() {
+        let (_fixture, loc) = fixture();
+        let mut installed = InstalledApps::default();
+        installed.record("FirstKnown", |_| Ok(None));
+        assert!(!installed.partial);
+        // An unreadable key and a corrupt individual value do not hide the
+        // remaining fields, the inaccessible key's own name or later entries.
+        installed.record("ProtectedVendor", |_| Err(()));
+        installed.record("RecordWithBadField", |field| match field {
+            "DisplayName" => Ok(Some("Working App".into())),
+            "Publisher" => Err(()),
+            "InstallLocation" => Ok(Some("Apps/PackageName".into())),
+            _ => unreachable!(),
+        });
+        installed.record("ReadableLater", |_| Ok(None));
+        assert!(installed.partial);
+        for name in [
+            "FirstKnown",
+            "ProtectedVendor",
+            "Working App",
+            "PackageName",
+            "ReadableLater",
+        ] {
+            assert!(excluded_leftover(name, &installed.names), "{name}");
+        }
+        for name in [
+            "ProtectedVendor",
+            "ReadableLater",
+            "UnidentifiedFolder",
+            "SpaceClarity",
+        ] {
+            let dir = loc.local.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::File::create(dir.join("fixture.dat"))
+                .unwrap()
+                .set_len(50 * MIB)
+                .unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.access = Discovery::Scan;
+        c.now += Duration::from_secs(91 * DAY + DAY / 2);
+        c.leftovers(&installed);
+        assert_eq!(c.rules.len(), 1);
+        let row = &c.rules[0];
+        assert_eq!(row.label, "UnidentifiedFolder");
+        assert_eq!(row.group, "Unverified app folders");
+        assert_eq!(row.action, Action::Leftover);
+        assert!(row.action.needs_review());
+        assert!(!row.default_selected && row.action.can_recycle() && row.action.removes_files());
+        assert!(!row.weekly() && !row.auto_selectable());
+        assert!(row.leftover_target());
+        assert_eq!(
+            row.detail,
+            "Last changed 91 days ago. Review for saved data."
+        );
+        // A different inventory status cannot silently change a review.
+        let mut recheck = catalogue(&loc, &stop);
+        recheck.now = c.now;
+        installed.partial = false;
+        recheck.leftovers(&installed);
+        assert_eq!(recheck.rules.len(), 1);
+        assert_eq!(recheck.rules[0].action, Action::Leftover);
+        assert_ne!(recheck.rules[0].id, row.id);
+        let complete = &recheck.rules[0];
+        assert!(!complete.default_selected);
+        assert_eq!(
+            complete.detail,
+            "Last changed 91 days ago. Review for saved data."
+        );
+        assert!(!complete.action.inspect_only() && complete.requires_review());
+        assert!(complete.action.can_recycle() && complete.action.removes_files());
+        assert!(complete.action.directory() && complete.leftover_target());
+        assert!(!complete.action.is_download() && !complete.weekly());
+        assert_eq!((complete.min_age_days, complete.min_bytes), (90, 50 * MIB));
+        for mut rule in [row.clone(), complete.clone()] {
+            rule.default_selected = true;
+            assert!(!rule.auto_selectable() && !rule.leftover_target());
+        }
+    }
+
+    #[test]
+    fn leftover_age_and_size_cover_the_entire_tree_and_links_invalidate_it() {
+        let (_fixture, loc) = fixture();
+        let root = loc.local.join("UnusedApp");
+        fs::create_dir_all(root.join("Data")).unwrap();
+        let data = root.join("Data/archive.dat");
+        let file = fs::File::create(&data).unwrap();
+        let stop = AtomicBool::new(false);
+        let now = SystemTime::now() + Duration::from_secs(140 * DAY);
+        let set_age = |days| {
+            file.set_modified(now - Duration::from_secs(days * DAY + DAY / 2))
+                .unwrap()
+        };
+        file.set_len(LEFTOVER_BYTES - 1).unwrap();
+        set_age(100);
+        assert_eq!(old_tree(&root, now, &stop), None);
+        file.set_len(LEFTOVER_BYTES).unwrap();
+        set_age(89);
+        assert_eq!(old_tree(&root, now, &stop), None);
+        set_age(90);
+        assert_eq!(old_tree(&root, now, &stop), Some(90));
+        assert_eq!(old_tree(&root, now, &AtomicBool::new(true)), None);
+        fs::hard_link(&data, loc.local.join("external.dat")).unwrap();
+        assert_eq!(old_tree(&root, now, &stop), None);
+    }
+
+    #[test]
+    fn installed_subfolders_and_redirected_personal_data_are_excluded_from_leftovers() {
+        let (_fixture, mut loc) = fixture();
+        let mut installed = InstalledApps::default();
+        let location = loc.local.join("DifferentVendor/Tools/Product");
+        installed.record("Product", |key| {
+            Ok((key == "InstallLocation").then(|| location.display().to_string()))
+        });
+        loc.personal
+            .push(loc.local.join("PersonalData/CustomDesktop"));
+        for dir in [
+            location,
+            loc.local.join("PersonalData"),
+            loc.roaming.join("UnmatchedEditor"),
+            loc.low.as_ref().unwrap().join("OtherVendor"),
+        ] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::File::create(dir.join("old.dat"))
+                .unwrap()
+                .set_len(LEFTOVER_BYTES)
+                .unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.now += Duration::from_secs(120 * DAY);
+        c.leftovers(&installed);
+        assert_eq!(c.rules.len(), 2);
+        assert!(
+            c.rules
+                .iter()
+                .all(|r| r.leftover_target() && !r.path.starts_with(&loc.local))
+        );
+        let mut c = catalogue(&loc, &stop);
+        c.now += Duration::from_secs(120 * DAY);
+        c.leftovers(&InstalledApps::default());
+        assert!(!c.rules.is_empty());
+        assert!(c.rules.iter().all(|r| r.group == "Unverified app folders"
+            && r.leftover_target()
+            && !r.auto_selectable()));
+    }
+
+    #[test]
+    fn supplemental_names_survive_partial_inventory_without_following_packages() {
+        let (_fixture, loc) = fixture();
+        let packages = loc.local.join("Packages");
+        fs::create_dir_all(packages.join("Fabrikam.Reader_abcdef/Unrelated")).unwrap();
+        let stop = AtomicBool::new(false);
+        for access in [Discovery::Scan, Discovery::Recheck] {
+            let mut installed = InstalledApps {
+                partial: true,
+                ..Default::default()
+            };
+            access
+                .collect_program_names(&packages, true, &stop, &mut installed)
+                .unwrap();
+            assert!(excluded_leftover("Fabrikam", &installed.names));
+            assert!(!excluded_leftover("Unrelated", &installed.names));
+            assert!(installed.partial);
+        }
+    }
+
+    #[test]
+    fn only_known_rebuildable_locations_have_cache_authority() {
+        let (_fixture, loc) = fixture();
+        let stop = AtomicBool::new(false);
+        for name in [
+            "Temp",
+            "CrashDumps",
+            "pip/Cache",
+            "Spotify/Data",
+            "D3DSCache",
+            "Battle.net/profile/Cache/Cache_Data",
+            "Google/Chrome/User Data/Default/Cache",
+        ] {
+            fs::create_dir_all(loc.local.join(name)).unwrap();
+        }
+        let mut c = catalogue(&loc, &stop);
+        c.routine();
+        c.shaders();
+        let paths = |action| {
+            c.rules
+                .iter()
+                .filter(|r| r.action == action)
+                .map(|r| r.path.clone())
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(
+            paths(Action::Cache),
+            HashSet::from([
+                loc.local.join("D3DSCache"),
+                loc.local.join("Google/Chrome/User Data/Default/Cache"),
+            ])
+        );
+        assert_eq!(paths(Action::Tree).len(), 5);
+        assert!(Action::Cache.directory() && Action::Cache.removes_files());
+        assert!(!Action::Cache.can_recycle());
+    }
+}

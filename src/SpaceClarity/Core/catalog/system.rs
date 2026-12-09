@@ -1,0 +1,485 @@
+//! Read the current user's shell folders and the operating system's installed application inventory.
+use super::*;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME,
+};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::core::GUID;
+
+pub(crate) fn folder(id: &GUID) -> Option<PathBuf> {
+    let mut ptr = null_mut();
+    let result =
+        unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut ptr) };
+    if ptr.is_null() {
+        return None;
+    }
+    let path = if result >= 0 {
+        // A successful shell call transfers a NUL-terminated, task-allocated string to us.
+        let mut len = 0;
+        unsafe {
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            Some(PathBuf::from(OsString::from_wide(
+                std::slice::from_raw_parts(ptr, len),
+            )))
+        }
+    } else {
+        None
+    };
+    unsafe { CoTaskMemFree(ptr.cast()) };
+    path.filter(|p| p.is_absolute())
+}
+
+const PROGRAM_FOLDERS: &[GUID] = &[FOLDERID_ProgramFilesX86, FOLDERID_ProgramFiles];
+const PERSONAL_FOLDERS: &[GUID] = &[
+    FOLDERID_Desktop,
+    FOLDERID_Documents,
+    FOLDERID_Pictures,
+    FOLDERID_Music,
+    FOLDERID_Videos,
+    FOLDERID_Favorites,
+    FOLDERID_SavedGames,
+    FOLDERID_Contacts,
+    FOLDERID_Links,
+];
+
+pub(super) fn locations() -> Option<Locations> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = vec![0u16; 32768];
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let windows = PathBuf::from(OsString::from_wide(&buf[..len]));
+    // Resolve the machine-wide ProgramData path from HKLM. Only the SystemDrive token is
+    // needed on the default installation; derive that token from Windows itself.
+    let system_root = windows.ancestors().last()?;
+    let configured = open(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+        KEY_WOW64_64KEY,
+    )
+    .ok()
+    .flatten()
+    .and_then(|k| string(&k, "ProgramData"));
+    let common = configured
+        .as_deref()
+        .and_then(|s| {
+            if s.get(..13)
+                .is_some_and(|p| p.eq_ignore_ascii_case(r"%SystemDrive%"))
+            {
+                let rest = s[13..].trim_start_matches(['\\', '/']);
+                if rest.contains('%') {
+                    return None;
+                }
+                Some(system_root.join(rest))
+            } else if !s.contains('%') && Path::new(s).is_absolute() {
+                Some(PathBuf::from(s))
+            } else {
+                None
+            }
+        })
+        .filter(|p| local_volume(p))
+        .unwrap_or_else(|| system_root.join("ProgramData"));
+    Some(Locations {
+        profile: folder(&FOLDERID_Profile),
+        local: folder(&FOLDERID_LocalAppData)?,
+        roaming: folder(&FOLDERID_RoamingAppData)?,
+        low: folder(&FOLDERID_LocalAppDataLow),
+        downloads: folder(&FOLDERID_Downloads),
+        windows,
+        common,
+        programs: PROGRAM_FOLDERS.iter().filter_map(folder).collect(),
+        personal: PERSONAL_FOLDERS.iter().filter_map(folder).collect(),
+    })
+}
+
+pub(super) fn user_temp() -> Option<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetTempPathW;
+    let mut buffer = vec![0u16; 32768];
+    let size = unsafe { GetTempPathW(buffer.len() as u32, buffer.as_mut_ptr()) } as usize;
+    if size == 0 || size >= buffer.len() {
+        return None;
+    }
+    let path = PathBuf::from(OsString::from_wide(&buffer[..size]));
+    local_volume(&path).then_some(path)
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+pub(crate) struct Key(HKEY);
+impl Drop for Key {
+    fn drop(&mut self) {
+        unsafe {
+            RegCloseKey(self.0);
+        }
+    }
+}
+
+pub(crate) fn open(parent: HKEY, path: &str, view: u32) -> Result<Option<Key>, ()> {
+    let mut handle = null_mut();
+    let code =
+        unsafe { RegOpenKeyExW(parent, wide(path).as_ptr(), 0, KEY_READ | view, &mut handle) };
+    match code {
+        ERROR_SUCCESS => Ok(Some(Key(handle))),
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        _ => Err(()),
+    }
+}
+
+pub(crate) fn string(key: &Key, name: &str) -> Option<String> {
+    inventory_string(key, name).ok().flatten()
+}
+
+// Missing optional fields are common. A present field that we cannot read
+// must not be interpreted as evidence that an application is uninstalled.
+fn inventory_string(key: &Key, name: &str) -> Result<Option<String>, ()> {
+    let name = wide(name);
+    let mut bytes = 0;
+    let flags = RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let code = unsafe {
+        RegGetValueW(
+            key.0,
+            null(),
+            name.as_ptr(),
+            flags,
+            null_mut(),
+            null_mut(),
+            &mut bytes,
+        )
+    };
+    if code == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if code != ERROR_SUCCESS || bytes == 0 || bytes > 65_536 || !bytes.is_multiple_of(2) {
+        return Err(());
+    }
+    let mut buffer = vec![0u16; bytes as usize / 2];
+    let code = unsafe {
+        RegGetValueW(
+            key.0,
+            null(),
+            name.as_ptr(),
+            flags,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if code != ERROR_SUCCESS || !bytes.is_multiple_of(2) {
+        return Err(());
+    }
+    let value = buffer.get(..bytes as usize / 2).ok_or(())?;
+    let len = value.iter().position(|v| *v == 0).ok_or(())?;
+    if value[len..].iter().any(|&unit| unit != 0) {
+        return Err(());
+    }
+    String::from_utf16(&value[..len]).map(Some).map_err(|_| ())
+}
+
+pub(super) fn steam_root(loc: &Locations) -> Option<PathBuf> {
+    let configured = open(HKEY_CURRENT_USER, "Software\\Valve\\Steam", 0)
+        .ok()
+        .flatten()
+        .and_then(|k| string(&k, "SteamPath"))
+        .map(PathBuf::from);
+    configured
+        .into_iter()
+        .chain(loc.programs.iter().map(|p| p.join("Steam")))
+        .find(|p| hold(&p.join("steamapps")).is_some())
+}
+
+#[derive(PartialEq, Eq)]
+struct KeyInfo {
+    subkeys: u32,
+    longest: u32,
+    changed: u64,
+}
+
+fn key_info(key: &Key) -> Result<KeyInfo, ()> {
+    let mut count = 0;
+    let mut longest = 0;
+    let mut changed = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let status = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            null_mut(),
+            null_mut(),
+            null(),
+            &mut count,
+            &mut longest,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut changed,
+        )
+    };
+    if status != ERROR_SUCCESS || longest as usize >= MAX_KEY_BUFFER {
+        return Err(());
+    }
+    Ok(KeyInfo {
+        subkeys: count,
+        longest,
+        changed: (u64::from(changed.dwHighDateTime) << 32) | u64::from(changed.dwLowDateTime),
+    })
+}
+
+const MAX_KEY_BUFFER: usize = 32_768;
+
+pub(crate) fn subkey_name(
+    root: &Key,
+    index: u32,
+    buf: &mut Vec<u16>,
+) -> Result<Option<String>, ()> {
+    loop {
+        let mut len = buf.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                root.0,
+                index,
+                buf.as_mut_ptr(),
+                &mut len,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        match status {
+            ERROR_NO_MORE_ITEMS => return Ok(None),
+            // RegEnumKeyExW need not return the required size on this error.
+            // Grow our reusable buffer and retry the *same* index.
+            ERROR_MORE_DATA if buf.len() < MAX_KEY_BUFFER => {
+                buf.resize((buf.len() * 2).clamp(2, MAX_KEY_BUFFER), 0);
+            }
+            ERROR_SUCCESS if len > 0 && (len as usize) < buf.len() => {
+                let name = String::from_utf16(&buf[..len as usize]).map_err(|_| ())?;
+                if name.contains(['\0', '\\']) {
+                    return Err(());
+                }
+                return Ok(Some(name));
+            }
+            _ => return Err(()),
+        }
+    }
+}
+
+fn collect_uninstall_names(
+    root: &Key,
+    view: u32,
+    stop: &AtomicBool,
+    installed: &mut InstalledApps,
+) -> Result<(), ()> {
+    let before = key_info(root)?;
+    let mut buf = vec![0; before.longest as usize + 1];
+    for index in 0..before.subkeys {
+        if cancelled(stop) {
+            return Err(());
+        }
+        let subkey = match subkey_name(root, index, &mut buf) {
+            Ok(Some(name)) => name,
+            Ok(None) => return Err(()), // Removed during enumeration.
+            Err(()) => {
+                installed.partial = true;
+                continue;
+            }
+        };
+        let key = open(root.0, &subkey, view).ok().flatten();
+        installed.record(&subkey, |field| {
+            inventory_string(key.as_ref().ok_or(())?, field)
+        });
+    }
+    if cancelled(stop) || key_info(root)? != before {
+        return Err(());
+    }
+    Ok(())
+}
+
+pub(super) fn installed_names(
+    loc: &Locations,
+    stop: &AtomicBool,
+    access: Discovery,
+) -> Option<InstalledApps> {
+    // Missing shell-folder paths leave gaps in both installation detection
+    // and redirected personal-folder protection. Flag these results for explicit review.
+    let mut installed = InstalledApps {
+        partial: loc.programs.len() != PROGRAM_FOLDERS.len()
+            || loc.personal.len() != PERSONAL_FOLDERS.len()
+            || loc.downloads.is_none(),
+        ..Default::default()
+    };
+    let mut machine = false;
+    for (hive, view) in [
+        (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
+        (HKEY_CURRENT_USER, 0),
+    ] {
+        if cancelled(stop) {
+            return None;
+        }
+        let root = match open(
+            hive,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            view,
+        ) {
+            Ok(Some(root)) => root,
+            Ok(None) => continue, // An unused view need not have an Uninstall key.
+            Err(()) => {
+                installed.partial = true;
+                continue;
+            }
+        };
+        if collect_uninstall_names(&root, view, stop, &mut installed).is_err() {
+            // Retain the subset already read and still consult the other views.
+            installed.partial = true;
+        }
+        if hive == HKEY_LOCAL_MACHINE && !installed.names.is_empty() {
+            machine = true;
+        }
+    }
+    installed.partial |= !machine;
+    let programs = loc.local.join("Programs");
+    let packages = loc.local.join("Packages");
+    for root in loc.programs.iter().chain([&programs, &packages]) {
+        if cancelled(stop) {
+            return None;
+        }
+        // A name alone is enough to exclude. Do not descend into individual
+        // applications or follow links in these supplemental install locations.
+        if let Err(e) = access.collect_program_names(root, root == &packages, stop, &mut installed)
+        {
+            let optional = root == &programs || root == &packages;
+            if !optional || e.kind() != std::io::ErrorKind::NotFound {
+                installed.partial = true;
+            }
+        }
+    }
+    (!cancelled(stop)).then_some(installed)
+}
+
+/// Snapshot executable names once per foreground scan. Never opens or terminates a process.
+pub(super) fn mark_running(rows: &mut [Rule]) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return;
+    }
+    let mut names = HashSet::new();
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(handle, &mut entry) };
+    while ok != 0 {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|v| *v == 0)
+            .unwrap_or(entry.szExeFile.len());
+        names.insert(String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase());
+        ok = unsafe { Process32NextW(handle, &mut entry) };
+    }
+    unsafe {
+        CloseHandle(handle);
+    }
+    for rule in rows {
+        if !matches!(rule.group.as_str(), "Applications" | "Browsers") {
+            continue;
+        }
+        let exe = match rule.label.as_str() {
+            "Google Chrome" | "Chromium" => "chrome.exe",
+            "Microsoft Edge" => "msedge.exe",
+            "Brave" => "brave.exe",
+            "Mozilla Firefox" => "firefox.exe",
+            "Vivaldi" => "vivaldi.exe",
+            "Opera" | "Opera GX" => "opera.exe",
+            "Discord" => "discord.exe",
+            "Discord PTB" => "discordptb.exe",
+            "Discord Canary" => "discordcanary.exe",
+            "Microsoft Teams" => "ms-teams.exe",
+            "Microsoft Teams Classic" => "teams.exe",
+            "Spotify" | "Spotify streaming cache" => "spotify.exe",
+            "Slack" => "slack.exe",
+            "Visual Studio Code" => "code.exe",
+            "Visual Studio Code Insiders" => "code-insiders.exe",
+            "Epic Games Launcher" => "epicgameslauncher.exe",
+            "Steam browser cache" => "steam.exe",
+            "Battle.net" => "battle.net.exe",
+            "EA app" => "eadesktop.exe",
+            "Ubisoft Connect" => "upc.exe",
+            "Riot Client" => "riotclientservices.exe",
+            "GOG Galaxy" => "galaxyclient.exe",
+            _ => continue,
+        };
+        if names.contains(exe) {
+            rule.detail = "This application is running. Closing it first can release cached files that are in use.".into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Use read-only system keys. Tests never modify an uninstall record.
+    #[test]
+    fn native_registry_enumeration_retries_the_same_index_and_distinguishes_end() {
+        let root = open(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            KEY_WOW64_64KEY,
+        )
+        .unwrap()
+        .unwrap();
+        let info = key_info(&root).unwrap();
+        assert!(info.subkeys > 0 && info.longest > 0);
+        let mut tiny = vec![0u16; 1];
+        let first = subkey_name(&root, 0, &mut tiny).unwrap().unwrap();
+        assert!(tiny.len() > 1);
+        let mut sized = vec![0u16; info.longest as usize + 1];
+        assert_eq!(subkey_name(&root, 0, &mut sized).unwrap(), Some(first));
+        assert_eq!(subkey_name(&root, info.subkeys, &mut sized).unwrap(), None);
+        assert!(
+            collect_uninstall_names(
+                &root,
+                KEY_WOW64_64KEY,
+                &AtomicBool::new(true),
+                &mut InstalledApps::default()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn native_registry_reads_distinguish_missing_values_from_wrong_types() {
+        let root = open(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            KEY_WOW64_64KEY,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(inventory_string(&root, "ProductName").unwrap().is_some());
+        assert_eq!(
+            inventory_string(&root, "SpaceClarity test missing field").unwrap(),
+            None
+        );
+        // Windows 10+ stores this value as a DWORD. It cannot be a label.
+        assert!(inventory_string(&root, "CurrentMajorVersionNumber").is_err());
+    }
+}

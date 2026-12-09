@@ -1,0 +1,395 @@
+import { ComboBox, SpinBox, ListView, ScrollView, CheckBox } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export struct PlanCandidate {
+    id: int, label: string, note: string, size: string, enabled: bool, picked: bool,
+}
+
+export struct PlanDrive {
+    label: string, before: string, after: string, delta: string,
+    current: float, projected: float, low: bool, valid: bool,
+}
+
+export global PlannerData {
+    in-out property <[string]> sources;
+    in-out property <[string]> destinations;
+    in-out property <[string]> categories;
+    in-out property <[PlanCandidate]> candidates;
+    in-out property <[PlanDrive]> drives;
+    in-out property <bool> scanned;
+    in-out property <bool> protected;
+    in-out property <bool> use-plan;
+    in-out property <bool> can-review;
+    in-out property <bool> warning;
+    in-out property <int> source;
+    in-out property <int> destination;
+    in-out property <int> category;
+    in-out property <int> goal;
+    in-out property <int> purpose;
+    in-out property <int> strategy;
+    in-out property <int> reserve;
+    in-out property <int> add;
+    in-out property <int> remove;
+    in-out property <int> transfer;
+    in-out property <string> available;
+    in-out property <string> selected;
+    in-out property <string> resulting;
+    in-out property <string> target-size;
+    in-out property <string> post-clean;
+    in-out property <float> covered;
+    in-out property <float> projected-coverage;
+    in-out property <string> total-add;
+    in-out property <string> total-delete;
+    in-out property <string> total-move;
+    in-out property <string> net;
+    in-out property <string> status;
+    in-out property <string> summary;
+    callback change(string, int);
+    callback review();
+    callback scan();
+}
+
+component Quantity inherits Rectangle {
+    in property <string> label;
+    in property <string> key;
+    in property <bool> enabled: true;
+    in-out property <int> amount;
+    height: 42px;
+    LabelText {
+        x: 0px; width: parent.width - 117px;
+        text: root.label; font-size: 13px; wrap: word-wrap;
+    }
+    SpinBox {
+        x: parent.width - 114px; width: 114px; height: 32px;
+        minimum: 0; maximum: 1048576; enabled: root.enabled;
+        value <=> root.amount;
+        accessible-label: root.label;
+        edited(v) => { PlannerData.change(root.key, v); }
+    }
+}
+
+component Controls inherits Card {
+    in property <bool> simulation;
+    ScrollView {
+        x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px;
+        content-height: content.height;
+        content := Rectangle {
+            x: 5px; width: parent.width - 14px;
+            height: root.simulation ? 384px : (root.height >= 514px ? 494px : 405px);
+            LabelText {
+                x: 0px; width: parent.width - 132px; height: 34px; y: 5px;
+                text: Ui.tr("Drive"); font-weight: 650;
+            }
+            ComboBox {
+                x: parent.width - 114px; width: 114px; height: 33px; y: 5px;
+                accessible-label: Ui.tr("Drive");
+                model: PlannerData.sources;
+                current-index <=> PlannerData.source;
+                selected(_) => { PlannerData.change("drive", self.current-index); }
+            }
+            if !root.simulation : ComboBox {
+                y: 49px; width: parent.width; height: 34px;
+                model: [Ui.tr("Install a game"), Ui.tr("Windows update"), Ui.tr("Download a file"), Ui.tr("Free space target")];
+                accessible-label: Ui.tr("Make room");
+                current-index <=> PlannerData.purpose;
+                selected(_) => { PlannerData.change("purpose", self.current-index); }
+            }
+            if !root.simulation : Quantity {
+                y: 87px; label: Ui.tr("Size needed") + " · GiB"; key: "goal";
+                amount <=> PlannerData.goal;
+            }
+            Quantity {
+                y: root.simulation ? 46px : 129px;
+                label: Ui.tr("Keep free") + " · GiB"; key: "reserve";
+                amount <=> PlannerData.reserve;
+            }
+            if !root.simulation : ComboBox {
+                y: 181px; width: parent.width; height: 34px;
+                model: [Ui.tr("Fewest locations"), Ui.tr("Caches only")];
+                accessible-label: Ui.tr("Cleanup strategy");
+                current-index <=> PlannerData.strategy;
+                selected(_) => { PlannerData.change("strategy", self.current-index); }
+            }
+            if !root.simulation : Rectangle {
+                y: 231px; height: 1px; background: Ui.line;
+            }
+            if !root.simulation : LabelText {
+                x: 0px; y: 242px; height: 23px; text: Ui.tr("Protected categories");
+                font-size: 13px; font-weight: 650;
+            }
+            if !root.simulation : ComboBox {
+                y: 270px; width: parent.width; height: 32px;
+                accessible-label: Ui.tr("Protected categories");
+                enabled: PlannerData.categories.length > 0;
+                model: PlannerData.categories;
+                current-index <=> PlannerData.category;
+                selected(_) => { PlannerData.change("category", self.current-index); }
+            }
+            if !root.simulation : CheckBox {
+                x: 2px; y: 309px; height: 30px; width: parent.width - 4px;
+                text: Ui.tr("Keep this category");
+                checked <=> PlannerData.protected;
+                enabled: PlannerData.categories.length > 0;
+                toggled => { PlannerData.change("protect", self.checked ? 1 : 0); }
+            }
+            if !root.simulation : Btn {
+                y: 352px; width: parent.width; compact: true;
+                text: Ui.tr("Suggest a plan");
+                enabled: PlannerData.scanned;
+                clicked => { PlannerData.change("suggest", 0); }
+            }
+            if !root.simulation && root.height >= 514px : Rectangle {
+                y: 401px; height: 90px;
+                Rectangle { y: 0px; height: 1px; background: Ui.line; }
+                LabelText {
+                    x: 0px; y: 10px; height: 22px; width: parent.width - 100px;
+                    text: Ui.tr("Free space target"); color: Ui.muted; font-size: 13px;
+                }
+                LabelText {
+                    x: parent.width - 100px; y: 10px; height: 22px; width: 100px;
+                    text: PlannerData.target-size; font-weight: 650; horizontal-alignment: right;
+                }
+                LabelText {
+                    x: 0px; y: 36px; height: 22px; width: parent.width - 100px;
+                    text: Ui.tr("After cleanup"); color: Ui.muted; font-size: 13px;
+                }
+                LabelText {
+                    x: parent.width - 100px; y: 36px; height: 22px; width: 100px;
+                    text: PlannerData.post-clean; font-weight: 650; horizontal-alignment: right; color: Ui.teal;
+                }
+                Rectangle {
+                    y: 70px; height: 9px; border-radius: 5px; background: Ui.line;
+                    Rectangle { x: 0px; width: parent.width * PlannerData.projected-coverage; background: Ui.teal; border-radius: 5px; }
+                    Rectangle { x: 0px; width: parent.width * PlannerData.covered; background: Ui.dark ? #729d98 : #98bcb5; border-radius: 5px; }
+                }
+            }
+            if root.simulation : Quantity {
+                y: 88px; label: Ui.tr("Install") + " · GiB"; key: "add";
+                amount <=> PlannerData.add;
+            }
+            if root.simulation : Quantity {
+                y: 130px; label: Ui.tr("Delete") + " · GiB"; key: "remove";
+                amount <=> PlannerData.remove;
+            }
+            if root.simulation : Quantity {
+                y: 172px; label: Ui.tr("Move") + " · GiB"; key: "transfer";
+                enabled: PlannerData.destinations.length > 0;
+                amount <=> PlannerData.transfer;
+            }
+            if root.simulation : LabelText {
+                y: 219px; x: 0px; height: 33px; width: parent.width - 122px;
+                text: Ui.tr("Move to"); font-size: 13px;
+            }
+            if root.simulation : ComboBox {
+                x: parent.width - 114px; y: 219px; width: 114px; height: 33px;
+                accessible-label: Ui.tr("Move to"); model: PlannerData.destinations;
+                enabled: PlannerData.destinations.length > 0;
+                current-index <=> PlannerData.destination;
+                selected(_) => { PlannerData.change("destination", self.current-index); }
+            }
+            if root.simulation : CheckBox {
+                x: 2px; y: 262px; height: 32px; width: parent.width - 4px;
+                text: Ui.tr("Include planned cleanup"); enabled: PlannerData.can-review;
+                checked <=> PlannerData.use-plan;
+                toggled => { PlannerData.change("include", self.checked ? 1 : 0); }
+            }
+            if root.simulation : LabelText {
+                y: 296px; height: 30px; text: PlannerData.summary;
+                color: Ui.muted; font-size: 12px; wrap: word-wrap;
+            }
+            if root.simulation : Btn {
+                y: 335px; width: parent.width; compact: true;
+                text: Ui.tr("Reset all drives");
+                clicked => { PlannerData.change("reset", 0); }
+            }
+        }
+    }
+}
+
+component Metric inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <bool> accent;
+    LabelText {
+        x: 0px; y: 0px; height: 20px;
+        text: root.title; color: Ui.muted; font-size: 12px;
+    }
+    LabelText {
+        x: 0px; y: 20px; height: 32px;
+        text: root.value; font-size: root.width < 166px ? 18px : 22px;
+        font-weight: 700; color: root.accent ? Ui.teal : Ui.ink;
+    }
+}
+
+component GoalResults inherits Card {
+    HorizontalLayout {
+        x: 18px; y: 12px; width: parent.width - 36px; height: 54px; spacing: 8px;
+        Metric { title: Ui.tr("Free now"); value: PlannerData.available; horizontal-stretch: 1; }
+        Metric { title: Ui.tr("Planned cleanup"); value: PlannerData.selected; horizontal-stretch: 1; }
+        Metric { title: PlannerData.purpose == 3 ? Ui.tr("After cleanup") : Ui.tr("After use"); value: PlannerData.resulting; accent: true; horizontal-stretch: 1; }
+    }
+    Rectangle {
+        x: 14px; y: 70px; width: parent.width - 28px; height: 34px; border-radius: 8px;
+        background: PlannerData.warning ? (Ui.dark ? Ui.warning : #fff2db) : Ui.soft;
+        LabelText {
+            x: 10px; width: parent.width - 20px; text: PlannerData.status;
+            color: PlannerData.warning ? Ui.amber : Ui.teal; font-size: 13px; font-weight: 600;
+        }
+    }
+    choices := ListView {
+        x: 12px; y: 112px; width: parent.width - 24px; height: parent.height - 172px;
+        for row in PlannerData.candidates : Rectangle {
+            width: choices.visible-width - 12px; height: 51px;
+            background: row.picked ? (Ui.dark ? Ui.soft : #f1f9f6) : Ui.surface; border-radius: 7px;
+            CheckBox {
+                x: 9px; width: 24px; height: 28px;
+                accessible-label: row.label; enabled: row.enabled;
+                checked: row.picked;
+                toggled => { PlannerData.change("pick", row.id); }
+            }
+            LabelText {
+                x: 42px; y: 4px; height: 22px; width: parent.width - 151px;
+                text: row.label; color: row.enabled ? Ui.ink : Ui.muted;
+                font-size: 14px; font-weight: 600;
+            }
+            LabelText {
+                x: 42px; y: 25px; height: 20px; width: parent.width - 151px;
+                text: row.note; color: Ui.muted; font-size: 12px;
+            }
+            LabelText {
+                x: parent.width - 108px; width: 99px;
+                text: row.size; horizontal-alignment: right; font-weight: 600;
+                color: row.enabled ? Ui.ink : Ui.muted;
+            }
+            TouchArea {
+                x: 36px; width: parent.width - 36px; enabled: row.enabled;
+                mouse-cursor: pointer;
+                clicked => { PlannerData.change("pick", row.id); }
+            }
+        }
+    }
+    if PlannerData.candidates.length == 0 : LabelText {
+        x: 18px; y: choices.y; width: parent.width - 36px; height: choices.height;
+        text: PlannerData.scanned ? Ui.tr("No cleanup candidates found")
+            : Ui.tr("Scan to plan with your files.");
+        wrap: word-wrap; horizontal-alignment: center; color: Ui.muted;
+    }
+    Rectangle { x: 14px; y: parent.height - 57px; width: parent.width - 28px; height: 1px; background: Ui.line; }
+    LabelText {
+        x: 18px; y: parent.height - 54px; width: parent.width - 228px; height: 50px;
+        text: Ui.tr("Estimates use allocated space. Personal files are never suggested.");
+        font-size: 12px; color: Ui.muted; wrap: word-wrap;
+    }
+    Btn {
+        x: parent.width - 199px; y: parent.height - 46px; width: 185px;
+        compact: true; primary: true;
+        enabled: !PlannerData.scanned || PlannerData.can-review;
+        text: PlannerData.scanned ? Ui.tr("Review selection") : Ui.tr("Scan my PC");
+        clicked => {
+            if PlannerData.scanned { PlannerData.review(); }
+            else { PlannerData.scan(); }
+        }
+    }
+}
+
+component Simulation inherits Card {
+    private property <bool> show-totals: self.height >= 495px && self.width > 560px;
+    LabelText {
+        x: 19px; y: 12px; height: 30px; width: parent.width - 38px;
+        text: Ui.tr("Projected free space"); font-size: 19px; font-weight: 650;
+    }
+    LabelText {
+        x: 19px; y: 43px; height: 36px; width: parent.width - 38px;
+        text: Ui.tr("Each drive keeps its settings. Moves are simulated only.");
+        color: Ui.muted; wrap: word-wrap; font-size: 13px;
+    }
+    volumes := ListView {
+        x: 16px; y: 85px; width: parent.width - 32px; height: parent.height - 155px - (root.show-totals ? 88px : 0px);
+        for row in PlannerData.drives : Rectangle {
+            width: volumes.visible-width - 12px; height: 111px;
+            LabelText {
+                x: 3px; y: 3px; width: parent.width - 170px; height: 23px;
+                text: row.label; font-size: 16px; font-weight: 650;
+            }
+            LabelText {
+                x: parent.width - 165px; y: 3px; width: 162px; height: 23px;
+                text: row.delta; color: row.low ? Ui.amber : Ui.teal;
+                horizontal-alignment: right; font-weight: 600;
+            }
+            for projected in [false, true] : Rectangle {
+                y: projected ? 61px : 30px; height: 29px;
+                LabelText {
+                    x: 3px; width: 84px; text: projected ? Ui.tr("Projected") : Ui.tr("Free now");
+                    font-size: 12px; color: Ui.muted;
+                }
+                Rectangle {
+                    x: 95px; width: parent.width - 202px; height: 10px;
+                    background: Ui.dark ? Ui.line : #e5edeb; border-radius: 5px;
+                    Rectangle {
+                        x: 0px; width: parent.width * (projected ? row.projected : row.current);
+                        height: 100%; border-radius: 5px;
+                        background: projected ? (row.low ? (Ui.dark ? Ui.amber : #d7a453) : Ui.teal)
+                            : (Ui.dark ? #729d98 : #97b8b2);
+                    }
+                }
+                LabelText {
+                    x: parent.width - 105px; width: 102px;
+                    text: projected ? row.after : row.before; horizontal-alignment: right;
+                    font-size: 13px; font-weight: projected ? 650 : 450;
+                }
+            }
+            Rectangle { y: 101px; height: 1px; background: Ui.line; }
+        }
+    }
+    if root.show-totals : Rectangle {
+        x: 14px; y: parent.height - 150px; width: parent.width - 28px; height: 77px;
+        border-radius: 10px; background: Ui.bg;
+        HorizontalLayout {
+            x: 16px; y: 12px; width: parent.width - 32px; height: 54px; spacing: 10px;
+            Metric { title: Ui.tr("Install"); value: PlannerData.total-add; horizontal-stretch: 1; }
+            Metric { title: Ui.tr("Delete"); value: PlannerData.total-delete; horizontal-stretch: 1; }
+            Metric { title: Ui.tr("Move"); value: PlannerData.total-move; horizontal-stretch: 1; }
+            Metric { title: Ui.tr("Free space change"); value: PlannerData.net; accent: true; horizontal-stretch: 1; }
+        }
+    }
+    Rectangle {
+        x: 14px; y: parent.height - 61px; height: 48px; width: parent.width - 28px;
+        border-radius: 9px; background: PlannerData.warning ? (Ui.dark ? Ui.warning : #fff2db) : Ui.soft;
+        LabelText {
+            x: 12px; width: parent.width - 24px;
+            text: PlannerData.status; font-size: 13px; wrap: word-wrap;
+            color: PlannerData.warning ? Ui.amber : Ui.teal;
+        }
+    }
+}
+
+export component PlannerPage inherits Rectangle {
+    in property <int> section;
+    private property <bool> simulation: section == 2;
+    LabelText {
+        x: 0px; y: 0px; height: 37px; width: parent.width - 194px;
+        text: root.simulation ? Ui.tr("Storage simulator") : Ui.tr("Make room");
+        font-size: 25px; font-weight: 700;
+    }
+    Btn {
+        x: parent.width - self.width; y: 0px; width: 178px;
+        compact: true; text: Ui.tr("Refresh drives");
+        clicked => { PlannerData.change("refresh", 0); }
+    }
+    if PlannerData.sources.length > 0 : Controls {
+        x: 0px; y: 48px; height: parent.height - 48px;
+        width: min(335px, parent.width * 0.35); simulation: root.simulation;
+    }
+    if PlannerData.sources.length == 0 : LabelText {
+        text: Ui.tr("Free space is unavailable for this drive.");
+        color: Ui.muted; horizontal-alignment: center;
+    }
+    if PlannerData.sources.length > 0 && !root.simulation : GoalResults {
+        x: min(335px, parent.width * 0.35) + 14px; y: 48px;
+        width: parent.width - self.x; height: parent.height - self.y;
+    }
+    if PlannerData.sources.length > 0 && root.simulation : Simulation {
+        x: min(335px, parent.width * 0.35) + 14px; y: 48px;
+        width: parent.width - self.x; height: parent.height - self.y;
+    }
+}

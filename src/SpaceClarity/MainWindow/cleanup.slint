@@ -1,0 +1,391 @@
+import { ListView } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { Drives } from "home.slint";
+
+export struct CleanupRow {
+    group-id: int, item-id: int, bin-item: bool, is-folder: bool,
+    title: string, detail: string, amount: string, icon: image,
+    inspect-only: bool, caution: bool, expanded: bool, checked: bool, partial: bool, browse: bool,
+}
+
+export struct ConfirmRow {
+    title: string, detail: string, amount: string, operation: string,
+}
+
+export global CleanupData {
+    in-out property <[CleanupRow]> rows;
+    in-out property <[ConfirmRow]> review;
+    in-out property <bool> confirming;
+    in-out property <string> bin-count;
+    in-out property <bool> launcher-selected;
+    in-out property <bool> windows-selected;
+    in-out property <bool> unverified-selected;
+    in-out property <string> leftover-action;
+    in-out property <bool> bin-loading;
+    in-out property <bool> demo;
+    in-out property <string> selected-size;
+    in-out property <string> readonly-count;
+    in-out property <int> selected-count;
+    in-out property <length> offset;
+    in-out property <image> tick;
+    in-out property <image> up;
+    in-out property <image> down;
+    in-out property <image> external;
+    callback toggle(int, int);
+    callback expand(int);
+    callback browse(int);
+    callback review-storage();
+    callback review-selection();
+    callback rescan();
+    callback dismiss();
+    callback accept();
+}
+
+component Selector inherits Rectangle {
+    in property <CleanupRow> entry;
+    private property <bool> active: entry.checked || entry.partial;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: entry.checked;
+    accessible-label: entry.title;
+    accessible-action-default => { self.toggle(); }
+    forward-focus: keyboard;
+    function toggle() { CleanupData.toggle(entry.group-id, entry.item-id); }
+    Rectangle {
+        width: 19px; height: 19px; border-radius: 5px;
+        background: root.active ? Ui.accent : Ui.surface;
+        border-color: root.active || hit.has-hover || keyboard.has-focus ? Ui.teal : (Ui.dark ? #809d9c : #98b2ad);
+        border-width: 1.5px;
+        if root.entry.partial : Rectangle { width: 11px; height: 2px; background: white; }
+        if root.entry.checked : Image {
+            width: 15px; height: 15px; source: CleanupData.tick; colorize: white;
+        }
+    }
+    if keyboard.has-focus : Rectangle {
+        width: 27px; height: 27px; border-radius: 7px;
+        border-width: 1px; border-color: Ui.teal;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    keyboard := FocusScope {
+        width: 0px;
+        enabled: !CleanupData.confirming;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component CleanupEntry inherits Rectangle {
+    in property <CleanupRow> entry;
+    private property <bool> heading: entry.item-id < 0;
+    // Every virtualized row has the same stride, including the inter-card gap.
+    height: 66px;
+    function activate() {
+        if root.heading {
+            CleanupData.expand(root.entry.group-id);
+        } else if root.entry.inspect-only {
+            if root.entry.browse { CleanupData.browse(root.entry.item-id); }
+        } else {
+            CleanupData.toggle(root.entry.group-id, root.entry.item-id);
+        }
+    }
+    frame := Rectangle {
+        x: root.heading ? 0px : 37px; y: 0px;
+        width: parent.width - self.x - 4px;
+        height: root.heading ? 60px : 64px;
+        background: row-touch.has-hover ? (Ui.dark ? Ui.soft : #f0f8f5) : Ui.surface;
+        border-color: keyboard.has-focus || (root.heading && root.entry.expanded) ? (Ui.dark ? Ui.teal : #86bdb4) : Ui.line;
+        border-width: 1px;
+        border-radius: root.heading ? 12px : 8px;
+        if !root.entry.inspect-only : Selector {
+            x: 3px; width: 48px; height: parent.height;
+            entry: root.entry;
+        }
+        if root.heading : Rectangle {
+            x: 50px; width: 35px; height: 35px;
+            border-radius: 10px;
+            background: root.entry.caution ? (Ui.dark ? Ui.warning : #fff2da) : Ui.soft;
+            Image {
+                width: 21px; height: 21px;
+                colorize: root.entry.caution ? Ui.amber : Ui.teal;
+                source: root.entry.icon;
+            }
+        }
+        if root.entry.bin-item : Image {
+            x: 53px; width: 20px; height: 20px;
+            colorize: Ui.dark ? (root.entry.is-folder ? Ui.teal : Ui.muted) : transparent;
+            source: root.entry.is-folder ? @image-url("../Controls/map-folder.svg") : @image-url("../Controls/map-file.svg");
+        }
+        name := LabelText {
+            x: root.heading ? 98px : root.entry.bin-item ? 84px : 52px;
+            y: 8px; height: 22px;
+            width: (root.heading ? tag.x : amount.x) - self.x - 12px;
+            text: root.entry.title; font-weight: root.heading ? 650 : 550;
+            font-size: root.heading ? 16px : 14px;
+        }
+        description := LabelText {
+            x: name.x; width: name.width;
+            y: 30px; height: 21px;
+            text: root.entry.detail;
+            font-size: 12px; color: Ui.muted;
+        }
+        if row-touch.has-hover && description.preferred-width > description.width : Rectangle {
+            x: name.x; width: name.width; height: parent.height - 6px;
+            background: Ui.dark ? Ui.soft : #f0f8f5;
+            LabelText {
+                width: parent.width; height: parent.height;
+                text: root.entry.detail; font-size: 12px; wrap: char-wrap;
+            }
+        }
+        tag := Rectangle {
+            visible: root.heading;
+            x: amount.x - self.width - 14px;
+            width: min(140px, badge.preferred-width + 20px);
+            height: 24px; border-radius: 12px;
+            background: root.entry.caution ? (Ui.dark ? Ui.warning : #fff2da) : Ui.soft;
+            badge := LabelText {
+                x: 6px; width: parent.width - 12px;
+                text: root.entry.inspect-only ? Ui.tr("Inspect only") : root.entry.caution ? Ui.tr("Your call") : Ui.tr("Safe");
+                horizontal-alignment: center;
+                color: root.entry.caution ? Ui.amber : Ui.teal;
+                font-size: 12px; font-weight: 600;
+            }
+        }
+        amount := LabelText {
+            x: parent.width - 148px; width: 98px;
+            horizontal-alignment: right;
+            text: root.entry.amount;
+            font-size: root.heading ? 16px : 14px;
+            font-weight: root.heading ? 650 : 500;
+        }
+        if root.heading : Image {
+            x: parent.width - 35px; width: 17px; height: 17px;
+            source: root.entry.expanded ? CleanupData.up : CleanupData.down;
+            colorize: Ui.muted;
+        }
+        row-touch := TouchArea {
+            x: 51px;
+            width: parent.width - self.x - (root.entry.browse ? 45px : 0px);
+            mouse-cursor: pointer;
+            clicked => { root.activate(); }
+            accessible-role: button;
+            accessible-label: root.entry.title + " · " + root.entry.detail + " · " + root.entry.amount;
+            accessible-action-default => { root.activate(); }
+        }
+        keyboard := FocusScope {
+            width: 0px;
+            enabled: root.heading && !CleanupData.confirming;
+            key-pressed(event) => {
+                if event.text == " " || event.text == "\n" {
+                    root.activate();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        if root.entry.browse : Rectangle {
+            x: parent.width - 43px; width: 38px; height: 38px;
+            border-radius: 7px; background: browse-touch.has-hover ? Ui.soft : transparent;
+            accessible-role: button;
+            accessible-label: Ui.tr("Open in File Explorer");
+            accessible-action-default => { CleanupData.browse(root.entry.item-id); }
+            Image {
+                width: 17px; height: 17px; source: CleanupData.external; colorize: Ui.teal;
+            }
+            browse-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { CleanupData.browse(root.entry.item-id); }
+            }
+        }
+    }
+}
+
+export component CleanupPage inherits Rectangle {
+    in property <bool> pending;
+    if CleanupData.rows.length == 0 : VerticalLayout {
+        alignment: center; spacing: 6px; height: root.height - footer.height;
+        LabelText {
+            text: Ui.tr("No cleanup candidates found");
+            horizontal-alignment: center; font-size: 20px; font-weight: 650;
+        }
+        LabelText {
+            text: Ui.tr("You can scan again after using your PC.");
+            horizontal-alignment: center; color: Ui.muted;
+        }
+    }
+    list := ListView {
+        y: 0px; height: parent.height - footer.height - 8px;
+        content-y <=> CleanupData.offset;
+        for row in CleanupData.rows : CleanupEntry {
+            width: list.visible-width;
+            entry: row;
+        }
+    }
+    footer := Card {
+        y: parent.height - self.height; height: 70px;
+        LabelText {
+            x: 20px; y: 9px; height: 20px; width: storage.x - 30px;
+            text: root.pending ? Ui.tr("Enabling hibernation…") : Ui.tr("Selected to clean"); color: Ui.muted; font-size: 13px;
+        }
+        LabelText {
+            x: 20px; y: 28px; height: 32px; width: storage.x - 30px;
+            text: CleanupData.selected-size; font-weight: 700; font-size: 23px;
+        }
+        storage := Btn {
+            x: rescan.x - self.width - 12px;
+            width: min(self.preferred-width, rescan.x - 170px);
+            text: Ui.tr("Review in Windows Storage");
+            enabled: !CleanupData.demo && !root.pending && !CleanupData.confirming;
+            clicked => { CleanupData.review-storage(); }
+        }
+        rescan := Btn {
+            x: review.x - self.width - 12px; width: 164px;
+            text: Ui.tr("Scan again");
+            enabled: !root.pending && !CleanupData.confirming;
+            clicked => { CleanupData.rescan(); }
+        }
+        review := Btn {
+            x: parent.width - self.width - 14px; width: 212px;
+            primary: true; text: Ui.tr("Review cleanup");
+            enabled: !root.pending && !CleanupData.bin-loading && CleanupData.selected-count > 0 && !CleanupData.confirming;
+            clicked => { CleanupData.review-selection(); }
+        }
+    }
+}
+
+export component CleanupConfirm inherits FocusScope {
+    private property <length> bin-warning-height: CleanupData.bin-count != "" ? 54px : 0px;
+    private property <length> windows-warning-height: CleanupData.windows-selected && !CleanupData.demo ? 54px : 0px;
+    private property <length> leftover-warning-height: CleanupData.leftover-action != "" ? 54px : 0px;
+    private property <length> launcher-warning-height: CleanupData.launcher-selected ? 54px : 0px;
+    private property <length> warnings-height: root.launcher-warning-height + root.bin-warning-height + root.windows-warning-height + root.leftover-warning-height;
+    init => { cancel.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape { CleanupData.dismiss(); return accept; }
+        return reject;
+    }
+    Rectangle { background: Ui.dark ? #02090db3 : #0f2a2f66; }
+    TouchArea { clicked => { CleanupData.dismiss(); } }
+    Card {
+        width: min(750px, root.width - 48px);
+        height: min(550px, root.height - 48px, 220px + root.warnings-height + CleanupData.review.length * 54px);
+        TouchArea {}
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: 18px; height: 34px;
+            text: CleanupData.demo ? Ui.tr("Simulate this cleanup?") : Ui.tr("Confirm cleanup");
+            font-size: 24px; font-weight: 700;
+        }
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: 54px; height: 22px;
+            text: "\{CleanupData.selected-count} " + (CleanupData.selected-count == 1 ? Ui.tr("location selected") : Ui.tr("locations selected")) + "   ·   " + CleanupData.selected-size;
+            color: Ui.muted;
+        }
+        Rectangle { x: 24px; y: 87px; height: 1px; width: parent.width - 48px; background: Ui.line; }
+        items := ListView {
+            x: 24px; y: 88px; width: parent.width - 48px; height: parent.height - 216px - root.warnings-height;
+            for row in CleanupData.review : Rectangle {
+                width: items.visible-width; height: 54px;
+                LabelText {
+                    x: 0px; y: 5px; width: parent.width - 350px; height: 23px;
+                    text: row.title; font-weight: 600;
+                }
+                path := LabelText {
+                    x: 0px; y: 27px; width: parent.width - 350px; height: 20px;
+                    text: row.detail; font-size: 12px; color: Ui.muted;
+                }
+                LabelText {
+                    x: parent.width - 350px; width: 240px;
+                    text: row.operation; font-size: 13px;
+                    wrap: word-wrap; horizontal-alignment: right;
+                }
+                LabelText {
+                    x: parent.width - 101px; width: 94px;
+                    text: row.amount; horizontal-alignment: right; font-weight: 600;
+                }
+                if hover.has-hover && path.preferred-width > path.width : Rectangle {
+                    x: 0px; width: parent.width - 106px; height: parent.height - 2px;
+                    background: Ui.soft; border-radius: 6px;
+                    LabelText {
+                        width: parent.width - 12px; height: parent.height;
+                        text: row.detail; font-size: 12px; wrap: char-wrap;
+                    }
+                }
+                hover := TouchArea {
+                    x: 0px; width: path.width;
+                    accessible-role: list-item;
+                    accessible-label: row.title + " · " + row.detail + " · " + row.operation + " · " + row.amount;
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Ui.line; }
+            }
+        }
+        // Keep warnings visible even when a long bin inventory fills the list.
+        if root.launcher-warning-height > 0px : Rectangle {
+            x: 24px; width: parent.width - 48px;
+            y: parent.height - 121px - root.warnings-height; height: 50px;
+            border-radius: 9px; background: Ui.dark ? Ui.danger-bg : #fff1ed;
+            LabelText {
+                x: 12px; width: parent.width - 24px; height: parent.height;
+                text: Ui.tr("Clearing Steam or Epic browser data removes cookies and saved sessions. You may need to sign in again.");
+                wrap: word-wrap; font-size: 13px; font-weight: 600; color: Ui.dark ? Ui.red : #993c31;
+            }
+        }
+        if root.leftover-warning-height > 0px : Rectangle {
+            x: 24px; width: parent.width - 48px;
+            y: parent.height - 175px - root.bin-warning-height - root.windows-warning-height; height: 50px;
+            border-radius: 9px; background: Ui.dark ? Ui.danger-bg : #fff1ed;
+            LabelText {
+                x: 12px; width: parent.width - 24px; height: parent.height;
+                text: CleanupData.leftover-action + " · " + (CleanupData.unverified-selected
+                    ? Ui.tr("The installed app list is incomplete. Check each folder for files you still need.")
+                    : Ui.tr("AppData folders may contain saved settings, games or other personal data."));
+                wrap: word-wrap; font-size: 13px; font-weight: 600; color: Ui.dark ? Ui.red : #993c31;
+            }
+        }
+        if root.windows-warning-height > 0px : Rectangle {
+            x: 24px; width: parent.width - 48px; y: parent.height - 175px - root.bin-warning-height; height: 50px;
+            border-radius: 9px; background: Ui.dark ? Ui.danger-bg : #fff1ed;
+            LabelText {
+                x: 12px; width: parent.width - 24px; height: parent.height;
+                text: Ui.tr("Selected Windows files will be permanently deleted.")
+                    + (Drives.can-elevate ? " " + Ui.tr("If access is denied, restart as administrator from Home and scan again.") : "");
+                wrap: word-wrap; font-size: 13px; font-weight: 600; color: Ui.dark ? Ui.red : #993c31;
+            }
+        }
+        if CleanupData.bin-count != "" : Rectangle {
+            x: 24px; width: parent.width - 48px; y: parent.height - 175px; height: 50px;
+            border-radius: 9px; background: Ui.dark ? Ui.danger-bg : #fff1ed;
+            LabelText {
+                x: 12px; width: parent.width - 24px; height: parent.height;
+                text: Ui.tr("Recycle Bin") + " (" + CleanupData.bin-count + ") · " + Ui.tr("Only checked items will be permanently deleted. Selected folders include their contents.");
+                wrap: word-wrap; font-size: 13px; font-weight: 600; color: Ui.dark ? Ui.red : #993c31;
+            }
+        }
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: parent.height - 121px; height: 46px;
+            text: CleanupData.demo ? Ui.tr("This demo leaves your files untouched.")
+                : CleanupData.readonly-count != "" ? Ui.tr("Permanent deletion includes read-only cache files") + " (" + CleanupData.readonly-count + "). " + Ui.tr("This cannot be undone.")
+                : CleanupData.bin-count != "" ? Ui.tr("Unchecked items and newly recycled files will stay in the Recycle Bin.")
+                : Ui.tr("Permanent deletion cannot be undone. Locked or changed files are skipped.");
+            wrap: word-wrap; color: CleanupData.demo ? Ui.muted : Ui.red;
+            font-size: 13px;
+        }
+        cancel := Btn {
+            x: confirm.x - self.width - 12px; width: 130px; y: confirm.y;
+            text: Ui.tr("Cancel");
+            clicked => { CleanupData.dismiss(); }
+        }
+        confirm := Btn {
+            x: parent.width - self.width - 24px; y: parent.height - self.height - 20px;
+            width: 238px; primary: true; danger: !CleanupData.demo;
+            text: CleanupData.demo ? Ui.tr("Simulate") : Ui.tr("Clean selected items");
+            clicked => { CleanupData.accept(); }
+        }
+    }
+}

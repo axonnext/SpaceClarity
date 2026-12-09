@@ -1,0 +1,386 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export struct SkipRow {
+    label: string, name: string, reason: string, advice: string,
+}
+
+export global DoneData {
+    in-out property <[SkipRow]> skip-rows;
+    in-out property <int> skip-index;
+    in-out property <bool> show-skips;
+    in-out property <bool> simulated;
+    in-out property <string> heading;
+    in-out property <bool> has-skips;
+    in-out property <string> amount;
+    in-out property <string> before;
+    in-out property <string> after;
+    in-out property <float> before-fraction;
+    in-out property <float> after-fraction;
+    in-out property <string> removed;
+    in-out property <string> recycled;
+    in-out property <string> handoffs;
+    in-out property <string> actions;
+    in-out property <string> skipped;
+    in-out property <string> messages;
+    in-out property <bool> show-details;
+    in-out property <bool> show-preview;
+    in-out property <bool> can-share;
+    in-out property <image> result-card;
+    callback preview();
+    callback regrowth();
+    callback copy-card();
+    callback save-card();
+    callback scan-again();
+    callback done();
+}
+
+component Reading inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <float> fraction;
+    in property <color> tint;
+    height: 39px;
+    LabelText {
+        x: 0px; y: 0px; height: 22px; width: 40%;
+        text: root.label; font-weight: 600;
+    }
+    LabelText {
+        x: parent.width * 0.4; y: 0px; height: 22px; width: 60%;
+        text: root.value; color: Ui.muted; horizontal-alignment: right;
+    }
+    Rectangle {
+        visible: root.fraction >= 0;
+        width: parent.width; y: 28px; height: 8px;
+        border-radius: 4px; background: Ui.dark ? Ui.line : #e0ebe7;
+        Rectangle {
+            x: 0px; width: root.fraction > 0 ? max(2px, parent.width * root.fraction) : 0px;
+            height: parent.height; border-radius: 4px; background: root.tint;
+        }
+    }
+}
+
+component Summary inherits Rectangle {
+    in property <bool> short;
+    mark := Rectangle {
+        visible: !DoneData.has-skips;
+        y: 0px; width: root.short ? 38px : 58px; height: self.width;
+        border-radius: self.width / 2; background: Ui.dark ? Ui.success-bg : #def2e9;
+        Image {
+            width: parent.width * 0.57; height: self.width;
+            source: @image-url("../Controls/done-check.svg"); colorize: Ui.teal;
+        }
+    }
+    heading := LabelText {
+        visible: !DoneData.has-skips;
+        width: parent.width; height: 26px; y: mark.height + (root.short ? 5px : 11px);
+        text: DoneData.heading;
+        font-size: 17px; font-weight: 600; color: Ui.muted;
+        horizontal-alignment: center;
+    }
+    if DoneData.has-skips : Rectangle {
+        y: 0px; width: parent.width; height: root.short ? 57px : 76px;
+        background: Ui.dark ? Ui.warning : #fff3de;
+        border-color: Ui.dark ? Ui.amber.darker(0.45) : #f1d6a6;
+        border-width: 1px; border-radius: 13px;
+        LabelText {
+            x: 18px; width: inspect.x - self.x - 10px; height: parent.height;
+            text: DoneData.skipped + " " + Ui.tr("skipped");
+            font-size: 18px; font-weight: 700; color: Ui.dark ? Ui.amber : #86520b;
+        }
+        inspect := Btn {
+            x: parent.width - self.width - 12px; width: min(self.preferred-width, parent.width * 0.67);
+            compact: root.short; primary: true;
+            text: Ui.tr("View skipped items");
+            clicked => { DoneData.show-skips = true; }
+        }
+    }
+    number := LabelText {
+        width: parent.width; height: root.short ? 66px : 84px;
+        y: heading.y + heading.height; text: DoneData.amount;
+        font-family: "SpaceClarity Display"; overflow: clip; font-size: root.short ? 53px : 66px; font-weight: 750;
+        horizontal-alignment: center;
+    }
+    caption := LabelText {
+        width: parent.width; height: 24px; y: number.y + number.height;
+        text: Ui.tr("Permanently removed"); color: Ui.muted;
+        font-size: 16px; horizontal-alignment: center;
+    }
+    capacity := Card {
+        y: caption.y + caption.height + (root.short ? 9px : 17px);
+        width: parent.width; height: root.short ? 137px : 153px;
+        LabelText {
+            x: 20px; y: root.short ? 9px : 15px;
+            width: parent.width - 40px; height: 29px;
+            text: Ui.tr("System drive free space"); font-size: 18px; font-weight: 700; overflow: clip;
+        }
+        Reading {
+            y: root.short ? 39px : 49px; width: parent.width - 40px;
+            label: Ui.tr("Before"); value: DoneData.before;
+            fraction: DoneData.before-fraction; tint: Ui.dark ? Ui.muted : #7c9a92;
+        }
+        Reading {
+            y: root.short ? 85px : 96px; width: parent.width - 40px;
+            label: Ui.tr("After"); value: DoneData.after;
+            fraction: DoneData.after-fraction; tint: Ui.teal;
+        }
+    }
+    buttons := HorizontalLayout {
+        y: capacity.y + capacity.height + (root.short ? 12px : 18px);
+        spacing: 10px; height: root.short ? 34px : 44px;
+        width: parent.width; alignment: center;
+        Btn {
+            text: Ui.tr("Preview result card");
+            primary: true; compact: root.short;
+            clicked => { DoneData.preview(); }
+        }
+        Btn {
+            text: Ui.tr("What came back?"); compact: root.short;
+            clicked => { DoneData.regrowth(); }
+        }
+        Btn {
+            text: Ui.tr("Done"); compact: root.short;
+            clicked => { DoneData.done(); }
+        }
+    }
+    Btn {
+        y: buttons.y + buttons.height + 6px; width: self.preferred-width;
+        text: Ui.tr("Cleanup details"); compact: true; flat: true;
+        clicked => { DoneData.show-details = true; }
+    }
+}
+
+component Stat inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 32px;
+    LabelText {
+        x: 0px; width: parent.width - amount.width - 12px;
+        text: root.label; color: Ui.muted;
+    }
+    amount := LabelText {
+        x: parent.width - self.width;
+        width: min(parent.width * 0.5, self.preferred-width + 6px);
+        text: root.value; horizontal-alignment: right; font-weight: 650;
+    }
+}
+
+component Details inherits Card {
+    LabelText {
+        x: 24px; y: 17px; height: 31px; width: parent.width - 48px;
+        text: Ui.tr("Cleanup details"); font-size: 23px; font-weight: 700; overflow: clip;
+    }
+    body := ScrollView {
+        x: 24px; y: 58px; width: parent.width - 48px; height: parent.height - 130px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: log.y + log.height + 6px;
+        VerticalLayout {
+            x: 0px; y: 0px;
+            width: body.visible-width - 15px;
+            height: 192px;
+            Stat { label: Ui.tr("Permanently removed"); value: DoneData.amount; }
+            Stat { label: Ui.tr("Permanently removed items"); value: DoneData.removed; }
+            Stat { label: Ui.tr("Moved to the Recycle Bin"); value: DoneData.recycled; }
+            Stat { label: Ui.tr("Handed off"); value: DoneData.handoffs; }
+            Stat { label: Ui.tr("Completed system actions"); value: DoneData.actions; }
+            Stat { label: Ui.tr("Skipped"); value: DoneData.skipped; }
+        }
+        log := Text {
+            x: 0px; y: DoneData.messages == "" ? 191px : 211px;
+            width: body.visible-width - 16px;
+            height: DoneData.messages == "" ? 0px : self.preferred-height;
+            text: DoneData.messages; wrap: word-wrap;
+            font-size: 14px; color: Ui.ink;
+        }
+    }
+    Rectangle { width: parent.width - 48px; height: 1px; y: parent.height - 66px; background: Ui.line; }
+    HorizontalLayout {
+        width: parent.width - 48px; height: 34px; y: parent.height - 50px;
+        spacing: 8px; alignment: end;
+        if DoneData.has-skips : Btn {
+            text: Ui.tr("View skipped items"); compact: true;
+            clicked => { DoneData.show-skips = true; }
+        }
+        Btn {
+            text: Ui.tr("Scan again"); compact: true;
+            clicked => { DoneData.scan-again(); }
+        }
+        Btn {
+            text: Ui.tr("Close"); compact: true; primary: true;
+            clicked => { DoneData.show-details = false; }
+        }
+    }
+}
+
+component Preview inherits Card {
+    in property <length> paper-width;
+    height: self.paper-width * 620 / 1200 + 112px;
+    LabelText {
+        y: 12px; width: parent.width - 36px; height: 28px;
+        font-size: 19px; font-weight: 700; overflow: clip; text: Ui.tr("Result card");
+    }
+    Image {
+        y: 49px; width: root.paper-width; height: self.width * 620 / 1200;
+        source: DoneData.result-card; image-fit: contain;
+        accessible-label: Ui.tr("Result card") + "   " + DoneData.amount;
+    }
+    HorizontalLayout {
+        width: parent.width - 28px; y: parent.height - 49px; height: 34px;
+        spacing: 8px; alignment: center;
+        Btn {
+            text: Ui.tr("Copy result card"); compact: true; primary: true;
+            enabled: DoneData.can-share;
+            clicked => { DoneData.copy-card(); }
+        }
+        Btn {
+            text: Ui.tr("Save result card"); compact: true;
+            enabled: DoneData.can-share;
+            clicked => { DoneData.save-card(); }
+        }
+        Btn {
+            text: Ui.tr("Close"); compact: true;
+            clicked => { DoneData.show-preview = false; }
+        }
+    }
+}
+
+component SkipEntry inherits Rectangle {
+    in property <SkipRow> item;
+    in property <int> index;
+    private property <bool> active: root.index == DoneData.skip-index;
+    height: 62px;
+    background: root.active ? Ui.soft : hit.has-hover ? Ui.bg : Ui.surface;
+    border-radius: 8px;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: Ui.teal;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.item.name + " · " + root.item.reason + " · " + root.item.advice;
+    accessible-action-default => { DoneData.skip-index = root.index; }
+    LabelText {
+        x: 13px; y: 8px; width: parent.width - 27px; height: 22px;
+        text: root.item.label; font-weight: 650; color: root.active ? Ui.teal : Ui.ink;
+    }
+    LabelText {
+        x: 13px; y: 31px; width: parent.width - 27px; height: 21px;
+        text: root.item.reason; color: Ui.muted; font-size: 13px;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { DoneData.skip-index = root.index; }
+    }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                DoneData.skip-index = root.index;
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component SkipInspector inherits Card {
+    private property <int> current: DoneData.skip-index;
+    private property <SkipRow> item: root.current >= 0 && root.current < DoneData.skip-rows.length
+        ? DoneData.skip-rows[root.current] : { label: "", name: "", reason: "", advice: "" };
+    changed current => { detail.content-y = 0px; }
+    LabelText {
+        x: 22px; y: 16px; height: 33px; width: parent.width - 190px;
+        text: Ui.tr("Skipped items") + "  ·  " + DoneData.skipped;
+        font-size: 23px; font-weight: 700;
+    }
+    if DoneData.skip-rows.length > 0 : LabelText {
+        x: parent.width - 172px; y: 16px; height: 33px; width: 149px;
+        text: (root.current + 1) + " / " + DoneData.skip-rows.length;
+        color: Ui.muted; horizontal-alignment: right;
+    }
+    Rectangle { y: 61px; width: parent.width - 44px; height: 1px; background: Ui.line; }
+    if DoneData.skip-rows.length == 0 : LabelText {
+        width: parent.width - 48px; height: 80px; horizontal-alignment: center; wrap: word-wrap;
+        text: Ui.tr("No item details were recorded. Scan again to check what remains.");
+    }
+    records := ListView {
+        x: 12px; y: 74px; width: parent.width * 0.38 - 22px; height: parent.height - self.y - 78px;
+        horizontal-scrollbar-policy: always-off;
+        for row[i] in DoneData.skip-rows : SkipEntry {
+            width: records.visible-width; item: row; index: i;
+        }
+    }
+    if DoneData.skip-rows.length > 0 : Rectangle {
+        x: parent.width * 0.38; y: 74px; height: records.height; width: 1px; background: Ui.line;
+    }
+    detail := ScrollView {
+        visible: DoneData.skip-rows.length > 0;
+        x: parent.width * 0.38 + 22px; y: 74px;
+        width: parent.width - self.x - 12px; height: records.height;
+        horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
+        content-height: advice.y + advice.height + 12px;
+        path := Text {
+            x: 0px; y: 8px; width: detail.visible-width - 18px;
+            height: self.preferred-height; text: root.item.name;
+            color: Ui.ink; font-size: 16px; font-weight: 650; wrap: char-wrap;
+        }
+        why := Text {
+            x: 0px; y: path.y + path.height + 25px; width: detail.visible-width - 18px;
+            height: self.preferred-height; text: Ui.tr("Why it was skipped");
+            color: Ui.amber; font-size: 15px; font-weight: 700; wrap: word-wrap;
+        }
+        reason := Text {
+            x: 0px; y: why.y + why.height + 6px; width: detail.visible-width - 18px;
+            height: self.preferred-height; text: root.item.reason; color: Ui.ink;
+            font-size: 15px; wrap: word-wrap;
+        }
+        action := Text {
+            x: 0px; y: reason.y + reason.height + 23px; width: detail.visible-width - 18px;
+            height: self.preferred-height; text: Ui.tr("What you can do");
+            color: Ui.teal; font-size: 15px; font-weight: 700; wrap: word-wrap;
+        }
+        advice := Text {
+            x: 0px; y: action.y + action.height + 6px; width: detail.visible-width - 18px;
+            height: self.preferred-height; text: root.item.advice; color: Ui.ink;
+            font-size: 15px; wrap: word-wrap;
+        }
+    }
+    Rectangle { width: parent.width - 44px; height: 1px; y: parent.height - 65px; background: Ui.line; }
+    HorizontalLayout {
+        width: parent.width - 44px; height: 34px; y: parent.height - 50px;
+        spacing: 9px; alignment: end;
+        Btn {
+            text: Ui.tr("Scan again"); compact: true;
+            clicked => { DoneData.scan-again(); }
+        }
+        Btn {
+            text: Ui.tr("Close"); compact: true; primary: true;
+            clicked => { DoneData.show-skips = false; }
+        }
+    }
+}
+
+export component DonePage inherits Rectangle {
+    LabelText {
+        x: 0px; y: 0px; width: parent.width; height: 42px;
+        font-weight: 750; font-size: 30px; color: Ui.ink;
+        text: Ui.tr("Cleanup results");
+    }
+    Rectangle {
+        x: 0px; y: 48px; width: parent.width; height: parent.height - self.y;
+        if !DoneData.show-preview && !DoneData.show-details && !DoneData.show-skips : Summary {
+            short: parent.height < 485px;
+            width: min(552px, parent.width); height: self.short ? 390px : 475px;
+        }
+        if DoneData.show-details && !DoneData.show-preview && !DoneData.show-skips : Details {
+            width: min(690px, parent.width);
+            height: min(parent.height, DoneData.messages == "" ? 327px : 520px);
+        }
+        if DoneData.show-skips && !DoneData.show-preview : SkipInspector {
+            width: min(980px, parent.width); height: min(565px, parent.height);
+        }
+        if DoneData.show-preview : Preview {
+            paper-width: min(820px, parent.width - 32px, (parent.height - 112px) * 1200 / 620);
+            width: min(parent.width, max(660px, self.paper-width + 32px));
+        }
+    }
+}

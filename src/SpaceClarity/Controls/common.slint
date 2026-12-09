@@ -1,0 +1,107 @@
+import { Palette } from "std-widgets.slint";
+
+export global Ui {
+    in-out property <int> revision;
+    pure callback translate(string) -> string;
+    public pure function tr(value: string) -> string {
+        if revision < 0 { return value; }
+        return translate(value);
+    }
+    in-out property <int> theme: 0;
+    out property <bool> dark: theme == 1;
+    public function apply-theme(mode: int) {
+        theme = mode;
+        Palette.color-scheme = mode == 1 ? ColorScheme.dark : ColorScheme.light;
+    }
+    out property <color> ink: dark ? #eaf5f3 : #17383a;
+    out property <color> muted: dark ? #aec5c3 : #577171;
+    out property <color> teal: dark ? #66e1ca : #08776d;
+    out property <color> line: dark ? #34484c : #dbe6e3;
+    out property <color> bg: dark ? #0e191c : #f5f8f7;
+    out property <color> surface: dark ? #19272b : #fff;
+    out property <color> soft: dark ? #203f3e : #e7f5f1;
+    out property <color> stripe: dark ? #1d2d31 : #f8faf9;
+    out property <color> strong: #17383a;
+    out property <color> accent: #08776d;
+    out property <color> amber: dark ? #ffc572 : #a3660c;
+    out property <color> red: dark ? #ff9f95 : #b84343;
+    out property <color> warning: dark ? #44341d : #fff2db;
+    out property <color> danger-bg: dark ? #482929 : #ffeded;
+    out property <color> success-bg: dark ? #173b32 : #e7f5f1;
+
+}
+
+export component AppLogo inherits Image {
+    source: @image-url("../../../assets/logo.svg");
+}
+
+export component LabelText inherits Text {
+    color: Ui.ink;
+    font-size: 14px;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component Card inherits Rectangle {
+    background: Ui.surface;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: Ui.line;
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> compact;
+    in property <bool> flat;
+    in property <bool> navigation;
+    out property <length> label-width: measure.preferred-width;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <image> icon;
+    in property <bool> has-icon;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if self.enabled { self.clicked(); } }
+    forward-focus: focus;
+    private property <color> base: danger ? #b84343 : primary ? Ui.accent : navigation ? (Ui.dark ? Ui.soft : #f1f8f6) : selected ? Ui.soft : flat ? transparent : Ui.surface;
+    private property <length> pad: compact ? 14px : 20px;
+    preferred-width: measure.preferred-width + 2 * pad + (has-icon ? 26px : 0px);
+    min-width: 32px;
+    horizontal-stretch: 0;
+    height: compact ? 34px : 44px;
+    border-radius: navigation ? 10px : compact ? 8px : 11px;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? #49b7a5 : navigation && !primary ? (hit.has-hover ? #74b6a9 : Ui.dark ? #365650 : #c9e1db) : primary || danger || flat || selected ? transparent : Ui.line;
+    opacity: enabled ? 1 : 0.48;
+    background: !enabled ? base : hit.pressed ? base.darker(0.17) : hit.has-hover ? (Ui.dark && !primary && !danger ? (flat ? Ui.soft : base.brighter(0.18)) : navigation && !primary ? #dbf1eb : flat ? #e2f1ed : base.darker(0.06)) : base;
+    animate background { duration: 105ms; }
+    measure := Text { visible: false; text: root.text; font-size: root.compact ? 13px : 15px; font-weight: 600; }
+    if root.has-icon : Image {
+        x: max(6px, (parent.width - measure.preferred-width - 26px)/2);
+        colorize: root.navigation ? (root.primary ? white : Ui.teal) : transparent;
+        width: 18px; height: 18px; source: root.icon;
+    }
+    LabelText {
+        x: root.has-icon ? 26px : 0;
+        width: parent.width - self.x;
+        height: 100%; horizontal-alignment: center;
+        text: root.text; font-size: root.compact ? 13px : 15px; font-weight: 600;
+        color: root.primary || root.danger ? white : root.navigation ? (Ui.dark ? Ui.ink : #185750) : root.selected ? Ui.teal : Ui.ink;
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}

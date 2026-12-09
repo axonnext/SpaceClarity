@@ -1,0 +1,542 @@
+import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+
+export struct ActivityRow {
+    title: string, detail: string, value: string, before: string, after: string,
+    counts: string, fraction: float, partial: bool,
+}
+
+export struct ActivityIssue {
+    title: string, location: string, reason: string, detail: string, copyable: bool,
+}
+
+export global ActivityData {
+    in-out property <bool> show-issues;
+    in-out property <[ActivityIssue]> issues;
+    in-out property <string> issue-query;
+    in-out property <int> issue-scope;
+    in-out property <int> issue-index;
+    in-out property <string> issue-summary;
+    callback inspect(int);
+    callback issue-filter(int, string);
+    callback copy-path(string);
+    in-out property <bool> monitoring;
+    in-out property <bool> tracking;
+    in-out property <bool> blocked;
+    in-out property <bool> waiting;
+    in-out property <bool> has-data;
+    in-out property <bool> partial;
+    in-out property <string> label;
+    in-out property <string> status;
+    in-out property <string> hint;
+    in-out property <string> footer;
+    in-out property <string> action-text;
+    in-out property <string> context;
+    in-out property <string> interval;
+    in-out property <string> folder-interval;
+    in-out property <bool> folders-ready;
+    in-out property <int> history-index;
+    in-out property <int> history-count;
+    in-out property <[ActivityRow]> metrics;
+    in-out property <[ActivityRow]> folders;
+    in-out property <[ActivityRow]> processes;
+    in-out property <string> installer-path;
+    in-out property <bool> demo-installer;
+    in-out property <bool> installer-busy;
+    in-out property <int> step;
+    in-out property <bool> can-choose;
+    callback installer-action(string);
+    callback primary-action(int);
+    callback secondary-action(int);
+    callback history(int);
+}
+
+// Shared pointer, keyboard and accessibility target for each warning.
+component InspectHit inherits Rectangle {
+    in property <string> description;
+    in property <bool> chosen;
+    callback activate();
+    border-radius: 8px;
+    background: chosen ? Ui.soft : hit.has-hover ? (Ui.dark ? #69dfc720 : #08776d0c) : transparent;
+    border-color: Ui.teal;
+    border-width: keys.has-focus ? 1px : 0px;
+    accessible-role: button;
+    accessible-label: description;
+    accessible-action-default => { root.activate(); }
+    forward-focus: keys;
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activate(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    @children
+}
+
+component InspectFolder inherits InspectHit {
+    in property <ActivityRow> entry;
+    in property <int> index;
+    description: entry.title + "  " + entry.detail + "  " + entry.value + "  " + Ui.tr("View details");
+    activate => { ActivityData.inspect(root.index); }
+    LabelText {
+        x: parent.width - 26px; width: 20px; height: parent.height;
+        font-size: 19px; font-weight: 700; text: "›"; color: Ui.teal;
+        horizontal-alignment: center;
+    }
+}
+
+component Metric inherits Card {
+    in property <ActivityRow> entry;
+    in property <bool> emphasis;
+    horizontal-stretch: 1;
+    background: root.emphasis ? Ui.strong : Ui.surface;
+    border-color: root.emphasis ? Ui.strong : Ui.line;
+    LabelText {
+        x: 17px; width: parent.width - 34px; y: 7px; height: 20px;
+        font-size: 13px; color: root.emphasis ? #c6e8df : Ui.muted;
+        text: root.entry.title;
+    }
+    LabelText {
+        x: 16px; width: parent.width - 32px; y: 21px; height: 39px;
+        color: root.emphasis ? white : Ui.ink;
+        font-family: "SpaceClarity Display"; font-size: 24px; font-weight: 700;
+        text: root.entry.value;
+    }
+    LabelText {
+        x: 17px; width: parent.width - 34px; y: 55px; height: 19px;
+        color: root.emphasis ? #c6e8df : Ui.muted; font-size: 12px;
+        text: root.entry.detail;
+    }
+}
+
+component ActivityList inherits Card {
+    in property <bool> processes;
+    in property <[ActivityRow]> entries;
+    in property <string> title;
+    in property <string> stamp;
+    LabelText {
+        x: 16px; width: parent.width * 0.57; y: 9px; height: 27px;
+        text: root.title; font-size: 16px; font-weight: 700;
+    }
+    LabelText {
+        width: parent.width * 0.4 - 16px; x: parent.width - self.width - 16px; y: 9px; height: 27px;
+        text: root.stamp; color: Ui.muted; font-size: 12px; horizontal-alignment: right;
+    }
+    Rectangle { y: 44px; x: 1px; width: parent.width - 2px; height: 1px; background: Ui.line; }
+    list := ListView {
+        x: 2px; y: 46px; width: parent.width - 4px; height: parent.height - 55px;
+        horizontal-scrollbar-policy: always-off;
+        for item[i] in root.entries : Rectangle {
+            width: list.visible-width - (list.content-height > list.visible-height ? 14px : 0px); height: 60px;
+            LabelText {
+                x: 14px; width: parent.width - 154px; y: 5px; height: 22px;
+                font-weight: 600; text: item.title;
+            }
+            LabelText {
+                x: parent.width - 132px; width: item.partial ? 100px : 116px; y: 5px; height: 22px;
+                horizontal-alignment: right; font-weight: 650;
+                text: item.value; color: item.partial ? Ui.amber : Ui.teal;
+            }
+            LabelText {
+                x: 14px; width: parent.width - (item.partial ? 46px : 30px); y: 26px; height: 19px;
+                text: item.detail; color: item.partial ? Ui.amber : Ui.muted; font-size: 12px;
+            }
+            Rectangle {
+                x: 14px; width: parent.width - 30px; y: 49px; height: 4px;
+                background: Ui.dark ? Ui.line : Ui.bg; border-radius: 2px;
+                Rectangle {
+                    x: 0; width: parent.width * item.fraction; height: parent.height; border-radius: 2px;
+                    background: item.partial ? (Ui.dark ? Ui.amber : #d39b48)
+                        : root.processes ? (Ui.dark ? Ui.teal : #138878)
+                        : (Ui.dark ? #8fc1e6 : #6894b5);
+                }
+            }
+            if item.partial && !root.processes : InspectFolder { entry: item; index: i; }
+        }
+    }
+    if root.entries.length == 0 : LabelText {
+        x: 18px; width: parent.width - 36px; y: 48px; height: parent.height - 58px;
+        text: root.processes ? Ui.tr("No process writes measured.") :
+            ActivityData.folders-ready ? Ui.tr("No changes recorded.") : Ui.tr("Waiting for a folder comparison.");
+        color: Ui.muted; wrap: word-wrap; horizontal-alignment: center;
+    }
+}
+
+component Comparison inherits Card {
+    private property <bool> can-browse: ActivityData.history-count > 1;
+    LabelText {
+        x: 16px; width: root.can-browse ? parent.width - 244px : parent.width - 32px;
+        y: 8px; height: 30px; font-size: 15px; font-weight: 650;
+        text: ActivityData.context;
+    }
+    if root.can-browse : HorizontalLayout {
+        x: parent.width - 224px; width: 212px; y: 6px; height: 34px; spacing: 5px;
+        alignment: end;
+        Btn {
+            compact: true; flat: true; text: Ui.tr("Newer"); enabled: ActivityData.history-index > 0;
+            clicked => { ActivityData.history(-1); }
+        }
+        LabelText {
+            text: (ActivityData.history-index + 1) + " / " + ActivityData.history-count;
+            color: Ui.muted; font-size: 12px; horizontal-alignment: center;
+        }
+        Btn {
+            compact: true; flat: true; text: Ui.tr("Older");
+            enabled: ActivityData.history-index + 1 < ActivityData.history-count;
+            clicked => { ActivityData.history(1); }
+        }
+    }
+    Rectangle {
+        x: 1px; y: 46px; height: 28px; width: parent.width - 2px;
+        background: Ui.dark ? Ui.soft : #ecf3f1;
+        headings := Rectangle {
+            x: 0; width: locations.visible-width;
+            LabelText { x: 15px; width: parent.width * 0.31; font-size: 12px; color: Ui.muted; text: Ui.tr("Watched folder"); }
+            LabelText { x: parent.width * 0.33; width: 12%; font-size: 12px; color: Ui.muted; text: Ui.tr("Size before"); horizontal-alignment: right; }
+            LabelText { x: parent.width * 0.46; width: 12%; font-size: 12px; color: Ui.muted; text: Ui.tr("Size after"); horizontal-alignment: right; }
+            LabelText { x: parent.width * 0.59; width: 24%; font-size: 12px; color: Ui.muted; text: Ui.tr("Added / edited / removed"); horizontal-alignment: center; }
+            LabelText { x: parent.width * 0.83; width: parent.width * 0.17 - 16px; font-size: 12px; color: Ui.muted; text: Ui.tr("Change"); horizontal-alignment: right; }
+        }
+    }
+    locations := ListView {
+        x: 1px; width: parent.width - 2px; y: 74px; height: parent.height - 82px;
+        horizontal-scrollbar-policy: always-off;
+        for item[i] in ActivityData.folders : Rectangle {
+            width: locations.visible-width; height: 48px;
+            background: mod(i, 2) == 0 ? Ui.surface : (Ui.dark ? Ui.stripe : #f9fbfa);
+            LabelText { x: 15px; width: parent.width * 0.33 - 20px; y: 3px; height: 22px; font-weight: 600; text: item.title; }
+            LabelText {
+                x: 15px; width: parent.width * 0.33 - 20px; y: 24px; height: 19px;
+                color: item.partial ? Ui.amber : Ui.muted; text: item.detail; font-size: 12px;
+            }
+            LabelText { x: parent.width * 0.33; width: 12%; text: item.before; horizontal-alignment: right; font-size: 13px; }
+            LabelText { x: parent.width * 0.46; width: 12%; text: item.after; horizontal-alignment: right; font-size: 13px; }
+            LabelText { x: parent.width * 0.59; width: 24%; text: item.counts; horizontal-alignment: center; color: Ui.muted; font-size: 13px; }
+            LabelText {
+                x: parent.width * 0.83; width: parent.width * 0.17 - (item.partial ? 45px : 16px); horizontal-alignment: right;
+                color: item.partial ? Ui.amber : Ui.teal; font-weight: 650; text: item.value;
+            }
+            if item.partial : InspectFolder {
+                x: 0px; width: parent.width - (locations.content-height > locations.visible-height ? 14px : 0px);
+                entry: item; index: i;
+            }
+        }
+    }
+    if ActivityData.folders.length == 0 : LabelText {
+        y: 74px; height: parent.height - self.y; text: Ui.tr("No folder totals available.");
+        horizontal-alignment: center; color: Ui.muted;
+    }
+}
+
+component Guide inherits Card {
+    in property <int> number;
+    in property <bool> current;
+    border-color: root.current ? Ui.teal : Ui.line;
+    in property <string> title;
+    in property <string> body;
+    horizontal-stretch: 1;
+    Rectangle {
+        x: 19px; y: 18px; width: 34px; height: 34px; border-radius: 17px; background: root.current ? Ui.accent : Ui.soft;
+        LabelText { text: root.number; font-size: 15px; font-weight: 700; color: root.current ? white : Ui.teal; }
+    }
+    LabelText {
+        x: 19px; width: parent.width - 38px; y: 60px; height: 28px;
+        font-size: 17px; font-weight: 700; text: root.title;
+    }
+    LabelText {
+        x: 19px; width: parent.width - 38px; y: 92px; height: parent.height - 105px;
+        color: Ui.muted; wrap: word-wrap; vertical-alignment: top; text: root.body;
+    }
+}
+
+component InstallerBar inherits Card {
+    private property <bool> selected: ActivityData.installer-path != "";
+    border-radius: 11px;
+    height: 58px;
+    Image {
+        x: 15px; width: 22px; height: 22px;
+        source: @image-url("../Controls/map-folder.svg");
+    }
+    if !root.selected : LabelText {
+        x: 49px; height: 50px; width: choose.x - 62px;
+        color: Ui.muted; font-size: 13px; wrap: word-wrap;
+        text: ActivityData.demo-installer ? Ui.tr("This demo simulates setup without running a program.") :
+            Ui.tr("Choose a local .exe or .msi installer.");
+    }
+    if root.selected : LineEdit {
+        x: 47px; height: 34px; width: (clear.visible ? clear.x : choose.x) - 58px;
+        read-only: true; text: ActivityData.installer-path;
+        accessible-label: Ui.tr("Installer file") + " " + ActivityData.installer-path;
+    }
+    clear := Btn {
+        visible: root.selected && !ActivityData.tracking;
+        enabled: self.visible && ActivityData.can-choose;
+        x: choose.x - self.width - 8px;
+        width: min(self.preferred-width, 165px); compact: true; flat: true;
+        text: Ui.tr("Clear selection");
+        clicked => { ActivityData.installer-action("clear"); }
+    }
+    choose := Btn {
+        x: parent.width - self.width - 12px;
+        width: min(self.preferred-width, parent.width * 0.29); compact: true;
+        primary: !root.selected;
+        enabled: ActivityData.tracking ? ActivityData.step < 3 : ActivityData.can-choose;
+        text: ActivityData.tracking ? ActivityData.action-text : Ui.tr("Choose installer");
+        clicked => {
+            if (ActivityData.tracking) { ActivityData.secondary-action(6); }
+            else { ActivityData.installer-action("choose"); }
+        }
+    }
+}
+
+component ActivityOverview inherits Rectangle {
+    in property <int> section;
+    private property <bool> tracker: root.section == 6;
+    private property <length> bottom: ActivityData.partial ? 51px : 32px;
+    private property <bool> show-installer: root.tracker && (!root.active || ActivityData.installer-path != "");
+    private property <length> content-y: root.show-installer ? 151px : 82px;
+    private property <bool> active: root.tracker ? ActivityData.tracking : ActivityData.monitoring;
+    private property <bool> extra: !root.tracker && !root.active && ActivityData.has-data;
+    heading := LabelText {
+        x: 0px; y: 0px; height: 37px; width: min(self.preferred-width + 3px, root.width * 0.32);
+        text: root.tracker ? Ui.tr("Install tracker") : Ui.tr("Live monitor"); font-size: 26px; font-weight: 700;
+    }
+    Rectangle {
+        x: heading.width + 13px; y: 5px; height: 26px;
+        width: max(0px, min(status.preferred-width + (ActivityData.partial ? 47px : 30px), main.x - self.x - 12px - (root.extra ? 106px : root.tracker && !root.active ? field.width + 12px : 0px)));
+        border-radius: 13px; background: ActivityData.partial ? (Ui.dark ? Ui.warning : #fff0d8)
+            : root.active ? Ui.soft : (Ui.dark ? Ui.stripe : #e9efed);
+        Rectangle { x: 10px; width: 7px; height: 7px; border-radius: 4px; background: ActivityData.partial ? Ui.amber : root.active ? Ui.teal : Ui.muted; }
+        status := LabelText {
+            x: 22px; width: max(0px, parent.width - (ActivityData.partial ? 43px : 27px)); height: 26px; font-size: 12px; font-weight: 600;
+            color: ActivityData.partial ? Ui.amber : root.active ? Ui.teal : Ui.muted; text: ActivityData.status;
+        }
+        if ActivityData.partial : InspectHit {
+            description: ActivityData.status + "  " + Ui.tr("View details");
+            activate => { ActivityData.inspect(-1); }
+            border-radius: 13px;
+            LabelText {
+                x: parent.width - 18px; width: 12px; height: parent.height;
+                text: "›"; font-size: 16px; font-weight: 700; color: Ui.amber;
+            }
+        }
+    }
+    main := Btn {
+        x: parent.width - self.width; y: 1px; width: min(self.preferred-width, root.width * 0.25);
+        compact: true; primary: !root.active;
+        visible: !root.tracker || !root.active;
+        text: ActivityData.action-text;
+        enabled: self.visible && !ActivityData.blocked && !ActivityData.waiting &&
+            (!root.tracker || ActivityData.installer-path != "");
+        clicked => { ActivityData.primary-action(root.section); }
+    }
+    field := LineEdit {
+        x: main.x - self.width - 10px; y: 1px; width: min(237px, root.width * 0.27); height: 34px;
+        visible: root.tracker && !root.active; enabled: self.visible && !ActivityData.blocked;
+        text <=> ActivityData.label; placeholder-text: Ui.tr("Installation name (optional)");
+    }
+    if root.extra : Btn {
+        x: main.x - self.width - 8px; y: 1px; width: min(self.preferred-width, 97px); compact: true;
+        text: Ui.tr("Clear");
+        clicked => { ActivityData.secondary-action(root.section); }
+    }
+    LabelText {
+        x: 1px; y: 39px; width: parent.width - 2px; height: 36px;
+        text: ActivityData.hint; wrap: word-wrap; color: Ui.muted;
+    }
+    if root.show-installer : InstallerBar {
+        x: 0px; y: 80px; width: parent.width;
+    }
+    if !ActivityData.has-data : HorizontalLayout {
+        x: 0px; y: root.content-y + 4px; width: root.width; height: min(213px, root.height - self.y - 36px); spacing: 12px;
+        Guide {
+            number: 1; current: root.tracker && ActivityData.step == 1; title: root.tracker ? Ui.tr("Record a baseline") : Ui.tr("Start a session");
+            body: root.tracker ? Ui.tr("Choose a file, then press Start Tracking to record folder sizes.")
+                : Ui.tr("Check available space and see which processes are writing data.");
+        }
+        Guide {
+            number: 2; current: root.tracker && ActivityData.step == 2; title: root.tracker ? Ui.tr("Complete setup") : Ui.tr("Watch folders");
+            body: root.tracker ? Ui.tr("Follow the installer prompts. SpaceClarity waits for setup to close.")
+                : Ui.tr("Changes in AppData, ProgramData and Program Files are measured separately.");
+        }
+        Guide {
+            number: 3; current: root.tracker && ActivityData.step == 3; title: root.tracker ? Ui.tr("Compare changes") : Ui.tr("Stop at any time");
+            body: root.tracker ? Ui.tr("When setup ends, the comparison appears automatically.")
+                : Ui.tr("The latest readings stay on screen until you clear them or start a new session.");
+        }
+    }
+    if ActivityData.has-data : HorizontalLayout {
+        x: 0px; y: root.content-y; width: root.width; height: 81px; spacing: 12px;
+        for metric[i] in ActivityData.metrics : Metric { entry: metric; emphasis: i == 0; }
+    }
+    if ActivityData.has-data && root.tracker : Comparison {
+        x: 0px; y: root.content-y + 93px; width: parent.width; height: parent.height - self.y - root.bottom;
+    }
+    if ActivityData.has-data && !root.tracker : HorizontalLayout {
+        x: 0px; y: root.content-y + 93px; width: parent.width; height: parent.height - self.y - root.bottom; spacing: 12px;
+        ActivityList { processes: true; entries: ActivityData.processes; title: Ui.tr("Process writes"); stamp: ActivityData.interval; horizontal-stretch: 1; }
+        ActivityList { entries: ActivityData.folders; title: Ui.tr("Folder changes"); stamp: ActivityData.folder-interval; horizontal-stretch: 1; }
+    }
+    if ActivityData.partial : InspectHit {
+        x: 0px; y: parent.height - 43px; width: parent.width; height: 43px;
+        description: ActivityData.footer + "  " + Ui.tr("View details");
+        activate => { ActivityData.inspect(-1); }
+        background: Ui.warning; border-radius: 10px;
+        LabelText {
+            x: 14px; width: more.x - 26px; height: parent.height;
+            text: ActivityData.footer; color: Ui.amber; wrap: word-wrap; font-size: 13px;
+        }
+        more := LabelText {
+            width: min(self.preferred-width, parent.width * 0.35);
+            x: parent.width - self.width - 14px; height: parent.height;
+            text: Ui.tr("View details") + "   ›"; font-size: 14px; font-weight: 700; color: Ui.teal;
+        }
+    }
+    if !ActivityData.partial : LabelText {
+        x: 1px; y: parent.height - 29px; width: parent.width - 2px; height: 28px;
+        font-size: 12px; color: Ui.muted;
+        text: ActivityData.footer; wrap: word-wrap;
+    }
+}
+
+component MeasurementDetails inherits Rectangle {
+    in property <bool> tracker;
+    private property <int> scope: ActivityData.issue-scope;
+    private property <int> current: ActivityData.issue-index;
+    private property <string> query: ActivityData.issue-query;
+    private property <ActivityIssue> selected: current >= 0 && current < ActivityData.issues.length
+        ? ActivityData.issues[current] : { title: "", location: "", reason: "", detail: "", copyable: false };
+    private property <length> left-width: root.width * 0.53;
+    changed current => { explanation.content-y = 0px; }
+    changed query => { entries.content-y = 0px; explanation.content-y = 0px; }
+    changed scope => { entries.content-y = 0px; explanation.content-y = 0px; }
+    LabelText {
+        x: 0px; y: 0px; height: 42px; width: back.x - 12px;
+        text: (root.tracker ? Ui.tr("Install tracker") : Ui.tr("Live monitor")) + "   ·   " + Ui.tr("Measurement details");
+        font-size: 23px; font-weight: 700;
+    }
+    back := Btn {
+        x: parent.width - self.width; y: 3px; width: self.preferred-width;
+        compact: true; primary: true;
+        text: root.tracker ? Ui.tr("Back to tracker") : Ui.tr("Back to monitor");
+        clicked => { ActivityData.show-issues = false; }
+    }
+    LabelText {
+        x: 1px; y: 41px; height: 32px; width: showing.x - 16px;
+        text: ActivityData.issue-summary; color: Ui.muted; font-size: 13px;
+    }
+    showing := LabelText {
+        x: root.width - self.width; width: min(self.preferred-width, root.width * 0.3); y: 41px; height: 32px;
+        text: Ui.tr("Showing") + "  " + ActivityData.issues.length;
+        font-size: 13px; font-weight: 600; color: Ui.teal;
+    }
+    if !root.tracker && root.scope != 3 : Card {
+        x: 0px; y: 79px; width: root.left-width; height: 42px; border-radius: 11px;
+        for label[i] in [Ui.tr("All issues"), Ui.tr("Process writes"), Ui.tr("Folder changes")] : Btn {
+            x: 4px + i * (parent.width - 8px) / 3; y: 4px; width: (parent.width - 8px) / 3;
+            flat: true; compact: true; text: label; selected: root.scope == i;
+            clicked => { ActivityData.issue-filter(i, root.query); }
+        }
+    }
+    if root.scope == 3 : Btn {
+        x: 0px; y: 83px; compact: true; width: max(152px, self.preferred-width);
+        text: Ui.tr("Show all issues"); selected: true;
+        clicked => { ActivityData.issue-filter(0, ""); }
+    }
+    LineEdit {
+        x: root.tracker && root.scope != 3 ? 0px : root.left-width + 14px;
+        y: 81px; height: 38px; width: root.width - self.x;
+        placeholder-text: Ui.tr("Search names, paths or reasons");
+        text <=> ActivityData.issue-query;
+        edited(q) => { ActivityData.issue-filter(root.scope, q); }
+    }
+    left := Card {
+        x: 0px; y: 133px; width: root.left-width;
+        height: root.height - self.y - (root.tracker ? 0px : 34px);
+        entries := ListView {
+            x: 11px; y: 11px; width: parent.width - 22px; height: parent.height - 22px;
+            horizontal-scrollbar-policy: always-off;
+            for issue[i] in ActivityData.issues : InspectHit {
+                width: entries.visible-width - (entries.content-height > entries.visible-height ? 14px : 0px);
+                height: 83px;
+                chosen: root.current == i;
+                description: issue.title + "  " + issue.location + "  " + issue.reason;
+                activate => { ActivityData.issue-index = i; }
+                LabelText {
+                    x: 13px; y: 6px; width: parent.width - 26px; height: 25px;
+                    text: issue.title; font-weight: 700; color: root.current == i ? Ui.teal : Ui.ink;
+                }
+                LabelText {
+                    x: 13px; y: 30px; width: parent.width - 26px; height: 22px;
+                    text: issue.location == "" ? issue.reason : issue.location;
+                    font-size: 13px;
+                }
+                LabelText {
+                    x: 13px; y: 52px; width: parent.width - 26px; height: 22px;
+                    text: issue.location == "" ? issue.detail : issue.reason;
+                    font-size: 13px; color: Ui.muted;
+                }
+            }
+        }
+        if ActivityData.issues.length == 0 : LabelText {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            horizontal-alignment: center; text: Ui.tr("No matching entries"); color: Ui.muted;
+        }
+    }
+    Card {
+        x: left.width + 14px; width: root.width - self.x; y: left.y; height: left.height;
+        LabelText {
+            x: 19px; y: 13px; width: parent.width - 38px; height: 35px;
+            text: Ui.tr("Location and reason"); font-size: 18px; font-weight: 700;
+        }
+        Rectangle { width: parent.width - 38px; y: 59px; height: 1px; background: Ui.line; }
+        explanation := ScrollView {
+            x: 19px; y: 74px; width: parent.width - 32px;
+            height: max(1px, parent.height - self.y - (root.selected.copyable ? 67px : 15px));
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, note.y + note.height + 8px);
+            name := Text {
+                x: 0px; y: 0px; width: explanation.visible-width - 16px; height: self.preferred-height;
+                text: root.selected.title; color: Ui.teal; wrap: char-wrap; font-size: 17px; font-weight: 700;
+            }
+            path := Text {
+                x: 0px; y: name.height + 12px; width: name.width; height: root.selected.location == "" ? 0px : self.preferred-height;
+                text: root.selected.location; font-size: 14px; color: Ui.ink; wrap: char-wrap;
+            }
+            cause := Text {
+                x: 0px; y: path.y + path.height + (path.height > 0px ? 16px : 0px);
+                width: name.width; height: self.preferred-height;
+                text: root.selected.reason; font-size: 14px; font-weight: 600; color: Ui.amber; wrap: word-wrap;
+            }
+            note := Text {
+                x: 0px; y: cause.y + cause.height + 13px; width: name.width; height: self.preferred-height;
+                text: root.selected.detail; font-size: 14px; color: Ui.muted; wrap: word-wrap;
+            }
+        }
+        if root.selected.copyable : Btn {
+            x: 18px; y: parent.height - 52px; compact: true; width: self.preferred-width;
+            text: Ui.tr("Copy path"); clicked => { ActivityData.copy-path(root.selected.location); }
+        }
+    }
+    if !root.tracker : LabelText {
+        x: 1px; y: parent.height - 32px; width: parent.width - 2px; height: 32px;
+        color: Ui.muted; font-size: 12px; wrap: word-wrap;
+        text: Ui.tr("Details captured when opened. Reopen to see the latest reading.");
+    }
+}
+
+export component ActivityPage inherits Rectangle {
+    in property <int> section;
+    background: Ui.bg;
+    if !ActivityData.show-issues : ActivityOverview { section: root.section; }
+    if ActivityData.show-issues : MeasurementDetails { tracker: root.section == 6; }
+}

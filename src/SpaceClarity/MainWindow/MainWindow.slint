@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { TimelinePage } from "timeline.slint";
+import { PlannerPage } from "planner.slint";
+import { FootprintPage } from "footprint.slint";
+import { ActivityPage, ActivityData } from "activity.slint";
+export { ActivityData, ActivityRow, ActivityIssue } from "activity.slint";
+export { TimelineData, TimelineRow, TimelinePoint } from "timeline.slint";
+export { PlannerData, PlanCandidate, PlanDrive } from "planner.slint";
+export { FootprintData, FootprintApp, FootprintPart, FootprintIssue } from "footprint.slint";
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { ProgressPage } from "progress.slint";
+import { DonePage } from "done.slint";
+export { ProgressData, ProgressRow } from "progress.slint";
+export { DoneData, SkipRow } from "done.slint";
+import "../../../assets/spaceclarity-display.ttf";
+import "../../../assets/interface.otf";
+import { Ui, Btn, Card, LabelText, AppLogo } from "../Controls/common.slint";
+import { HomePage } from "home.slint";
+import { CleanupPage, CleanupConfirm, CleanupData } from "cleanup.slint";
+import { MapPage, MapData } from "map.slint";
+import { SettingsPage, SettingsData } from "settings.slint";
+import { ReportsPage, ReportsData } from "reports.slint";
+export { Ui } from "../Controls/common.slint";
+export { Drives, Capacity } from "home.slint";
+export { CleanupData, CleanupRow, ConfirmRow } from "cleanup.slint";
+export { MapData, MapDrive, MapFolder, MapFile, MapDetail } from "map.slint";
+export { ReportsData, ReportRow } from "reports.slint";
+export { SettingsData } from "settings.slint";
+
+// Keep text visible as the window narrows or a translation needs more room.
+component NavButton inherits Btn {
+    in property <length> allowance;
+    in property <length> label-limit;
+    out property <length> label-size: self.visible ? self.label-width : 0px;
+    width: self.visible ? min(self.label-width, self.label-limit) + self.allowance : 0px;
+    height: 38px;
+    compact: true;
+    navigation: true;
+    has-icon: self.allowance >= 40px;
+    primary: self.selected;
+}
+
+// A successful save has a separate lifetime from warnings and errors.
+// Keep focus inside this overlay, even if a text field was active before it.
+component ReportSaved inherits FocusScope {
+    in property <string> path;
+    callback dismiss();
+    init => { close-button.focus(); }
+    changed path => { location.content-y = 0px; }
+    key-pressed(event) => {
+        if event.text == Key.Escape || event.text == "\n" || event.text == " " {
+            root.dismiss();
+        } else if event.text == Key.DownArrow {
+            location.content-y = max(min(0px, location.visible-height - location.content-height), location.content-y - 36px);
+        } else if event.text == Key.UpArrow {
+            location.content-y = min(0px, location.content-y + 36px);
+        } else if event.text == Key.Tab {
+            close-button.focus();
+        }
+        return accept;
+    }
+    Rectangle { background: #0f2a2f66; }
+    TouchArea {
+        clicked => { close-button.focus(); }
+        scroll-event(event) => { return accept; }
+    }
+    Card {
+        width: min(536px, root.width - 48px); height: 256px;
+        Rectangle {
+            x: 24px; y: 22px; width: 42px; height: 42px;
+            background: Ui.soft; border-radius: 21px;
+            Image { width: 24px; height: 24px; source: @image-url("../Controls/done-check.svg"); }
+        }
+        LabelText {
+            x: 80px; y: 21px; height: 44px; width: parent.width - 104px;
+            text: Ui.tr("Report saved"); font-size: 23px; font-weight: 700;
+        }
+        Rectangle {
+            x: 24px; y: 82px; width: parent.width - 48px; height: 88px;
+            background: Ui.bg; border-radius: 10px;
+            location := ScrollView {
+                x: 14px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, full-path.height);
+                full-path := Text {
+                    x: 0px; y: max(0px, (location.visible-height - self.height) / 2);
+                    width: location.visible-width - 16px; height: self.preferred-height;
+                    text: root.path; color: Ui.ink; wrap: char-wrap; font-size: 14px;
+                }
+            }
+        }
+        close-button := Btn {
+            x: parent.width - self.width - 24px; y: 189px;
+            width: max(132px, self.preferred-width); primary: true;
+            text: Ui.tr("Close"); clicked => { root.dismiss(); }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: ReportsData.standalone ? Ui.tr("View reports") + " — SpaceClarity" : "SpaceClarity";
+    icon: @image-url("../../../assets/logo.png");
+    preferred-width: 1120px; preferred-height: 760px;
+    min-width: 880px; min-height: 620px; background: Ui.bg;
+    default-font-size: 14px;
+    in-out property <int> page;
+    in-out property <bool> demo;
+    in-out property <bool> busy;
+    in-out property <bool> scanned;
+    in-out property <bool> recycle-downloads;
+    in-out property <string> notice;
+    in-out property <string> saved-report-path;
+    out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !CleanupData.confirming;
+    changed saved-report-path => { if root.saved-report-path == "" { keys.focus(); } }
+    in-out property <string> safe;
+    in-out property <string> review;
+    in-out property <string> version;
+    callback scan();
+    callback navigate(int);
+    in-out property <int> section: 0;
+    callback tool(int);
+    callback quit();
+    callback copy-text(string);
+    callback language-changed();
+    callback escape();
+    callback open-help();
+    in-out property <string> licence;
+    callback open-licence();
+    private property <bool> nav-enabled: !busy && !MapData.busy && !CleanupData.confirming;
+    forward-focus: keys;
+    Rectangle {
+        width: 100%; height: 100%;
+        bar := Rectangle {
+            y: 0; height: 67px; background: Ui.surface;
+            Rectangle { height: 1px; y: parent.height - 1px; background: Ui.line; }
+            AppLogo { x: 24px; width: 32px; height: 32px; }
+            brand := Text { x: 66px; text: "SpaceClarity"; color: Ui.ink; font-size: 21px; font-family: "SpaceClarity Display"; font-weight: 800; }
+            if root.demo && !ReportsData.standalone && nav0.x > brand.x + brand.width + 170px : Rectangle {
+                x: brand.x + brand.width + 15px; height: 26px; width: badge.preferred-width + 20px; border-radius: 13px; background: Ui.soft;
+                badge := Text { text: Ui.tr("Demo session"); font-size: 12px; color: Ui.teal; font-weight: 600; }
+            }
+            private property <int> count: ReportsData.standalone ? (root.page == 2 ? 3 : 2) : (root.scanned ? 7 : 6);
+            private property <length> labels: nav0.label-size + nav1.label-size + nav2.label-size + nav3.label-size + insights.label-size + nav4.label-size + nav5.label-size;
+            private property <length> room: self.width - 240px - (self.count - 1) * 6px;
+            private property <length> extra: clamp((self.room - self.labels) / self.count, 12px, 50px);
+            private property <float> fit: min(1.0, (self.room - self.count * self.extra) / max(1px, self.labels));
+            nav0 := NavButton {
+                visible: !ReportsData.standalone;
+                x: nav1.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("Home"); icon: @image-url("../Controls/nav-home.svg");
+                selected: root.page == 0; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(0); }
+            }
+            nav1 := NavButton {
+                visible: root.scanned && !ReportsData.standalone;
+                x: nav2.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("Cleanup"); icon: @image-url("../Controls/nav-cleanup.svg");
+                selected: root.page == 1; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(1); }
+            }
+            nav2 := NavButton {
+                visible: !ReportsData.standalone || root.page == 2;
+                x: nav3.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("Disk Atlas"); icon: @image-url("../Controls/nav-map.svg");
+                selected: root.page == 2; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(2); }
+            }
+            nav3 := NavButton {
+                visible: true;
+                x: insights.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("Reports"); icon: @image-url("../Controls/nav-reports.svg");
+                selected: root.page == 3; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(3); }
+            }
+            insights := NavButton {
+                visible: !ReportsData.standalone;
+                x: nav4.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("Insights"); icon: @image-url("../Controls/nav-insights.svg");
+                selected: root.page == 8; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(8); }
+            }
+            nav4 := NavButton {
+                visible: !ReportsData.standalone;
+                x: nav5.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("Settings"); icon: @image-url("../Controls/nav-settings.svg");
+                selected: root.page == 4; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(4); }
+            }
+            nav5 := NavButton {
+                visible: true;
+                x: parent.width - 24px - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("About"); icon: @image-url("../Controls/nav-about.svg");
+                selected: root.page == 5; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(5); }
+            }
+            if !ReportsData.standalone && (ActivityData.monitoring || ActivityData.tracking) : Rectangle {
+                x: insights.x + insights.width - 6px; y: insights.y - 2px;
+                width: 10px; height: 10px; border-radius: 5px; background: #10b68d;
+                border-color: Ui.surface; border-width: 2px;
+            }
+
+        }
+        if root.notice != "" : Rectangle {
+            y: bar.height; height: 52px; background: Ui.warning;
+            LabelText { x: 24px; width: parent.width - 160px; height: 46px; color: Ui.dark ? Ui.amber : #73490c; text: root.notice; wrap: word-wrap; }
+            Btn { width: self.preferred-width; x: parent.width - self.width - 24px; compact: true; flat: true; text: Ui.tr("Close"); clicked => { root.notice = ""; } }
+        }
+        body := Rectangle {
+            x: 24px; width: parent.width - 48px; y: bar.height + (root.notice == "" ? 16px : 68px); height: parent.height - self.y - 18px;
+            if root.page == 0 : HomePage { pending: SettingsData.hibernating; open-tool(id) => {root.tool(id);} }
+            if root.page == 8 : Rectangle {
+                Card {
+                    y: 0; width: 100%; height: 49px; border-radius: 13px;
+                    for name[i] in [Ui.tr("Rewind"),Ui.tr("Make room"),Ui.tr("Simulator"),Ui.tr("Regrowth"),Ui.tr("Forecast"),Ui.tr("Apps"),Ui.tr("Installs"),Ui.tr("Live activity")] : Btn {
+                        x: 6px + i * (parent.width - 12px) / 8;
+                        y: 6px; height: 37px; width: (parent.width - 12px) / 8;
+                        compact: true; flat: true; selected: root.section == i; text: name;
+                        clicked => {root.tool(i);}
+                    }
+                }
+                Rectangle {
+                    y: 66px; height: parent.height - self.y; width: 100%; clip: true;
+                    if root.section == 0 || root.section == 3 || root.section == 4 : TimelinePage { section: root.section; }
+                    if root.section == 1 || root.section == 2 : PlannerPage { section: root.section; }
+                    if root.section == 5 : FootprintPage {}
+                    if root.section == 6 || root.section == 7 : ActivityPage { section: root.section; }
+                }
+            }
+            if root.page == 6 : ProgressPage {}
+            if root.page == 7 : DonePage {}
+            if root.page == 1 : Rectangle {
+                HorizontalLayout {
+                    height: 54px; width: 100%; y: 0; spacing: 14px; alignment: start;
+                    Text { text: root.safe; font-size: 40px; font-weight: 800; font-family: "SpaceClarity Display"; color: Ui.ink; vertical-alignment: center; }
+                    LabelText { text: Ui.tr("safe to clean"); font-size: 21px; font-weight: 600; }
+                }
+                LabelText { y: 54px; x: 1px; width: parent.width - 24px; height: 24px; color: Ui.muted; text: root.review + " " + Ui.tr("is available for your review."); }
+                Btn { width: self.preferred-width; x: parent.width - self.width; y: 13px; text: Ui.tr("Make room"); clicked => {root.tool(1);} }
+                CleanupPage { pending: SettingsData.hibernating; y: 96px; height: parent.height - self.y; }
+            }
+            if root.page == 2 : MapPage {}
+            if root.page == 3 : ReportsPage {}
+            if root.page == 4 : SettingsPage { busy: root.busy; }
+            if root.page == 5 : Card {
+                width: 672px; height: 336px;
+                Rectangle {
+                    y: 25px; height: 30px;
+                    width: version-label.preferred-width + licence-link.width;
+                    version-label := Text {
+                        x: 0; color: Ui.muted; text: root.version + "  ·"; font-size: 15px;
+                    }
+                    licence-link := Rectangle {
+                        x: version-label.preferred-width;
+                        width: licence-text.preferred-width + 14px; height: 100%;
+                        accessible-role: button;
+                        accessible-label: root.licence;
+                        accessible-action-default => { root.open-licence(); }
+                        forward-focus: licence-keys;
+                        background: licence-hit.has-hover || licence-keys.has-focus ? Ui.soft : transparent;
+                        border-radius: 5px;
+                        border-width: licence-keys.has-focus ? 1px : 0px;
+                        border-color: Ui.teal;
+                        licence-text := Text {
+                            color: Ui.teal; text: root.licence; font-size: 15px; font-weight: 600;
+                        }
+                        Rectangle { y: 24px; width: licence-text.preferred-width; height: 1px; background: Ui.teal; }
+                        licence-hit := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-licence(); }
+                        }
+                        licence-keys := FocusScope {
+                            width: 0px;
+                            key-pressed(e) => {
+                                if e.text == " " || e.text == "\n" { root.open-licence(); return accept; }
+                                return reject;
+                            }
+                        }
+                    }
+                }
+                // GNU supplies red and black marks on one SVG sheet. Show the red mark
+                // on white in either theme, outside the licence link and its focus scope.
+                Rectangle {
+                    y: 59px; width: 132px; height: 68px;
+                    background: #fff; border-radius: 7px; clip: true;
+                    Image {
+                        x: 6px; y: 2px; width: 120px; height: 170px;
+                        image-fit: contain;
+                        source: @image-url("../../../assets/gpl-v3-logo.svg");
+                        accessible-label: "GNU GPLv3";
+                    }
+                }
+                Btn {
+                    y: 140px; width: self.preferred-width; primary: true;
+                    text: Ui.tr("Open help"); has-icon: true; icon: @image-url("../Controls/open-help.svg");
+                    clicked => { root.open-help(); }
+                }
+                Rectangle { y: 209px; width: parent.width - 64px; height: 1px; background: Ui.line; }
+                Rectangle {
+                    y: 216px; height: 112px; width: parent.width;
+                    Image {
+                        x: 19px; width: 68px; height: 68px;
+                        source: @image-url("../../../assets/rust-logo.svg");
+                        colorize: Ui.dark ? #fff : #161b21;
+                    }
+                    Text { x: 88px; text: "Rust"; font-size: 19px; font-weight: 700; color: Ui.ink; }
+                    Rectangle { x: 157px; width: 1px; height: 44px; background: Ui.line; }
+                    // The wordmark includes the name and transparent top and bottom margins.
+                    Image {
+                        x: 173px; width: 288px; height: 96px; image-fit: contain;
+                        source: @image-url("../../../assets/axon-next.png");
+                        accessible-label: "AXON Next";
+                    }
+                    Rectangle { x: 477px; width: 1px; height: 44px; background: Ui.line; }
+                    AboutSlint { x: 486px; width: 176px; height: 112px; }
+                }
+            }
+        }
+        if CleanupData.confirming : CleanupConfirm {}
+        if root.save-popup-visible : ReportSaved {
+            width: root.width; height: root.height;
+            path: root.saved-report-path;
+            dismiss => { root.saved-report-path = ""; }
+        }
+        // This keyboard target must never intercept the first pointer press
+        // after a dialog or setting has taken keyboard focus.
+        keys := FocusScope {
+            width: 0px; height: 0px;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.escape(); return accept; }
+                return reject;
+            }
+        }
+    }
+}

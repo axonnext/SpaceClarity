@@ -1,0 +1,1444 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+#[cfg(not(windows))]
+use std::fs::{Metadata, ReadDir};
+#[cfg(windows)]
+mod win;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+pub(crate) use win::verify_read_path;
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Folder {
+    pub path: String,
+    /// Sum of logical file lengths throughout this folder's subtree.
+    pub bytes: u64,
+    pub files: u64,
+    /// Already included in bytes/files. The chart separates these children
+    /// from files directly in the folder, even in a reopened report.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub grouped_bytes: u64,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub grouped_files: u64,
+}
+
+fn zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Coverage {
+    pub links: u64,
+    pub metadata: u64,
+    pub denied: u64,
+    pub busy: u64,
+    pub changed: u64,
+    pub cloud: u64,
+    pub other: u64,
+    pub compacted: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MapNote {
+    pub path: String,
+    pub reason: &'static str,
+    pub category: i32,
+    pub kind: &'static str,
+    pub os_error: Option<i32>,
+}
+
+// Display data only. No saved path or error message is sent to the Shell.
+// The codes are independent of the locale in use when the map was written.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct Unreadable {
+    path: String,
+    cause: u8,
+    kind: u8,
+    os_error: i32, // 0 when the directory record had no native error code.
+}
+
+// Stable identifiers in an AXON map. Directory enumeration errors may
+// only identify a containing folder, not the type of an unseen child.
+const FOLDER: u8 = 1;
+const FILE: u8 = 2;
+const DEVICE: u8 = 3;
+const ENTRY: u8 = 4;
+
+pub(crate) fn safe_display(name: &str) -> String {
+    name.replace(|c:char| c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'),"�")
+}
+
+impl Unreadable {
+    fn as_note(&self) -> Option<MapNote> {
+        let gap = Gap::decode(self.cause)?;
+        let kind = match self.kind {
+            FOLDER => "Folder",
+            FILE => "File",
+            DEVICE => "Device",
+            ENTRY => "Entry",
+            _ => return None,
+        };
+        if self.path.is_empty() {
+            return None;
+        }
+        Some(MapNote {
+            path: safe_display(&self.path),
+            reason: gap.reason(),
+            kind,
+            category: gap.category(),
+            os_error: (self.os_error != 0).then_some(self.os_error),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Notes {
+    errors: Vec<Unreadable>,
+    extra: Vec<MapNote>,
+}
+
+impl Notes {
+    fn info(&mut self, path: &Path, kind: &'static str, reason: &'static str) {
+        let name = path.to_string_lossy();
+        self.extra.push(MapNote {
+            path: safe_display(&name),
+            reason,
+            kind,
+            category: 0,
+            os_error: None,
+        });
+    }
+
+    fn issue(&mut self, path: &Path, gap: Gap, kind: u8, os_error: Option<i32>) {
+        let name = safe_display(&path.to_string_lossy());
+        self.errors.push(Unreadable {
+            path: name,
+            cause: gap as u8,
+            kind,
+            os_error: os_error.unwrap_or(0),
+        });
+    }
+
+    fn finish(self, map: &mut SpaceMap) -> Vec<MapNote> {
+        let mut live = Vec::with_capacity(self.errors.len() + self.extra.len());
+        live.extend(self.errors.iter().filter_map(Unreadable::as_note));
+        map.unreadable = self.errors;
+        live.extend(self.extra);
+        live
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+enum Gap {
+    Denied = 2,
+    Busy = 3,
+    Changed = 4,
+    Cloud = 5,
+    Other = 6,
+    Device = 7,
+    Unreadable = 8,
+}
+impl Gap {
+    fn decode(code: u8) -> Option<Self> {
+        Some(match code {
+            2 => Self::Denied,
+            3 => Self::Busy,
+            4 => Self::Changed,
+            5 => Self::Cloud,
+            6 => Self::Other,
+            7 => Self::Device,
+            8 => Self::Unreadable,
+            _ => return None,
+        })
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Cloud => "Cloud folder contents could not be verified locally.",
+            Self::Device => "Device entry with no readable file size.",
+            Self::Unreadable => "The file system could not provide a size.",
+            Self::Denied => "Windows denied access to this location.",
+            Self::Busy => "This location was in use.",
+            Self::Changed => "The entry changed during the scan.",
+            Self::Other => "The entry could not be read.",
+        }
+    }
+    fn category(self) -> i32 {
+        (self as i32).min(6)
+    }
+
+    fn counter(self, c: &mut Coverage) -> &mut u64 {
+        match self {
+            Self::Cloud => &mut c.cloud,
+            Self::Denied => &mut c.denied,
+            Self::Busy => &mut c.busy,
+            Self::Changed => &mut c.changed,
+            Self::Device | Self::Unreadable | Self::Other => &mut c.other,
+        }
+    }
+    fn from_io(e: &io::Error) -> Self {
+        if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) {
+            return Self::Busy;
+        }
+        match e.kind() {
+            io::ErrorKind::WouldBlock
+            | io::ErrorKind::ResourceBusy
+            | io::ErrorKind::Interrupted => Self::Busy,
+            io::ErrorKind::PermissionDenied if e.raw_os_error().is_some() => Self::Denied,
+            io::ErrorKind::PermissionDenied
+            | io::ErrorKind::NotFound
+            | io::ErrorKind::NotADirectory => Self::Changed,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+enum MapEntry {
+    Normal(Entry),
+    Reference(PathBuf),
+    Metadata(PathBuf, u64),
+    Unavailable(PathBuf, Gap),
+    #[cfg(not(windows))]
+    Failed(PathBuf, io::Error, bool),
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BigFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SpaceMap {
+    pub root: String,
+    pub bytes: u64,
+    pub files: u64,
+    #[serde(default)]
+    pub coverage: Coverage,
+    /// Unmeasured entries. Earlier reports also included links and omitted subtrees.
+    pub skipped: u64,
+    /// Older AXON reports have no flag. Keep them readable without guessing why they skipped files.
+    #[serde(default)]
+    pub truncated: bool,
+    pub folders: Vec<Folder>,
+    /// Full file index in descending size order. Older reports may contain only a prefix.
+    pub largest: Vec<BigFile>,
+    /// A second index into the same measured files, including in older reports.
+    /// These bytes are already part of the root total. Never a cleanup request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_files: Vec<BigFile>,
+    /// Windows capacity less available bytes at the end of a local drive scan.
+    /// The caller's quota may apply. Folder scans and older reports omit this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unreadable: Vec<Unreadable>,
+}
+
+// Interpret these names uniformly when viewing a Windows report on another OS.
+// In particular, a file with the same name inside a directory has no special status.
+fn drive_and_tail(path: &str) -> Option<(u8, &str)> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    match path.as_bytes() {
+        [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
+            Some((letter.to_ascii_uppercase(), &path[3..]))
+        }
+        _ => None,
+    }
+}
+
+fn drive_root(root: &str) -> Option<u8> {
+    let (drive, rest) = drive_and_tail(root)?;
+    rest.is_empty().then_some(drive)
+}
+
+const SYSTEM_NAMES: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
+
+fn system_index(root: &str, path: &str) -> Option<usize> {
+    let (letter, name) = drive_and_tail(path)?;
+    if drive_root(root)? != letter {
+        return None;
+    }
+    SYSTEM_NAMES
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case(name))
+}
+
+pub(crate) fn system_file(root: &str, path: &str) -> bool {
+    system_index(root, path).is_some()
+}
+
+impl SpaceMap {
+    fn record_system_file(&mut self, path: &str, bytes: u64) {
+        let Some(index) = system_index(&self.root, path) else {
+            return;
+        };
+        if !self
+            .system_files
+            .iter()
+            .any(|file| system_index(&self.root, &file.path) == Some(index))
+        {
+            self.system_files.push(BigFile {
+                path: path.to_owned(),
+                bytes,
+            });
+        }
+    }
+
+    // Saved maps can arrive from another computer. Reject inconsistent additions
+    // before presenting them as a separate slice. Never query a saved drive.
+    pub(crate) fn valid_drive_summary(&self) -> bool {
+        if self.used_bytes.is_some() && drive_root(&self.root).is_none() {
+            return false;
+        }
+        if self.system_files.len() > SYSTEM_NAMES.len()
+            || self.system_files.len() as u64 > self.files
+        {
+            return false;
+        }
+        let mut seen = [false; SYSTEM_NAMES.len()];
+        let mut remaining = self.bytes;
+        for item in &self.system_files {
+            let Some(i) = system_index(&self.root, &item.path) else {
+                return false;
+            };
+            if seen[i] || item.bytes > remaining {
+                return false;
+            }
+            seen[i] = true;
+            remaining -= item.bytes;
+        }
+        true
+    }
+
+    fn gap(&mut self, notes: &mut Notes, path: &Path, gap: Gap, kind: u8, os_error: Option<i32>) {
+        self.skipped += 1;
+        *gap.counter(&mut self.coverage) += 1;
+        notes.issue(path, gap, kind, os_error);
+    }
+
+    pub(crate) fn saved_notes(&self) -> Vec<MapNote> {
+        // Ignore imported codes that do not correspond to the report's
+        // counters. Never manufacture a path to fill in a missing record.
+        let mut counts = self.coverage.clone();
+        let mut result = Vec::new();
+        for row in &self.unreadable {
+            if result.len() as u64 >= self.skipped {
+                break;
+            }
+            let Some(gap) = Gap::decode(row.cause) else {
+                continue;
+            };
+            let count = gap.counter(&mut counts);
+            if *count == 0 {
+                continue;
+            }
+            if let Some(note) = row.as_note() {
+                *count -= 1;
+                result.push(note);
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+impl SpaceMap {
+    fn children(&self, path: &Path) -> Vec<&Folder> {
+        let mut children: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|folder| Path::new(&folder.path).parent() == Some(path))
+            .collect();
+        children.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+        children
+    }
+}
+
+#[cfg(windows)]
+fn cloud_placeholder(attrs: u32) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    };
+    attrs
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN)
+        != 0
+}
+
+/// Inventory and document storage pin paths with shared read/write access.
+/// Cleanup rechecks use strict guards that deny both writes and deletion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Strict,
+    Read,
+    // Cleanup guards reopen with read sharing, but still require a stable index.
+    #[cfg(windows)]
+    Recheck,
+    Enumerate,
+    // Only the verified root of a whole-folder Shell operation may be renamed.
+    RecycleRoot,
+    // Only the drive mapper can request the local cloud-directory policy.
+    MapList,
+    MapParent,
+}
+
+pub(crate) struct DirGuard {
+    path: PathBuf,
+    #[cfg(windows)]
+    handle: fs::File,
+    #[cfg(windows)]
+    id: win::Identity,
+    #[cfg(windows)]
+    check: Access,
+    #[cfg(unix)]
+    id: (u64, u64),
+}
+
+#[cfg(unix)]
+fn unix_identity(meta: &Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+impl DirGuard {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with(path, Access::Strict)
+    }
+
+    pub(crate) fn open_read(path: &Path) -> io::Result<Self> {
+        Self::open_with(path, Access::Read)
+    }
+
+    fn open_with(path: &Path, mode: Access) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let (handle, id) = win::open(path, mode)?;
+            Ok(Self {
+                path: path.to_owned(),
+                handle,
+                id,
+                check: match mode {
+                    Access::Strict | Access::Enumerate => Access::Recheck,
+                    _ => mode,
+                },
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = mode;
+            let meta = fs::symlink_metadata(path)?;
+            if !meta.is_dir() || meta.is_symlink() {
+                return Err(invalid_directory());
+            }
+            Ok(Self {
+                path: path.to_owned(),
+                #[cfg(unix)]
+                id: unix_identity(&meta),
+            })
+        }
+    }
+
+    /// Check the identity of the still-live object as
+    /// well as the object now reached by the path.
+    pub(crate) fn revalidate(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        if win::identity(&self.handle, self.check, &self.path)? != self.id {
+            return Err(changed_directory());
+        }
+        #[cfg(windows)]
+        let reopened = Self::open_with(&self.path, self.check)?;
+        #[cfg(not(windows))]
+        let reopened = Self::open_read(&self.path)?;
+        #[cfg(any(windows, unix))]
+        if reopened.id != self.id {
+            return Err(changed_directory());
+        }
+        Ok(())
+    }
+}
+
+fn changed_directory() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Directory changed during access",
+    )
+}
+
+fn invalid_directory() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "expected a local directory without a link or junction",
+    )
+}
+
+pub(crate) fn hold_directories(path: &Path) -> io::Result<Vec<DirGuard>> {
+    hold_chain(path, DirGuard::open)
+}
+
+pub(crate) fn hold_read_directories(path: &Path) -> io::Result<Vec<DirGuard>> {
+    hold_chain(path, DirGuard::open_read)
+}
+
+pub(crate) fn revalidate_read_directories(guards: &[DirGuard]) -> io::Result<()> {
+    guards.iter().try_for_each(DirGuard::revalidate)
+}
+
+fn hold_chain(path: &Path, open: fn(&Path) -> io::Result<DirGuard>) -> io::Result<Vec<DirGuard>> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(invalid_directory());
+    }
+    let mut ancestors: Vec<_> = path.ancestors().collect();
+    ancestors.reverse();
+    ancestors.into_iter().map(open).collect()
+}
+
+pub(crate) enum Entry {
+    Skipped,
+    Directory(PathBuf, Option<u64>),
+    // File length, volume/file identity and last-write stamp from this enumeration.
+    File(PathBuf, u64, (u64, u64), u64),
+}
+
+pub(crate) struct Frame {
+    row: usize,
+    grouped: bool,
+    pub(crate) guard: DirGuard,
+    #[cfg(windows)]
+    entries: win::Cursor,
+    #[cfg(not(windows))]
+    entries: ReadDir,
+}
+
+pub(crate) fn inventory_error(e: &io::Error) -> &'static str {
+    if e.kind() == io::ErrorKind::InvalidInput && e.raw_os_error().is_none() {
+        "This is a link, junction or special folder that cannot be scanned safely."
+    } else {
+        Gap::from_io(e).reason()
+    }
+}
+
+impl Frame {
+    pub(crate) fn path(&self) -> &Path {
+        &self.guard.path
+    }
+
+    /// Unlike next(), retain the location of exclusions. Only ordinary
+    /// directory records can reach the caller as traversable children.
+    pub(crate) fn next_inventory(
+        &mut self,
+        mut skip: impl FnMut(&Path, &'static str, Option<i32>),
+    ) -> io::Result<Option<Entry>> {
+        #[cfg(windows)]
+        let record = self.entries.next_inventory(&self.guard)?;
+        #[cfg(not(windows))]
+        let record = self.next_map()?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        match record {
+            MapEntry::Normal(Entry::Skipped) => {
+                skip(self.path(), "The entry could not be read.", None)
+            }
+            MapEntry::Normal(entry) => return Ok(Some(entry)),
+            MapEntry::Reference(path) => {
+                skip(&path, "Link recorded without following its target.", None)
+            }
+            MapEntry::Metadata(path, _) => skip(
+                &path,
+                "The file is offline or uses a special storage provider.",
+                None,
+            ),
+            MapEntry::Unavailable(path, Gap::Other) => skip(
+                &path,
+                "This is a link, junction or special folder that cannot be scanned safely.",
+                None,
+            ),
+            MapEntry::Unavailable(path, gap) => skip(&path, gap.reason(), None),
+            #[cfg(not(windows))]
+            MapEntry::Failed(path, e, _) => skip(&path, inventory_error(&e), e.raw_os_error()),
+        }
+        Ok(Some(Entry::Skipped))
+    }
+
+    pub(crate) fn open(path: &Path, row: usize, expected: Option<u64>) -> io::Result<Self> {
+        Self::open_mode(path, row, expected, Access::Enumerate)
+    }
+    pub(crate) fn open_recycle_root(path: &Path) -> io::Result<Self> {
+        Self::open_mode(path, 0, None, Access::RecycleRoot)
+    }
+
+    fn open_mode(path: &Path, row: usize, expected: Option<u64>, mode: Access) -> io::Result<Self> {
+        let guard = DirGuard::open_with(path, mode)?;
+        #[cfg(windows)]
+        if expected.is_some_and(|index| index != guard.id.index) {
+            return Err(changed_directory());
+        }
+        #[cfg(not(windows))]
+        let _ = expected;
+        Ok(Self {
+            row,
+            grouped: false,
+            guard,
+            #[cfg(windows)]
+            entries: win::Cursor::new(),
+            #[cfg(not(windows))]
+            entries: fs::read_dir(path)?,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn next(&mut self) -> io::Result<Option<Entry>> {
+        self.entries.next(&self.guard)
+    }
+
+    #[cfg(windows)]
+    fn next_map(&mut self) -> io::Result<Option<MapEntry>> {
+        self.entries.next_map(&self.guard)
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn next(&mut self) -> io::Result<Option<Entry>> {
+        Ok(self.next_map()?.map(|entry| match entry {
+            MapEntry::Normal(item) => item,
+            _ => Entry::Skipped,
+        }))
+    }
+    #[cfg(not(windows))]
+    fn next_map(&mut self) -> io::Result<Option<MapEntry>> {
+        let Some(entry) = self.entries.next() else {
+            return Ok(None);
+        };
+        let entry = match entry {
+            Ok(e) => e,
+            Err(err) => {
+                return Ok(Some(MapEntry::Failed(self.guard.path.clone(), err, true)));
+            }
+        };
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(err) => {
+                return Ok(Some(MapEntry::Failed(entry.path(), err, false)));
+            }
+        };
+        Ok(Some(MapEntry::Normal(if meta.is_symlink() {
+            return Ok(Some(MapEntry::Reference(entry.path())));
+        } else if meta.is_dir() {
+            Entry::Directory(entry.path(), None)
+        } else if meta.is_file() {
+            {
+                #[cfg(unix)]
+                let identity = unix_identity(&meta);
+                #[cfg(not(unix))]
+                let identity = (0, 0);
+                let stamp = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos() as u64);
+                Entry::File(entry.path(), meta.len(), identity, stamp)
+            }
+        } else {
+            return Ok(Some(MapEntry::Unavailable(entry.path(), Gap::Device)));
+        })))
+    }
+}
+
+fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "space scan cancelled",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+// Sort in place. Reuse each enumerated path allocation for the report so a
+// large drive needs neither a second heap of paths nor a second sorted copy.
+fn sort_files(rows: &mut [BigFile]) {
+    rows.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+}
+
+fn measured_file(path: PathBuf, bytes: u64) -> Option<BigFile> {
+    Some(BigFile {
+        path: path.into_os_string().into_string().ok()?,
+        bytes,
+    })
+}
+
+/// Read just the immediate files of a live map folder. Never pass a saved
+/// report path here. Re-reading a live folder reflects changes since the scan.
+pub(crate) fn direct_files(path: &Path, stop: &AtomicBool) -> io::Result<(Vec<BigFile>, u64)> {
+    cancelled(stop)?;
+    let ancestors = hold_chain(path, |p| DirGuard::open_with(p, Access::MapParent))?;
+    let mut frame = Frame::open_mode(path, 0, None, Access::MapList)?;
+    let mut files = Vec::new();
+    let mut skipped = 0;
+    loop {
+        cancelled(stop)?;
+        match frame.next_map()? {
+            None => break,
+            Some(MapEntry::Normal(Entry::Directory(..)) | MapEntry::Reference(_)) => continue,
+            Some(MapEntry::Normal(Entry::Skipped) | MapEntry::Unavailable(..)) => skipped += 1,
+            #[cfg(not(windows))]
+            Some(MapEntry::Failed(..)) => skipped += 1,
+            Some(
+                MapEntry::Normal(Entry::File(file, bytes, ..)) | MapEntry::Metadata(file, bytes),
+            ) => {
+                if let Some(row) = measured_file(file, bytes) {
+                    files.push(row);
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+    }
+    frame.guard.revalidate()?;
+    revalidate_read_directories(&ancestors)?;
+    drop(frame);
+    drop(ancestors);
+    cancelled(stop)?;
+    sort_files(&mut files);
+    cancelled(stop)?;
+    Ok((files, skipped))
+}
+
+/// Run a command-line inventory without the interactive detail list.
+pub fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<SpaceMap> {
+    scan_detailed(root, cancel).map(|(map, _)| map)
+}
+
+// Reopen only transiently busy locations and keep the original identity
+// requirement on every attempt. A failed attempt has no rows to double count.
+fn open_for_map(
+    path: &Path,
+    row: usize,
+    expected: Option<u64>,
+    cancel: &AtomicBool,
+    retries: &mut usize,
+) -> io::Result<Frame> {
+    for ms in [8, 24, 64, 0] {
+        cancelled(cancel)?;
+        match Frame::open_mode(path, row, expected, Access::MapList) {
+            Err(e) if ms != 0 && *retries > 0 && Gap::from_io(&e) == Gap::Busy => {
+                *retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+/// Read directory metadata only. Logical sizes count each path, including
+/// hard links. This is deliberately not an estimate of physically freeable space.
+pub(crate) fn scan_detailed(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<(SpaceMap, Vec<MapNote>)> {
+    let mut notes = Notes::default();
+    let mut retries = 144;
+    cancelled(cancel)?;
+    let ancestors = hold_chain(root, |p| DirGuard::open_with(p, Access::MapParent))?;
+    let root_text = root.to_str().ok_or_else(invalid_directory)?.to_owned();
+    let mut map = SpaceMap {
+        root: root_text.clone(),
+        folders: vec![Folder {
+            path: root_text,
+            ..Folder::default()
+        }],
+        ..SpaceMap::default()
+    };
+    let mut stack = vec![open_for_map(root, 0, None, cancel, &mut retries)?];
+    let whole_drive =
+        drive_root(&map.root).is_some() && crate::Core::platform::local_capacity_drive(root);
+    while let Some(frame) = stack.last_mut() {
+        cancelled(cancel)?;
+        let row = frame.row;
+        let entry = match frame.next_map() {
+            Ok(item) => item,
+            Err(e) if row == 0 && frame.guard.path == root => return Err(e),
+            Err(e) => {
+                // Never restart a partially consumed cursor and count files twice.
+                map.gap(
+                    &mut notes,
+                    &frame.guard.path,
+                    Gap::from_io(&e),
+                    FOLDER,
+                    e.raw_os_error(),
+                );
+                None
+            }
+        };
+        let Some(entry) = entry else {
+            frame.guard.revalidate()?;
+            stack.pop();
+            if let Some(parent) = stack.last().filter(|parent| parent.row != row) {
+                let (bytes, files) = (map.folders[row].bytes, map.folders[row].files);
+                let parent = &mut map.folders[parent.row];
+                parent.bytes = parent.bytes.saturating_add(bytes);
+                parent.files = parent.files.saturating_add(files);
+            }
+            continue;
+        };
+        let (path, len) = match entry {
+            MapEntry::Reference(path) => {
+                map.coverage.links += 1;
+                notes.info(&path, "Link", "Link recorded without following its target.");
+                continue;
+            }
+            #[cfg(not(windows))]
+            MapEntry::Failed(path, error, folder) => {
+                map.gap(
+                    &mut notes,
+                    &path,
+                    Gap::from_io(&error),
+                    if folder { FOLDER } else { ENTRY },
+                    error.raw_os_error(),
+                );
+                continue;
+            }
+            MapEntry::Unavailable(path, gap) => {
+                let kind = match gap {
+                    Gap::Device => DEVICE,
+                    Gap::Unreadable => FILE,
+                    _ => FOLDER,
+                };
+                map.gap(&mut notes, &path, gap, kind, None);
+                continue;
+            }
+            MapEntry::Normal(Entry::Skipped) => {
+                map.gap(&mut notes, &frame.guard.path, Gap::Other, FOLDER, None);
+                continue;
+            }
+            MapEntry::Normal(Entry::Directory(path, expected)) => {
+                let index = map.folders.len();
+                let text = path.to_str();
+                // Unrepresentable names still contribute their subtree totals.
+                // Never collapse a representable folder to fit a report budget.
+                let grouped = text.is_none() || frame.grouped;
+                let target = if grouped { row } else { index };
+                let mut next = match open_for_map(&path, target, expected, cancel, &mut retries) {
+                    Ok(next) => next,
+                    Err(e) => {
+                        cancelled(cancel)?;
+                        map.gap(
+                            &mut notes,
+                            &path,
+                            Gap::from_io(&e),
+                            FOLDER,
+                            e.raw_os_error(),
+                        );
+                        continue;
+                    }
+                };
+                next.grouped = grouped;
+                if grouped {
+                    map.coverage.compacted += 1;
+                    map.truncated = true;
+                    notes.info(&path, "Folder", "Folder included in its parent’s totals.");
+                } else {
+                    map.folders.push(Folder {
+                        path: text.unwrap().to_owned(),
+                        ..Default::default()
+                    });
+                }
+                stack.push(next);
+                continue;
+            }
+            MapEntry::Normal(Entry::File(path, len, ..)) => (path, len),
+            MapEntry::Metadata(path, len) => {
+                map.coverage.metadata += 1;
+                notes.info(&path, "File", "File size read without opening the file.");
+                (path, len)
+            }
+        };
+        // Use the existing directory record, even for locked system files.
+        // A compacted subtree can also write totals into row zero.
+        if whole_drive
+            && row == 0
+            && !frame.grouped
+            && let Some(name) = path.to_str()
+        {
+            map.record_system_file(name, len);
+        }
+        let folder = &mut map.folders[row];
+        folder.bytes = folder.bytes.saturating_add(len);
+        folder.files += 1;
+        if frame.grouped {
+            folder.grouped_bytes = folder.grouped_bytes.saturating_add(len);
+            folder.grouped_files += 1;
+        }
+        if let Some(file) = measured_file(path, len) {
+            map.largest.push(file);
+        } else {
+            // The file remains part of the measured totals.
+            map.truncated = true;
+        }
+    }
+    revalidate_read_directories(&ancestors)?;
+    map.bytes = map.folders[0].bytes;
+    map.files = map.folders[0].files;
+    if whole_drive {
+        map.used_bytes = crate::Core::platform::disk_space(root)
+            .ok()
+            .and_then(|(free, total)| total.checked_sub(free).filter(|_| total > 0));
+        cancelled(cancel)?;
+        sort_files(&mut map.system_files);
+    }
+    cancelled(cancel)?;
+    sort_files(&mut map.largest);
+    cancelled(cancel)?;
+    let live = notes.finish(&mut map);
+    Ok((map, live))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+    static ID: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "spaceclarity-map-{}-{}",
+                std::process::id(),
+                ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn system_files_require_the_drive_root_and_an_exact_name() {
+        for name in ["pagefile.sys", "HIBERFIL.SYS", "SwapFile.Sys"] {
+            assert!(system_file(r"C:\", &format!("c:/{name}")));
+            assert!(system_file(r"\\?\D:\", &format!(r"\\?\D:\{name}")));
+        }
+        for path in [
+            r"D:\pagefile.sys",
+            r"C:\folder\pagefile.sys",
+            r"C:\..\pagefile.sys",
+            r"C:\pagefile.sys.bak",
+            r"C:\pagefile.sys:data",
+            r"C:\pagefile.sys\",
+            r"C:pagefile.sys",
+            r"\\host\share\hiberfil.sys",
+            r"C:\other.sys",
+            "C:\u{202E}pagefile.sys",
+        ] {
+            assert!(!system_file(r"C:\", path), "{path}");
+        }
+        assert!(!system_file(r"C:\folder", r"C:\folder\swapfile.sys"));
+        let t = Fixture::new();
+        fs::write(t.0.join("hiberfil.sys"), [0; 17]).unwrap();
+        let m = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!((m.files, m.bytes), (1, 17));
+        assert!(m.used_bytes.is_none() && m.system_files.is_empty());
+    }
+
+    #[test]
+    fn drive_summary_round_trips_without_inflating_totals_or_requiring_a_top_file() {
+        let t = Fixture::new();
+        let out = t.0.join("drive-summary.axn2");
+        let mut map = SpaceMap {
+            root: r"C:\".into(),
+            used_bytes: Some(2_013),
+            bytes: 2_000,
+            files: 44,
+            largest: (0..40)
+                .map(|i| BigFile {
+                    path: format!(r"C:\Users\test{i}"),
+                    bytes: 45,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        map.record_system_file(r"C:\pagefile.sys", 19);
+        map.record_system_file(r"c:/PAGEFILE.SYS", 19);
+        map.record_system_file(r"C:\swapfile.sys", 2);
+        map.record_system_file(r"C:\hiberfil.sys", 5);
+        map.record_system_file(r"C:\Users\pagefile.sys", 99);
+        assert_eq!(map.system_files.len(), 3);
+        assert_eq!((map.files, map.bytes), (44, 2_000));
+        assert_eq!(map.largest.len(), 40);
+        assert!(map.valid_drive_summary());
+        let report = crate::Core::storage::Report::new(&[], Some(map.clone()));
+        crate::Core::storage::write_report(&out, &report).unwrap();
+        assert_eq!(crate::Core::storage::read_report(&out).unwrap(), report);
+        let empty = SpaceMap {
+            root: map.root.clone(),
+            ..Default::default()
+        };
+        let report = crate::Core::storage::Report::new(&[], Some(empty));
+        crate::Core::storage::write_report(&out, &report).unwrap();
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(text.contains("system_files: []") && text.contains("used_bytes: null"));
+        assert_eq!(crate::Core::storage::read_report(&out).unwrap(), report);
+        for bad in [r"C:\PAGEFILE.SYS", r"C:\secret.txt", r"D:\swapfile.sys"] {
+            map.system_files[1].path = bad.to_owned();
+            assert!(!map.valid_drive_summary());
+        }
+        map.system_files[1].path = r"C:\swapfile.sys".to_owned();
+        map.system_files[1].bytes = u64::MAX;
+        assert!(!map.valid_drive_summary());
+        map.system_files.clear();
+        map.root = r"C:\Users".to_owned();
+        assert!(!map.valid_drive_summary());
+    }
+
+    #[test]
+    fn direct_details_show_every_immediate_file_in_descending_order() {
+        let t = Fixture::new();
+        let child = t.0.join("nested");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("hidden"), [0; 100]).unwrap();
+        for (name, size) in [("z", 5), ("a", 5), ("b", 7), ("c", 0)] {
+            fs::write(t.0.join(name), vec![0; size]).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let (all, skipped) = direct_files(&t.0, &stop).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(all.len(), 4);
+        for (row, (name, size)) in all.iter().zip([("b", 7), ("a", 5), ("z", 5), ("c", 0)]) {
+            assert_eq!(Path::new(&row.path), t.0.join(name));
+            assert_eq!(row.bytes, size);
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            direct_files(&t.0, &stop).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_details_exclude_references_and_reject_a_linked_ancestor() {
+        let t = Fixture::new();
+        let child = t.0.join("actual");
+        fs::create_dir_all(child.join("sub")).unwrap();
+        fs::write(child.join("sub/hidden"), b"inside").unwrap();
+        let alias = t.0.join("alias");
+        std::os::unix::fs::symlink(&child, &alias).unwrap();
+        std::os::unix::fs::symlink(child.join("sub/hidden"), t.0.join("link")).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(direct_files(&t.0, &stop).unwrap(), (vec![], 0));
+        assert!(direct_files(&alias.join("sub"), &stop).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn four_hundred_links_are_inventoried_once_without_following_cycles() {
+        let t = Fixture::new();
+        fs::write(t.0.join("measured"), b"abcd").unwrap();
+        for i in 0..400 {
+            std::os::unix::fs::symlink(&t.0, t.0.join(format!("link-{i}"))).unwrap();
+        }
+        let (map, notes) = scan_detailed(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            (map.bytes, map.files, map.coverage.links, map.skipped),
+            (4, 1, 400, 0)
+        );
+        assert_eq!(notes.len(), 400);
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.path.contains("link-") && n.reason.contains("Link"))
+        );
+        let report = crate::Core::storage::Report::new(&[], Some(map));
+        let out = t.0.join("coverage.axn2");
+        crate::Core::storage::write_report(&out, &report).unwrap();
+        assert_eq!(crate::Core::storage::read_report(&out).unwrap(), report);
+        assert!(!fs::read_to_string(&out).unwrap().contains("link-"));
+    }
+
+    #[test]
+    fn read_failures_precede_metadata_without_losing_any_diagnostic_rows() {
+        let mut notes = Notes::default();
+        let mut map = SpaceMap::default();
+        for _ in 0..4104 {
+            notes.info(
+                Path::new("archive"),
+                "File",
+                "File size read without opening the file.",
+            );
+        }
+        for cause in [
+            Gap::Denied,
+            Gap::Busy,
+            Gap::Changed,
+            Gap::Cloud,
+            Gap::Device,
+            Gap::Other,
+            Gap::Unreadable,
+        ] {
+            map.gap(&mut notes, Path::new("a\nb"), cause, FOLDER, None);
+        }
+        let rows = notes.finish(&mut map);
+        assert_eq!(rows.len(), 4104 + 7);
+        assert_eq!(map.skipped, 7);
+        let c = map.coverage;
+        assert_eq!(
+            (c.denied, c.busy, c.changed, c.cloud, c.other),
+            (1, 1, 1, 1, 3)
+        );
+        assert!(
+            rows[..7]
+                .iter()
+                .all(|n| !n.path.contains('\n') && n.path.starts_with('a'))
+        );
+        assert!(rows[0].reason.contains("denied"));
+    }
+
+    #[test]
+    fn unreadable_paths_and_codes_survive_axn2_without_informational_notes() {
+        let t = Fixture::new();
+        let mut map = SpaceMap::default();
+        let mut notes = Notes::default();
+        notes.info(
+            Path::new("link-only"),
+            "Link",
+            "Link recorded without following its target.",
+        );
+        map.gap(
+            &mut notes,
+            Path::new(r"C:\Protected"),
+            Gap::Denied,
+            FOLDER,
+            Some(5),
+        );
+        map.gap(
+            &mut notes,
+            Path::new(r"C:\Work\active"),
+            Gap::Busy,
+            FOLDER,
+            Some(32),
+        );
+        map.gap(
+            &mut notes,
+            Path::new(r"C:\Work\bad.dat"),
+            Gap::Unreadable,
+            FILE,
+            None,
+        );
+        let live = notes.finish(&mut map);
+        assert_eq!(live.len(), 4);
+        assert_eq!(live[3].category, 0);
+        let out = t.0.join("read-errors.axn2");
+        let report = crate::Core::storage::Report::new(&[], Some(map));
+        crate::Core::storage::write_report(&out, &report).unwrap();
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(text.starts_with("axondoc"));
+        assert!(!text.contains("link-only") && !text.contains("denied access"));
+        let opened = crate::Core::storage::read_report(&out).unwrap();
+        assert_eq!(opened, report);
+        let rows = opened.space_map.unwrap().saved_notes();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            (
+                rows[0].path.as_str(),
+                rows[0].category,
+                rows[0].kind,
+                rows[0].os_error
+            ),
+            (r"C:\Protected", 2, "Folder", Some(5))
+        );
+        assert_eq!((rows[1].category, rows[1].os_error), (3, Some(32)));
+        assert_eq!(
+            (rows[2].category, rows[2].kind, rows[2].os_error),
+            (6, "File", None)
+        );
+        assert_eq!(rows[2].reason, Gap::Unreadable.reason());
+        assert!(
+            crate::Core::storage::sample_report()
+                .unwrap()
+                .space_map
+                .unwrap()
+                .saved_notes()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn all_issues_reopen_without_trusting_imported_diagnostic_text() {
+        let mut map = SpaceMap::default();
+        let mut notes = Notes::default();
+        let path = r"C:\One";
+        map.gap(&mut notes, Path::new(path), Gap::Denied, FOLDER, Some(5));
+        map.gap(&mut notes, Path::new(r"C:\Two"), Gap::Changed, FOLDER, None);
+        assert_eq!(notes.finish(&mut map).len(), 2);
+        assert_eq!(map.skipped, 2);
+        assert_eq!(map.saved_notes().len(), 2);
+        map.unreadable[0].path = "C:\\file\nspoof\u{202e}name".into();
+        assert_eq!(map.saved_notes()[0].path, "C:\\file�spoof�name");
+        map.unreadable.push(map.unreadable[0].clone());
+        assert_eq!(map.saved_notes().len(), 2);
+        map.unreadable.pop();
+        map.unreadable[0].cause = 255;
+        map.unreadable[1].kind = 255;
+        assert!(map.saved_notes().is_empty());
+    }
+
+    #[test]
+    fn all_child_rows_retain_individual_totals_and_parent_files() {
+        let t = Fixture::new();
+        for i in 0..12 {
+            let sub = t.0.join(i.to_string()).join("sub");
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(sub.join("nested"), [0; 7]).unwrap();
+            fs::write(sub.parent().unwrap().join("inside"), [0; 3]).unwrap();
+        }
+        fs::write(t.0.join("outside"), [0; 8]).unwrap();
+        let stop = AtomicBool::new(false);
+        let m = scan(&t.0, &stop).unwrap();
+        assert_eq!((m.bytes, m.files, m.skipped), (128, 25, 0));
+        assert_eq!(m.folders.len(), 25);
+        assert_eq!(m.coverage.compacted, 0);
+        let child_bytes = m.children(&t.0).iter().map(|f| f.bytes).sum::<u64>();
+        assert_eq!(child_bytes + 8, m.bytes);
+    }
+
+    #[test]
+    fn aggregates_folders_and_orders_biggest_files() {
+        let t = Fixture::new();
+        let nested = t.0.join("one").join("two");
+        fs::create_dir_all(&nested).unwrap();
+        for n in 1..=50 {
+            fs::write(nested.join(n.to_string()), vec![0u8; n]).unwrap();
+        }
+        fs::write(t.0.join("root-file"), b"0123456789").unwrap();
+        let m = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!((m.bytes, m.files), (1285, 51));
+        assert_eq!(m.children(&t.0)[0].files, 50);
+        assert_eq!(m.children(&t.0.join("one"))[0].bytes, 1275);
+        assert_eq!(m.largest.len(), 51);
+        assert_eq!(m.largest[0].bytes, 50);
+        assert_eq!(m.largest.last().unwrap().bytes, 1);
+        let report = crate::Core::storage::Report::new(&[], Some(m));
+        let out = t.0.join("complete.axn2");
+        crate::Core::storage::write_report(&out, &report).unwrap();
+        assert_eq!(crate::Core::storage::read_report(&out).unwrap(), report);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_folders_keep_their_measured_bytes_separate_from_root_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = Fixture::new();
+        let nested =
+            t.0.join(std::ffi::OsStr::from_bytes(b"branch-\xff"))
+                .join("child");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("large"), [1; 200]).unwrap();
+        fs::write(t.0.join("small"), [7; 3]).unwrap();
+        let m = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert!(m.truncated);
+        assert_eq!(m.skipped, 0);
+        assert_eq!(m.coverage.compacted, 2);
+        assert_eq!(
+            (m.folders[0].grouped_bytes, m.folders[0].grouped_files),
+            (200, 1)
+        );
+        assert_eq!(m.folders.len(), 1);
+        assert_eq!((m.files, m.bytes), (2, 203));
+        assert_eq!(m.folders[0].bytes, m.bytes);
+        let report = crate::Core::storage::Report::new(&[], Some(m));
+        let out = t.0.join("partial.axn2");
+        crate::Core::storage::write_report(&out, &report).unwrap();
+        assert_eq!(crate::Core::storage::read_report(&out).unwrap(), report);
+    }
+
+    #[test]
+    fn a_saved_map_retains_more_than_four_thousand_unreadable_paths() {
+        let mut map = SpaceMap::default();
+        let mut notes = Notes::default();
+        for i in 0..4100 {
+            map.gap(
+                &mut notes,
+                Path::new(&format!(r"C:\denied\{i}")),
+                Gap::Denied,
+                FOLDER,
+                Some(5),
+            );
+        }
+        assert_eq!(notes.finish(&mut map).len(), 4100);
+        let rows = map.saved_notes();
+        assert_eq!(rows.len(), 4100);
+        assert_eq!(rows.last().unwrap().path, r"C:\denied\4099");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unrepresentable_paths_still_contribute_their_logical_sizes() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = Fixture::new();
+        fs::write(
+            t.0.join(std::ffi::OsStr::from_bytes(b"broken-\xff")),
+            [0; 50],
+        )
+        .unwrap();
+        fs::write(t.0.join("small"), [0; 5]).unwrap();
+        let map = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!((map.files, map.bytes, map.skipped), (2, 55, 0));
+        assert_eq!(map.largest.len(), 1);
+        assert!(map.largest[0].path.ends_with("small"));
+        assert!(map.truncated);
+    }
+
+    #[test]
+    fn logical_bytes_include_each_hard_link_and_sparse_file_length() {
+        let t = Fixture::new();
+        let path = t.0.join("data");
+        fs::File::create(&path).unwrap().set_len(8192).unwrap();
+        fs::hard_link(&path, t.0.join("other")).unwrap();
+        let m = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!((m.bytes, m.files), (16_384, 2));
+        assert!(!m.truncated);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_skips_cloud_only_but_counts_local_sparse_files() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SPARSE_FILE,
+        };
+        for flag in [
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+        ] {
+            assert!(cloud_placeholder(flag));
+            assert!(cloud_placeholder(flag | FILE_ATTRIBUTE_DIRECTORY));
+        }
+        assert!(!cloud_placeholder(FILE_ATTRIBUTE_SPARSE_FILE));
+        assert!(!cloud_placeholder(FILE_ATTRIBUTE_DIRECTORY));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_cursor_handles_multiple_batches_and_utf16_names() {
+        let t = Fixture::new();
+        for n in 0..150 {
+            fs::write(t.0.join(format!("文档-{n:03}.txt")), [1, 2, 3]).unwrap();
+        }
+        let map = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!((map.files, map.bytes, map.skipped), (150, 450, 0));
+        assert_eq!(map.largest.len(), 150);
+        assert!(map.largest.iter().all(|f| f.path.contains("文档-")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn inventory_coexists_with_writers_while_cleanup_rechecks_stay_strict() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let t = Fixture::new();
+        let busy = t.0.join("active");
+        fs::create_dir(&busy).unwrap();
+        fs::write(busy.join("data"), b"payload").unwrap();
+        // FILE_ADD_FILE is genuine write access on a directory. An attributes-
+        // only handle would not exercise the kernel's write sharing checks.
+        let writer = || {
+            fs::OpenOptions::new()
+                .access_mode(FILE_ADD_FILE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&busy)
+        };
+        let first = writer().unwrap();
+        let pins = hold_read_directories(&busy).unwrap();
+        let second = writer().unwrap();
+        assert!(hold_directories(&busy).is_err());
+        revalidate_read_directories(&pins).unwrap();
+        let map = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!((map.bytes, map.files, map.skipped), (7, 1, 0));
+        drop((first, second));
+        let moved = t.0.join("moved");
+        assert!(fs::rename(&busy, &moved).is_err());
+        drop(pins);
+        fs::rename(&busy, &moved).unwrap();
+        assert!(hold_directories(&moved).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn inventory_rejects_redirected_routes_and_mismatched_directory_ids() {
+        let t = Fixture::new();
+        let a = t.0.join("one");
+        let b = t.0.join("two");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let mut guard = DirGuard::open_read(&a).unwrap();
+        verify_read_path(&guard.handle, &a).unwrap();
+        assert!(verify_read_path(&guard.handle, &b).is_err());
+        assert!(Frame::open(&b, 0, Some(guard.id.index)).is_err());
+        // Model an ancestor redirect without requiring a privileged junction.
+        // The old handle still identifies a normal directory, but the reopened
+        // path now reaches another one.
+        guard.path = b;
+        assert!(guard.revalidate().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_chain_rejects_a_replaced_directory_or_new_symlink() {
+        use std::os::unix::fs::symlink;
+        let t = Fixture::new();
+        let a = t.0.join("one");
+        let b = t.0.join("two");
+        fs::create_dir(&a).unwrap();
+        let guards = hold_read_directories(&a).unwrap();
+        revalidate_read_directories(&guards).unwrap();
+        fs::rename(&a, &b).unwrap();
+        fs::create_dir(&a).unwrap();
+        assert!(revalidate_read_directories(&guards).is_err());
+        fs::remove_dir(&a).unwrap();
+        symlink(&b, &a).unwrap();
+        assert!(revalidate_read_directories(&guards).is_err());
+        assert!(hold_read_directories(&a).is_err());
+    }
+
+    #[test]
+    fn cancellation_returns_no_partial_report() {
+        let t = Fixture::new();
+        assert_eq!(
+            scan(&t.0, &AtomicBool::new(true)).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn excludes_symlinks_and_linked_ancestors() {
+        use std::os::unix::fs::symlink;
+        let t = Fixture::new();
+        let outside = Fixture::new();
+        fs::write(outside.0.join("outside"), b"data").unwrap();
+        symlink(&outside.0, t.0.join("linked")).unwrap();
+        let result = scan(&t.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            (result.bytes, result.skipped, result.coverage.links),
+            (0, 0, 1)
+        );
+        assert!(scan(&t.0.join("linked"), &AtomicBool::new(false)).is_err());
+    }
+}

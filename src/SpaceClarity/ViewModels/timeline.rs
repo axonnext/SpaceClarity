@@ -1,0 +1,794 @@
+//! The selected reading is an observation. No path from this screen enters cleanup.
+use super::{MainWindow, Shared, TimelineData, TimelinePoint, TimelineRow};
+use crate::Core::{
+    format_bytes,
+    history::{Delta, Forecast, History, Point, Regrowth},
+    localise::t,
+    storage::{local_clock, local_date, local_day},
+};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::time::{Duration, Instant};
+
+const KEEP: [u32; 5] = [0, 7, 30, 90, 365];
+const BARS: usize = 32;
+const LATEST: usize = usize::MAX;
+
+enum Pending {
+    Clear,
+    Shorten(u32),
+}
+
+pub(super) struct TimelineState {
+    history: Shared<History>,
+    section: i32,
+    days: u32,
+    cursor: usize,
+    playing: bool,
+    next: Instant,
+    options: bool,
+    pending: Option<Pending>,
+    demo: bool,
+}
+
+fn bytes(n: u128) -> String {
+    format_bytes(n.min(u128::from(u64::MAX)) as u64)
+}
+fn signed(n: i128) -> String {
+    let sign = if n < 0 {
+        "−"
+    } else if n > 0 {
+        "+"
+    } else {
+        ""
+    };
+    format!("{sign}{}", bytes(n.unsigned_abs()))
+}
+fn rate(r: f64) -> String {
+    format!("{}/{}", signed(r.round() as i128), t("day"))
+}
+fn scale(x: u128, max: u128) -> f32 {
+    x.min(max) as f32 / max.max(1) as f32
+}
+fn day(at: u64) -> String {
+    local_day(at)
+}
+
+// A 1 GiB change on a mostly empty 4 TiB drive should remain visible.
+// Always subtract integer byte counts before converting to screen units.
+#[derive(Debug, Default)]
+struct ChangeScale {
+    baseline: u64,
+    low: i128,
+    high: i128,
+    trough: usize,
+    peak: usize,
+}
+
+impl ChangeScale {
+    fn new(values: impl IntoIterator<Item = u64>) -> Self {
+        let mut scale = Self::default();
+        for (i, free) in values.into_iter().enumerate() {
+            if i == 0 {
+                scale.baseline = free;
+            }
+            let delta = scale.delta(free);
+            if delta < scale.low {
+                scale.low = delta;
+                scale.trough = i;
+            }
+            if delta > scale.high {
+                scale.high = delta;
+                scale.peak = i;
+            }
+        }
+        scale
+    }
+
+    fn delta(&self, free: u64) -> i128 {
+        i128::from(free) - i128::from(self.baseline)
+    }
+
+    // Five equal grid intervals cover the largest change in either direction.
+    // Compute the scale in integer bytes so tiny changes on big drives survive.
+    fn grid(&self) -> ChangeGrid {
+        let maximum = self.high.max(-self.low) as u128;
+        let mut unit = 1_u128;
+        let mut suffix = "B";
+        for name in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+            if maximum < 5 * unit * 1024 {
+                break;
+            }
+            unit *= 1024;
+            suffix = name;
+        }
+        let needed = maximum.div_ceil(5 * unit);
+        let mut step = 1;
+        while step * 10 < needed {
+            step *= 10;
+        }
+        let interval = step * needed.div_ceil(step);
+        ChangeGrid {
+            unit,
+            suffix,
+            interval,
+        }
+    }
+}
+
+struct ChangeGrid {
+    unit: u128,
+    suffix: &'static str,
+    interval: u128,
+}
+
+impl ChangeGrid {
+    fn level(&self, delta: i128) -> f32 {
+        scale(delta.unsigned_abs(), 5 * self.interval * self.unit)
+    }
+
+    fn labels(&self) -> Vec<SharedString> {
+        (0..=5_u128)
+            .map(|i| {
+                if i == 0 {
+                    "0".into()
+                } else if self.interval == 0 {
+                    SharedString::default()
+                } else {
+                    format!("{} {}", i * self.interval, self.suffix).into()
+                }
+            })
+            .collect()
+    }
+}
+
+fn sampling(n: usize, cursor: usize, trough: usize, peak: usize) -> Vec<usize> {
+    if n <= BARS {
+        return (0..n).collect();
+    }
+    let mut indices: Vec<_> = (0..BARS).map(|i| i * (n - 1) / (BARS - 1)).collect();
+    // Always show both extremes as well as the selection. Keep the scale stable
+    // during playback, even when a spike occurs between regular sample slots.
+    let fixed = [0, n - 1, trough, peak, cursor];
+    for target in [trough, peak, cursor] {
+        if indices.binary_search(&target).is_err() {
+            let slot = indices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| !fixed.contains(v))
+                .min_by_key(|(_, v)| v.abs_diff(target))
+                .expect("more graph slots than fixed points")
+                .0;
+            indices[slot] = target;
+            indices.sort_unstable();
+        }
+    }
+    indices
+}
+
+// Play the actual sample shown on screen. A fixed stride can skip short
+// peaks and troughs that sampling deliberately inserted between regular slots.
+fn next_bar(current: usize, last: usize, mut shown: impl Iterator<Item = usize>) -> usize {
+    shown
+        .find(|&index| index > current)
+        .unwrap_or(last)
+        .min(last)
+}
+
+fn plot(data: &TimelineData, points: &[Point], cursor: usize, rewind: bool) {
+    let scale = ChangeScale::new(points.iter().map(|p| p.free));
+    let peak = points.get(scale.peak).map_or(1, |p| p.free.max(1));
+    let grid = scale.grid();
+    data.set_ticks(ModelRc::new(VecModel::from(grid.labels())));
+    data.set_baseline(format_bytes(scale.baseline).into());
+    let mut marker = -1;
+    let bars: Vec<_> = sampling(points.len(), cursor, scale.trough, scale.peak)
+        .into_iter()
+        .enumerate()
+        .map(|(i, index)| {
+            let p = &points[index];
+            if index == cursor {
+                marker = i as i32;
+            }
+            let mut caption = format!("{}  ·  {}", local_date(p.at), format_bytes(p.free));
+            if rewind {
+                caption.push_str("  ·  ");
+                caption.push_str(&signed(scale.delta(p.free)));
+            }
+            TimelinePoint {
+                level: if rewind {
+                    grid.level(scale.delta(p.free))
+                } else {
+                    p.free as f32 / peak as f32
+                },
+                loss: p.free < scale.baseline,
+                reading: index as i32,
+                caption: caption.into(),
+            }
+        })
+        .collect();
+    data.set_points(ModelRc::new(VecModel::from(bars)));
+    data.set_marker(marker);
+    data.set_cursor(cursor as i32);
+    data.set_count(points.len() as i32);
+    let first = points.first().map(|p| day(p.at)).unwrap_or_default();
+    let last = points.last().map(|p| day(p.at)).unwrap_or_default();
+    if first == last && points.len() > 1 {
+        data.set_first_date(local_clock(points[0].at).into());
+        data.set_last_date(local_clock(points[points.len() - 1].at).into());
+    } else {
+        data.set_first_date(first.into());
+        data.set_last_date(if points.len() > 1 {
+            last.into()
+        } else {
+            SharedString::default()
+        });
+    }
+}
+
+fn movers(changes: Vec<Delta>) -> Vec<TimelineRow> {
+    let peak = changes
+        .iter()
+        .map(|d| d.delta.unsigned_abs())
+        .max()
+        .unwrap_or(1);
+    changes
+        .into_iter()
+        .filter(|d| d.delta != 0)
+        .map(|d| {
+            let flag = match (d.sudden, d.recurring) {
+                (true, true) => t("Spike · recurring"),
+                (true, false) => t("Sudden change"),
+                (false, true) => t("Recurring"),
+                _ => t(&d.scope),
+            };
+            let label = if d.label.is_empty() {
+                d.path.clone()
+            } else if d.scope == "Map"
+                && d.path.rsplit(['/', '\\']).next() == Some(d.label.as_str())
+            {
+                // A real folder name can also happen to be a translation key.
+                d.label.clone()
+            } else {
+                t(&d.label)
+            };
+            TimelineRow {
+                label: label.into(),
+                value: signed(d.delta).into(),
+                note: flag.into(),
+                detail: if d.path.is_empty() {
+                    t(&d.scope)
+                } else {
+                    d.path
+                }
+                .into(),
+                path: Default::default(),
+                scope: d.scope.into(),
+                fraction: scale(d.delta.unsigned_abs(), peak),
+                warm: d.delta > 0,
+            }
+        })
+        .collect()
+}
+
+fn rewind(h: &History, data: &TimelineData, points: &[Point], cursor: usize) -> Vec<TimelineRow> {
+    data.set_title(t("Free space by reading").into());
+    data.set_summary(t("What changed?").into());
+    data.set_footnote(t("Changes since the first reading shown. Scan locations and mapped folders may overlap. Select a row for details.").into());
+    let Some(p) = points.get(cursor) else {
+        data.set_metric(t("No readings").into());
+        data.set_subtitle(t("Scan this drive to start.").into());
+        data.set_explanation(t("History stays on this PC.").into());
+        data.set_empty(t("Run a scan or map a drive to start building your timeline.").into());
+        return vec![];
+    };
+    let first = &points[0];
+    data.set_metric(format_bytes(p.free).into());
+    data.set_subtitle(
+        format!(
+            "{}  ·  {} {}",
+            signed(i128::from(p.free) - i128::from(first.free)),
+            format_bytes(p.total),
+            t("total")
+        )
+        .into(),
+    );
+    data.set_explanation(
+        format!("{}   ·   {}/{}", local_date(p.at), cursor + 1, points.len()).into(),
+    );
+    data.set_empty(t(if cursor==0 {"Choose a later reading to compare two points in time."} else {"No matching location changes. Capacity readings alone cannot identify which folders grew."}).into());
+    if cursor > 0 {
+        movers(h.changes(first.at, p.at))
+    } else {
+        vec![]
+    }
+}
+
+fn regrowth(h: &History, data: &TimelineData) -> Vec<TimelineRow> {
+    let records: Vec<Regrowth> = h.regrowth();
+    let (mut cleared, mut back) = (0u128, 0u128);
+    let mut pending = 0;
+    let rows = records
+        .into_iter()
+        .map(|r| {
+            let measured = r.measured > 0;
+            let returned = r.returned.min(r.cleared);
+            let keep = r.cleared - returned;
+            let ratio = scale(keep.into(), r.cleared.into());
+            if measured {
+                cleared += u128::from(r.cleared);
+                back += u128::from(returned);
+            } else {
+                pending += 1;
+            }
+            TimelineRow {
+                label: t(&r.label).into(),
+                detail: format!(
+                    "{} {}  ·  {}",
+                    format_bytes(r.cleared),
+                    t("cleared"),
+                    day(r.at)
+                )
+                .into(),
+                value: if measured {
+                    format!("{} {}", format_bytes(r.returned), t("back"))
+                } else {
+                    t("Pending")
+                }
+                .into(),
+                note: if measured {
+                    format!("{:.0}% {}", ratio * 100., t("retained"))
+                } else {
+                    t("Scan again")
+                }
+                .into(),
+                scope: Default::default(),
+                path: if measured {
+                    format!(
+                        "{}  →  {}\n{}",
+                        local_date(r.at),
+                        local_date(r.measured),
+                        r.path
+                    )
+                } else {
+                    r.path
+                }
+                .into(),
+                fraction: if measured { ratio } else { 0. },
+                warm: measured && ratio < 0.5,
+            }
+        })
+        .collect();
+    data.set_title(t("Recovery retained").into());
+    data.set_summary(t("Latest cleanup by location").into());
+    data.set_empty(
+        t("After a reviewed cleanup, run another scan to check how much space is still clear.")
+            .into(),
+    );
+    data.set_footnote(t("Bars show the share still clear. We compare eligible data in the same location. We cannot tell whether the original files returned.").into());
+    let retained = cleared - back;
+    let ratio = scale(retained, cleared);
+    data.set_retained(ratio);
+    data.set_metric(
+        if cleared > 0 {
+            format!("{:.0}%", ratio * 100.)
+        } else {
+            "—".into()
+        }
+        .into(),
+    );
+    data.set_subtitle(
+        if cleared > 0 {
+            format!("{} {}", bytes(cleared), t("cleared"))
+        } else {
+            t("Awaiting comparable scans")
+        }
+        .into(),
+    );
+    data.set_amount(
+        if cleared > 0 {
+            format!("{} {}", bytes(retained), t("still clear"))
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    data.set_returned(
+        if cleared > 0 {
+            format!("{} {}", bytes(back), t("returned up to the original size"))
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    data.set_explanation(
+        if pending > 0 {
+            format!(
+                "{}  ·  {}",
+                pending,
+                t("Pending locations are excluded from totals.")
+            )
+        } else {
+            t("Each location contributes up to the amount originally cleared.")
+        }
+        .into(),
+    );
+    rows
+}
+
+fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Vec<TimelineRow> {
+    data.set_title(t("Estimated time until full").into());
+    data.set_summary(t("Daily growth and largest changes").into());
+    data.set_footnote(t("Positive rates mean less free space. Folder changes below are measured over the selected period and can overlap.").into());
+    data.set_empty(t("For a forecast, record space on at least three different UTC days.").into());
+    if let Some(f) = h.forecast(days) {
+        let eta = match f.days_left {
+            Some(0.) => t("Drive full"),
+            Some(n) if n < 1. => t("Under a day"),
+            Some(n) if n > 3650. => t("Over 10 years"),
+            Some(n) => format!("≈ {:.0} {}", n.ceil(), t("days")),
+            None => t("No growth"),
+        };
+        data.set_metric(eta.into());
+        data.set_subtitle(
+            format!(
+                "{}  ·  {}",
+                rate(f.rate),
+                crate::Core::localise::confidence(&f.confidence)
+            )
+            .into(),
+        );
+        data.set_explanation(
+            format!(
+                "{} {}  ·  {:.1} {}\n{} {} … {}",
+                f.samples,
+                t("readings"),
+                f.span_days,
+                t("days"),
+                t("95% rate interval"),
+                rate(f.low),
+                rate(f.high)
+            )
+            .into(),
+        );
+    } else {
+        data.set_metric(t("More data needed").into());
+        data.set_subtitle(t("Free space by reading").into());
+        data.set_explanation(
+            t("For a forecast, record space on at least three different UTC days.").into(),
+        );
+    }
+    let mut rows = vec![];
+    let trends: [(u32, Option<Forecast>); 3] =
+        [7, 30, 90].map(|period| (period, h.forecast(period)));
+    let peak = trends
+        .iter()
+        .filter_map(|(_, f)| f.as_ref().map(|f| f.rate.abs()))
+        .fold(1.0_f64, f64::max);
+    for (period, trend) in trends {
+        let Some(f) = trend else { continue };
+        rows.push(TimelineRow {
+            label: format!("{} {}  ·  {}", period, t("days"), t("Daily growth")).into(),
+            detail: format!(
+                "{} {}  ·  {:.1} {}",
+                f.samples,
+                t("readings"),
+                f.span_days,
+                t("days")
+            )
+            .into(),
+            value: rate(f.rate).into(),
+            note: crate::Core::localise::confidence(&f.confidence).into(),
+            scope: Default::default(),
+            path: format!(
+                "{} {} … {}\n{} {}",
+                t("95% rate interval"),
+                rate(f.low),
+                rate(f.high),
+                t("Latest reading"),
+                points.last().map(|p| local_date(p.at)).unwrap_or_default()
+            )
+            .into(),
+            fraction: (f.rate.abs() / peak) as f32,
+            warm: f.rate > 0.,
+        });
+    }
+    rows.extend(movers(h.drivers(days)));
+    rows
+}
+
+impl TimelineState {
+    pub(super) fn new(demo: bool, history: Shared<History>) -> Self {
+        Self {
+            history,
+            section: 0,
+            days: 30,
+            cursor: LATEST,
+            playing: false,
+            next: Instant::now(),
+            options: false,
+            pending: None,
+            demo,
+        }
+    }
+    pub(super) fn select_system_history(&mut self) {
+        self.history.borrow_mut().select_drive(0);
+        self.days = super::HOME_HISTORY_DAYS;
+    }
+
+    pub(super) fn refresh(&mut self, w: &MainWindow, section: i32) {
+        self.section = section;
+        self.cursor = LATEST;
+        self.playing = false;
+        self.options = false;
+        self.pending = None;
+        if section == 4 && !matches!(self.days, 7 | 30 | 90) {
+            self.days = 30;
+        }
+        self.present(w);
+    }
+    fn present(&self, w: &MainWindow) {
+        let h = self.history.borrow();
+        let data = w.global::<TimelineData>();
+        let drives = h.drives();
+        let drive = drives.iter().position(|d| *d == h.drive()).unwrap_or(0);
+        data.set_drives(ModelRc::new(VecModel::from(
+            drives
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
+        )));
+        data.set_drive(drive as i32);
+        data.set_days(self.days as i32);
+        data.set_options(self.options);
+        data.set_playing(self.playing);
+        data.set_periodic(h.periodic());
+        data.set_demo(self.demo);
+        data.set_writable(h.writable());
+        data.set_error(h.error.as_str().into());
+        let retention = match self.pending {
+            Some(Pending::Shorten(days)) => days,
+            _ => h.retention(),
+        };
+        data.set_retention(KEEP.iter().position(|n| *n == retention).unwrap_or(3) as i32);
+        data.set_warning(
+            match self.pending {
+                Some(Pending::Clear) => {
+                    t("Erase all drive history? Saved scan reports will remain.")
+                }
+                Some(Pending::Shorten(0)) => {
+                    t("Turning history off erases all drive history and stops periodic readings.")
+                }
+                Some(Pending::Shorten(_)) => {
+                    t("Older readings outside the new retention period will be erased.")
+                }
+                None => String::new(),
+            }
+            .into(),
+        );
+        if self.options {
+            return;
+        }
+        let points = h.points(self.days);
+        let cursor = self.cursor.min(points.len().saturating_sub(1));
+        plot(&data, &points, cursor, self.section == 0);
+        let rows = match self.section {
+            3 => regrowth(&h, &data),
+            4 => forecast(&h, &data, self.days, &points),
+            _ => rewind(&h, &data, &points, cursor),
+        };
+        if self.demo && !h.error.is_empty() {
+            data.set_error(format!("{}  ·  {}", t("Demo session"), h.error).into());
+        }
+        data.set_rows(ModelRc::new(VecModel::from(rows)));
+    }
+    fn action(&mut self, w: &MainWindow, action: &str, value: i32) {
+        let data = w.global::<TimelineData>();
+        let last = data.get_count().saturating_sub(1).max(0) as usize;
+        let n = value.max(0) as usize;
+        let current = self.cursor.min(last);
+        let was_playing = self.playing;
+        self.playing = false;
+        match action {
+            "inspect" => {
+                // A playback tick must not replace the selected record while it is open.
+                data.set_playing(false);
+                data.set_trail(Default::default());
+                if let Some(row) = data.get_rows().row_data(n)
+                    && !row.scope.is_empty()
+                {
+                    let h = self.history.borrow();
+                    let points = h.points(self.days);
+                    if let (Some(first), Some(selected)) = (points.first(), points.get(current)) {
+                        let samples = h.trail(
+                            row.detail.as_str(),
+                            row.scope.as_str(),
+                            first.at,
+                            selected.at,
+                        );
+                        let mut trail =
+                            format!("{}  ·  {}", t(row.scope.as_str()), t("Latest 20 readings"));
+                        for (at, size) in samples {
+                            trail.push_str(&format!(
+                                "\n{}    {}",
+                                local_date(at),
+                                format_bytes(size)
+                            ));
+                        }
+                        data.set_trail(trail.into());
+                    }
+                }
+                return;
+            }
+            "range" if matches!(value, 1 | 7 | 30 | 90 | 365) => {
+                self.days = value as u32;
+                self.cursor = LATEST;
+            }
+            "drive" => {
+                self.history.borrow_mut().select_drive(n);
+                self.cursor = LATEST;
+            }
+            "step" => self.cursor = current.saturating_add_signed(value as isize).min(last),
+            "seek" => self.cursor = n.min(last),
+            "play" if last > 0 => {
+                if !was_playing {
+                    self.playing = true;
+                    self.cursor = if current == last { 0 } else { current };
+                    self.next = Instant::now() + Duration::from_millis(700);
+                }
+            }
+            "options" => {
+                self.options = !self.options;
+                self.pending = None;
+            }
+            _ if !self.options || !self.history.borrow().writable() => return,
+            "retain" if n < KEEP.len() => {
+                let days = KEEP[n];
+                self.pending = None;
+                if days < self.history.borrow().retention() {
+                    self.pending = Some(Pending::Shorten(days));
+                } else {
+                    self.history.borrow_mut().set_retention(days);
+                }
+            }
+            "periodic" if self.pending.is_none() && !self.demo => {
+                let periodic = self.history.borrow().periodic();
+                self.history.borrow_mut().set_periodic(!periodic);
+            }
+            "clear" => self.pending = Some(Pending::Clear),
+            "confirm" => {
+                match self.pending.take() {
+                    Some(Pending::Clear) => self.history.borrow_mut().clear(),
+                    Some(Pending::Shorten(days)) => self.history.borrow_mut().set_retention(days),
+                    None => return,
+                }
+                self.cursor = LATEST;
+            }
+            _ => return,
+        }
+        self.present(w);
+    }
+    pub(super) fn tick(&mut self, w: &MainWindow) {
+        if self.section != 0 || !self.playing || Instant::now() < self.next {
+            return;
+        }
+        let last = w
+            .global::<TimelineData>()
+            .get_count()
+            .saturating_sub(1)
+            .max(0) as usize;
+        let shown = w.global::<TimelineData>().get_points();
+        self.cursor = next_bar(
+            self.cursor,
+            last,
+            shown.iter().map(|bar| bar.reading as usize),
+        );
+        self.playing = self.cursor < last;
+        self.next = Instant::now() + Duration::from_millis(700);
+        self.present(w);
+    }
+}
+
+pub(super) fn bind(w: &MainWindow, state: Shared<TimelineState>) {
+    let weak = w.as_weak();
+    w.global::<TimelineData>().on_action(move |action, value| {
+        if let Some(w) = weak.upgrade() {
+            state.borrow_mut().action(&w, action.as_str(), value);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn playback_visits_every_visible_bar_including_short_lived_extremes() {
+        for n in [2, 32, 33, 100, 3072] {
+            let last = n - 1;
+            let bars = sampling(n, 0, 1, 2.min(last));
+            let mut cursor = 0;
+            for &expected in &bars[1..] {
+                let shown = sampling(n, cursor, 1, 2.min(last));
+                cursor = next_bar(cursor, last, shown.into_iter());
+                assert_eq!(cursor, expected);
+            }
+            assert_eq!(cursor, last);
+        }
+        assert_eq!(next_bar(9, 4, std::iter::empty()), 4);
+    }
+
+    #[test]
+    fn sampling_preserves_endpoints_and_selected_reading() {
+        for n in [1, 2, 31, 32, 33, 100, 3072] {
+            for cursor in 0..n {
+                let v = sampling(n, cursor, n / 3, n / 2);
+                assert!(v.contains(&(n / 3)) && v.contains(&(n / 2)));
+                assert!(v.len() <= BARS && v.contains(&cursor));
+                assert_eq!(v[0], 0);
+                assert_eq!(v[v.len() - 1], n - 1);
+                assert!(v.windows(2).all(|p| p[0] < p[1]));
+            }
+        }
+    }
+    #[test]
+    fn rewind_scales_changes_instead_of_absolute_capacity() {
+        let unit = 1_u64 << 20;
+        let first = 350 * 1024 * unit;
+        let scale = ChangeScale::new([first, first, first - 2048 * unit, first - 1740 * unit]);
+        let grid = scale.grid();
+        assert_eq!(grid.level(scale.delta(first)), 0.);
+        assert!(grid.level(scale.delta(first - 1740 * unit)) > 0.6);
+        assert!(
+            grid.level(scale.delta(first - 2048 * unit))
+                > grid.level(scale.delta(first - 1740 * unit))
+        );
+        let scale = ChangeScale::new([u64::MAX - 3, u64::MAX - 4, u64::MAX]);
+        assert_eq!(scale.grid().level(scale.delta(u64::MAX - 4)), 0.2);
+        assert_eq!(scale.grid().level(scale.delta(u64::MAX)), 0.6);
+    }
+
+    #[test]
+    fn rewind_has_one_bottom_origin_and_equal_grid_steps_for_both_directions() {
+        let gib = 1_u64 << 30;
+        let a = 77 * gib / 2;
+        let chart = ChangeScale::new([a, 14 * gib, 63 * gib]);
+        let grid = chart.grid();
+        assert_eq!(
+            grid.labels(),
+            ["0", "5 GiB", "10 GiB", "15 GiB", "20 GiB", "25 GiB"].map(SharedString::from)
+        );
+        assert_eq!(grid.level(chart.delta(14 * gib)), 0.98);
+        assert_eq!(grid.level(chart.delta(63 * gib)), 0.98);
+        assert_eq!(grid.level(chart.delta(a)), 0.);
+        for n in [1, 47, 4095, 8388608, u64::MAX] {
+            let grid = ChangeScale::new([n, 0]).grid();
+            assert!((0.2..=1.).contains(&grid.level(-i128::from(n))));
+            assert!(grid.interval * grid.unit * 5 >= u128::from(n));
+        }
+    }
+
+    #[test]
+    fn rewind_shows_no_invented_growth_and_keeps_rare_extremes() {
+        for values in [vec![], vec![0], vec![24, 24, 24]] {
+            let scale = ChangeScale::new(values);
+            let grid = scale.grid();
+            assert_eq!(grid.level(scale.delta(scale.baseline)), 0.);
+            assert_eq!(grid.labels()[0], "0");
+            assert!(grid.labels()[1..].iter().all(|s| s.is_empty()));
+        }
+        let mut readings = vec![100; 3072];
+        readings[1] = 0;
+        readings[2] = 300;
+        let scale = ChangeScale::new(readings);
+        let shown = sampling(3072, 3, scale.trough, scale.peak);
+        assert_eq!(&shown[..4], &[0, 1, 2, 3]);
+        assert_eq!(shown.last(), Some(&3071));
+    }
+
+    #[test]
+    fn percentages_never_exceed_whole_and_empty_is_unknown() {
+        assert_eq!(scale(9, 4), 1.);
+        assert_eq!(scale(0, 0), 0.);
+        assert_eq!(scale(1, 2), 0.5);
+        assert_eq!(signed(-1024), "−1.0 KiB");
+    }
+}
