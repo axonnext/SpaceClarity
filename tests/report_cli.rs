@@ -24,43 +24,6 @@ struct Observation {
     bytes: u64,
 }
 
-// Query the runner independently of the program under test. An unavailable
-// token must fail this test, never silently select an easier assertion.
-#[cfg(windows)]
-fn elevated_runner() -> bool {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::{
-        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
-
-    let mut raw = std::ptr::null_mut();
-    let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let size = std::mem::size_of_val(&info) as u32;
-    let mut returned = 0;
-    // SAFETY: the query-only handle stays live and the buffer is exactly the
-    // size of the requested fixed-width structure.
-    unsafe {
-        assert_ne!(
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw),
-            0
-        );
-        let token = OwnedHandle::from_raw_handle(raw);
-        assert_ne!(
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenElevation,
-                (&mut info as *mut TOKEN_ELEVATION).cast(),
-                size,
-                &mut returned,
-            ),
-            0
-        );
-    }
-    assert_eq!(returned, size);
-    info.TokenIsElevated != 0
-}
-
 #[test]
 fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     let nonce = std::time::SystemTime::now()
@@ -80,41 +43,29 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
         "spaceclarity"
     });
     fs::copy(env!("CARGO_BIN_EXE_spaceclarity"), app).unwrap();
-    let mut report = folder.join("review with spaces.axn2");
+    let name = "review with spaces.axn2";
     let output = Command::new(app)
         .arg("--scan-report")
         .current_dir(&root.0)
-        .arg(report.file_name().unwrap())
+        .arg(name)
         .arg("--demo")
         .output()
         .unwrap();
-    #[cfg(windows)]
-    let elevated = elevated_runner();
-    #[cfg(not(windows))]
-    let elevated = false;
-    if elevated {
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr).trim(),
-            "Use a standard session to save app settings and automatic scan reports"
-        );
-        assert!(output.stdout.is_empty());
-        assert!(!report.exists());
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
-        // Retain the read-only CLI checks even on elevated Windows runners.
-        fs::write(&report, include_bytes!("../demo-sample_report.axn2")).unwrap();
-    } else {
-        assert!(output.status.success(), "{output:?}");
-        let data = folder.join("Data");
-        if data.is_dir() {
-            assert!(!report.exists());
-            report = data.join("review with spaces.axn2");
-        }
-        assert!(report.is_file());
-    }
-    assert!(!root.0.join("review with spaces.axn2").exists());
+    assert!(output.status.success(), "{output:?}");
+    // Both session types may save in this portable copy's writable root or Data folder.
+    let direct = folder.join(name);
+    let nested = folder.join("Data").join(name);
+    let report = match (direct.is_file(), nested.is_file()) {
+        (true, false) => direct,
+        (false, true) => nested,
+        _ => panic!("expected exactly one saved report in the portable folder or Data: {output:?}"),
+    };
+    assert!(!root.0.join(name).exists());
+    let dir = report.parent().unwrap();
     let outside = root.0.join("unauthorised.axn2");
-    for path in [&outside, &folder.join("settings.axn2"), &report] {
+    let reserved = dir.join("settings.axn2");
+    let raw = fs::read_to_string(&report).unwrap();
+    for path in [&outside, &reserved, &report] {
         assert!(
             !Command::new(app)
                 .arg("--scan-report")
@@ -126,8 +77,8 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
                 .success()
         );
     }
-    assert!(!outside.exists() && !folder.join("settings.axn2").exists());
-    let raw = fs::read_to_string(&report).unwrap();
+    assert!(!outside.exists() && !reserved.exists());
+    assert_eq!(raw, fs::read_to_string(&report).unwrap());
     assert!(raw.starts_with("axondoc{\n  document_type: \"spaceclarity/scan-report\"\n"));
     assert!(raw.contains("\n    findings: [\n      {\n        id: "));
     assert!(raw.contains("\n      folders: [\n        {\n          path: "));
@@ -167,61 +118,58 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
             .unwrap()
             .success()
     );
-    if !elevated {
-        let dir = report.parent().unwrap();
-        let converted = dir.join("readable.txt");
-        let export = || {
-            Command::new(app)
+    let converted = dir.join("readable.txt");
+    let export = || {
+        Command::new(app)
+            .arg("--export-text")
+            .arg(&report)
+            .arg("readable.txt")
+            .current_dir(&root.0)
+            .output()
+            .unwrap()
+    };
+    assert!(export().status.success());
+    let text = fs::read_to_string(&converted).unwrap();
+    assert!(
+        !text.contains("axondoc")
+            && !text.contains("document_type")
+            && text.contains("Archive.zip")
+    );
+    assert!(!export().status.success());
+    assert_eq!(text, fs::read_to_string(&converted).unwrap());
+    assert_eq!(raw, fs::read_to_string(&report).unwrap());
+    assert!(
+        Command::new(app)
+            .args(["--scan-report", "scan.txt", "--demo"])
+            .current_dir(&root.0)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        fs::read_to_string(dir.join("scan.txt"))
+            .unwrap()
+            .contains("Archive.zip")
+    );
+    for bad in [
+        root.0.join("outside.txt"),
+        dir.join("ThirdParty.txt"),
+        dir.join("other.axn2"),
+    ] {
+        assert!(
+            !Command::new(app)
                 .arg("--export-text")
                 .arg(&report)
-                .arg("readable.txt")
-                .current_dir(&root.0)
-                .output()
-                .unwrap()
-        };
-        assert!(export().status.success());
-        let text = fs::read_to_string(&converted).unwrap();
-        assert!(
-            !text.contains("axondoc")
-                && !text.contains("document_type")
-                && text.contains("Archive.zip")
-        );
-        assert!(!export().status.success());
-        assert_eq!(text, fs::read_to_string(&converted).unwrap());
-        assert_eq!(raw, fs::read_to_string(&report).unwrap());
-        assert!(
-            Command::new(app)
-                .args(["--scan-report", "scan.txt", "--demo"])
-                .current_dir(&root.0)
+                .arg(&bad)
                 .output()
                 .unwrap()
                 .status
                 .success()
         );
-        assert!(
-            fs::read_to_string(dir.join("scan.txt"))
-                .unwrap()
-                .contains("Archive.zip")
-        );
-        for bad in [
-            root.0.join("outside.txt"),
-            dir.join("ThirdParty.txt"),
-            dir.join("other.axn2"),
-        ] {
-            assert!(
-                !Command::new(app)
-                    .arg("--export-text")
-                    .arg(&report)
-                    .arg(&bad)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-            assert!(!bad.exists());
-        }
-        assert!(!root.0.join("readable.txt").exists());
+        assert!(!bad.exists());
     }
+    assert!(!root.0.join("readable.txt").exists());
     let invalid = root.0.join("invalid report.axn2");
     let foreign = raw.replacen("spaceclarity/scan-report", "other/scan-report", 1);
     for text in [foreign.as_str(), raw.strip_prefix("axondoc").unwrap()] {
