@@ -1,0 +1,9 @@
+
+GNU GPLv3 logo — GNU Project and Free Software Foundation
+https://www.gnu.org/graphics/license-logos.en.html
+https://www.gnu.org/graphics/gpl-v3-logo.svg
+
+GNU identifies the official GPL logo as public domain. SpaceClarity embeds
+the original SVG and displays the red version on the About screen.
+The application licence is GPL-3.0-only.
+

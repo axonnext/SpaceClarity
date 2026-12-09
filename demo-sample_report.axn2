@@ -1,0 +1,161 @@
+axondoc{
+  document_type: "spaceclarity/scan-report"
+  data: {
+    schema: 1
+    created: ^2026-12-05T17:54:48-06:00
+    findings: [
+      {
+        id: "temp"
+        label: "Temporary files"
+        group: "Temporary"
+        path: "C:\\Users\\Demo\\AppData\\Local\\Temp"
+        bytes: 680000000
+        files: 1210
+      }
+      {
+        id: "browser"
+        label: "Edge cache"
+        group: "Browsers"
+        path: "C:\\Users\\Demo\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cache"
+        bytes: 1780000000
+        files: 4250
+      }
+      {
+        id: "apps"
+        label: "Discord cache"
+        group: "Applications"
+        path: "C:\\Users\\Demo\\AppData\\Roaming\\discord\\Cache"
+        bytes: 490000000
+        files: 303
+      }
+      {
+        id: "crash"
+        label: "Crash dumps"
+        group: "Crash reports"
+        path: "C:\\Users\\Demo\\AppData\\Local\\CrashDumps"
+        bytes: 144000000
+        files: 3
+      }
+      {
+        id: "gpu"
+        label: "DirectX shader cache"
+        group: "Shader caches"
+        path: "C:\\Users\\Demo\\AppData\\Local\\D3DSCache"
+        bytes: 2600000000
+        files: 316
+      }
+      {
+        id: "download"
+        label: "Old installer"
+        group: "Downloads"
+        path: "C:\\Users\\Demo\\Downloads\\ExampleSetup.exe"
+        bytes: 730000000
+        files: 1
+      }
+      {
+        id: "steam"
+        label: "Example game"
+        group: "Steam games"
+        path: "C:\\Games\\steamapps\\common\\Example"
+        bytes: 13280000000
+        files: 1
+      }
+    ]
+    space_map: {
+      root: "C:\\"
+      bytes: 86100000000
+      files: 20700
+      coverage: {
+        links: 0
+        metadata: 0
+        denied: 0
+        busy: 0
+        changed: 0
+        cloud: 0
+        other: 0
+        compacted: 0
+      }
+      skipped: 0
+      truncated: false
+      used_bytes: 87690000000
+      folders: [
+        {
+          path: "C:\\"
+          bytes: 86100000000
+          files: 20700
+        }
+        {
+          path: "C:\\Users"
+          bytes: 46000000000
+          files: 11000
+        }
+        {
+          path: "C:\\Users\\Demo"
+          bytes: 46000000000
+          files: 11000
+        }
+        {
+          path: "C:\\Users\\Demo\\Videos"
+          bytes: 33000000000
+          files: 48
+        }
+        {
+          path: "C:\\Users\\Demo\\Downloads"
+          bytes: 13000000000
+          files: 10952
+        }
+        {
+          path: "C:\\Windows"
+          bytes: 22000000000
+          files: 9497
+        }
+        {
+          path: "C:\\Games"
+          bytes: 14000000000
+          files: 200
+        }
+      ]
+      largest: [
+        {
+          path: "C:\\Users\\Demo\\Videos\\Lake footage.mkv"
+          bytes: 11000000000
+        }
+        {
+          path: "C:\\Users\\Demo\\Downloads\\Archive.zip"
+          bytes: 7000000000
+        }
+        {
+          path: "C:\\Games\\Example.pak"
+          bytes: 4000000000
+        }
+        {
+          path: "C:\\pagefile.sys"
+          bytes: 2140000000
+        }
+        {
+          path: "C:\\hiberfil.sys"
+          bytes: 1700000000
+        }
+        {
+          path: "C:\\swapfile.sys"
+          bytes: 260000000
+        }
+      ]
+      system_files: [
+        {
+          path: "C:\\pagefile.sys"
+          bytes: 2140000000
+        }
+        {
+          path: "C:\\hiberfil.sys"
+          bytes: 1700000000
+        }
+        {
+          path: "C:\\swapfile.sys"
+          bytes: 260000000
+        }
+      ]
+      unreadable: []
+    }
+  }
+}

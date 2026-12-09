@@ -1,0 +1,141 @@
+# SpaceClarity screenshots
+
+[Project overview](../README.md) · [Using Insights](../INSIGHTS.md) · [Translate SpaceClarity](TRANSLATING.md)
+
+These images use fictional data from the demo. Select any screenshot to open the full-size PNG.
+
+[Home and scanning](#home-and-scanning) · [Cleanup](#cleanup) · [Disk Atlas](#disk-atlas) · [Reports](#reports) · [Planning and history](#planning-and-history) · [Applications and activity](#applications-and-activity) · [Settings and About](#settings-and-about)
+
+## Home and scanning
+
+Start a scan, watch the categories finish and review the totals before opening the results.
+
+| Home | Drive history |
+| --- | --- |
+| [![Home shows 14 GiB free on the system drive and a second drive labelled Games.](01-home.png)](01-home.png) | [![Home shows 346.8 GiB free, with 3.5 GiB less free across three readings.](01b-home-history.png)](01b-home-history.png) |
+
+| Scan in progress | Scan Complete |
+| --- | --- |
+| [![Scan in progress with completed categories and the current check highlighted.](02-scanning.png)](02-scanning.png) | [![Scan Complete shows final totals and a View Results button.](02b-scan-complete.png)](02b-scan-complete.png) |
+
+[Back to top](#spaceclarity-screenshots)
+
+## Cleanup
+
+Expand a category to change individual selections. The confirmation screen lists the action for each item.
+
+| Cleanup results by category | Recycle Bin selections |
+| --- | --- |
+| [![Cleanup categories with checkboxes, size estimates and a selected total.](03-results.png)](03-results.png) | [![The expanded Recycle Bin shows individual checkboxes beside files and folders.](03b-recycle-bin.png)](03b-recycle-bin.png) |
+
+| Windows Leftovers | Old Installers |
+| --- | --- |
+| [![Windows Leftovers expanded with Windows Temporary Files and Archived Error Reports selected.](03c-windows-leftovers.png)](03c-windows-leftovers.png) | [![Old Installers expanded with three checked installers and several unchecked entries.](04-review.png)](04-review.png) |
+
+| Leftover App Folders | Review Cleanup |
+| --- | --- |
+| [![Leftover App Folders expanded with one AppData folder selected for review.](04d-appdata.png)](04d-appdata.png) | [![Demo confirmation lists selected paths, actions, sizes, Cancel and Simulate.](04b-confirm.png)](04b-confirm.png) |
+
+| Confirm Recycle Bin selections | Cleanup in progress |
+| --- | --- |
+| [![The shared cleanup confirmation includes the selected Recycle Bin items alongside other cleanup actions.](04c-empty-bin.png)](04c-empty-bin.png) | [![Cleanup progress with the current cache, progress bar, reviewed item count and Stop Cleanup.](06-cleaning.png)](06-cleaning.png) |
+
+| Cleanup Complete | Cleanup Results |
+| --- | --- |
+| [![The finished cleanup screen with the View Cleanup Results button.](06b-cleanup-complete.png)](06b-cleanup-complete.png) | [![Simulated Cleanup Results with three skipped items, the amount removed and free space before and after.](07-done.png)](07-done.png) |
+
+| Skipped items | Shareable result card |
+| --- | --- |
+| [![Three skipped items with names, reasons and suggested next steps.](07b-skipped-items.png)](07b-skipped-items.png) | [![Result card showing the amount permanently removed, file count and free-space readings.](08-share-card.png)](08-share-card.png) |
+
+[Back to top](#spaceclarity-screenshots)
+
+## Disk Atlas
+
+Follow a folder down to individual files. Scan Details shows the limits of the measurements.
+
+| Drive map | Files in This Folder |
+| --- | --- |
+| [![Disk Atlas with a coloured ring, folder sizes and a ranking of the biggest files.](05-space-map.png)](05-space-map.png) | [![Disk Atlas with Files in This Folder selected and the matching files in the right panel.](05b-folder-files.png)](05b-folder-files.png) |
+
+| System Files | Drive Usage |
+| --- | --- |
+| [![System Files selected on the drive map with individual Windows files ranked by size.](05f-system-files.png)](05f-system-files.png) | [![Drive Usage compares the space Windows reports as used with the total size of mapped files.](05g-drive-usage.png)](05g-drive-usage.png) |
+
+| Scan Details | Unreadable Entries |
+| --- | --- |
+| [![Disk Atlas scan details with coverage counts and reasons for individual entries.](05c-scan-details.png)](05c-scan-details.png) | [![Unreadable Entries showing the affected paths, a selected location and the reason it could not be measured.](05d-unreadable.png)](05d-unreadable.png) |
+
+[Back to top](#spaceclarity-screenshots)
+
+## Reports
+
+The bundled report contains fictional cleanup findings and a drive map. You can also read other AXON Next documents.
+
+| Saved report location | Standalone viewer |
+| --- | --- |
+| [![Report Saved popup showing the report filename, folder and Close button.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
+
+| Scan report | Settings document |
+| --- | --- |
+| [![View Reports showing the Document tab for a demo scan. The Open Report button is disabled in a demo session.](09-scan-reports.png)](09-scan-reports.png) | [![View Reports showing the contents of settings.axn2 without markup.](09b-document.png)](09b-document.png) |
+
+[Back to top](#spaceclarity-screenshots)
+
+## Planning and history
+
+Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup or try a hypothetical transfer.
+
+| Space Rewind | Make Room |
+| --- | --- |
+| [![A 30-day Rewind chart with amber bars above a zero baseline and a list of folder changes.](12-space-rewind.png)](12-space-rewind.png) | [![Make Room proposes 3 GiB of cleanup to install a 15 GiB game while keeping 2 GiB free.](13-make-room.png)](13-make-room.png) |
+
+| Storage Simulator | Regrowth |
+| --- | --- |
+| [![Storage Simulator compares current and projected capacity for two drives after a simulated transfer.](14-simulator.png)](14-simulator.png) | [![Regrowth shows 58% retained with a breakdown of space still clear and space that returned.](15-regrowth.png)](15-regrowth.png) |
+
+### Storage Forecast
+
+[![Storage Forecast shows a projected 21 days until full, alongside three daily growth estimates.](16-forecast.png)](16-forecast.png)
+
+[Back to top](#spaceclarity-screenshots)
+
+## Applications and activity
+
+Check what belongs to an application and inspect gaps in the measurements before drawing conclusions.
+
+| Application Storage Footprint | Skipped entries |
+| --- | --- |
+| [![An app selected in the inventory with a colour breakdown for essential files, Workshop content, caches and user data.](17-app-footprint.png)](17-app-footprint.png) | [![Skipped Entries with a searchable list of locations and reasons, and details for the selected entry.](17b-skipped-entries.png)](17b-skipped-entries.png) |
+
+| Choose an installer | Track setup |
+| --- | --- |
+| [![An installer path and optional name filled in with the Start Tracking button enabled.](18a-installer-selected.png)](18a-installer-selected.png) | [![Setup in Progress with Complete Setup highlighted and Cancel Tracking available.](18b-setup-in-progress.png)](18b-setup-in-progress.png) |
+
+| Installation comparison | Comparison details |
+| --- | --- |
+| [![Installation summary shows changed folders, files and the drive’s free-space change with a Partial warning.](18-installation-tracker.png)](18-installation-tracker.png) | [![Install Tracker measurement details showing an affected location and the reason the comparison is incomplete.](18d-tracker-details.png)](18d-tracker-details.png) |
+
+| Live Activity | Measurement details |
+| --- | --- |
+| [![Live Monitor showing process write rates, free space and recent changes in three folders.](19-live-monitor.png)](19-live-monitor.png) | [![Live Monitor measurement details showing process and folder filters and the selected issue.](19b-monitor-details.png)](19b-monitor-details.png) |
+
+[Back to top](#spaceclarity-screenshots)
+
+## Settings and About
+
+Compare the light and dark themes and see how SpaceClarity handles a folder where it cannot save settings.
+
+| Light theme | Dark theme |
+| --- | --- |
+| [![Settings split into Cleanup, Application and Background Checks with the recycling switch on.](10-settings.png)](10-settings.png) | [![SpaceClarity Settings with Dark selected under Appearance, showing the Cleanup, Application and Background Checks controls.](10-dark.png)](10-dark.png) |
+
+| Protect existing files | Session-only settings |
+| --- | --- |
+| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice above Settings explains that changes last until exit. The preference controls remain available.](10b-settings-session.png)](10b-settings-session.png) |
+
+| About in light mode | About in dark mode |
+| --- | --- |
+| [![SpaceClarity 0.14.5 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.14.5, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
+
+[Back to top](#spaceclarity-screenshots)

@@ -1,0 +1,11 @@
+
+Rust logo — The Rust Project
+https://rust-lang.org/logos/rust-logo-blk.svg
+https://github.com/rust-lang/rust-artwork/tree/master/logo
+
+The original SVG is included unchanged under Creative Commons Attribution 4.0
+International (https://creativecommons.org/licenses/by/4.0/). SpaceClarity
+scales the artwork and displays it in near-black or white for contrast.
+Rust and the Rust logo are trademarks of the Rust Foundation. SpaceClarity
+is an independent project. The logo identifies the programming language.
+

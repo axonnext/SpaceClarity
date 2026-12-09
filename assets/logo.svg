@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title">
+  <title id="title">SpaceClarity</title>
+  <path d="M672 672 902 902" stroke="#20a08b" stroke-width="144" stroke-linecap="round"/>
+  <circle cx="440" cy="440" r="390" fill="#0b3033"/>
+  <g transform="translate(440 440)" fill="none" stroke-width="82">
+    <circle r="329" stroke="#58dec1" transform="rotate(-90)" stroke-dasharray="813.393 2100"/>
+    <circle r="329" stroke="#76aaf9" transform="rotate(55)" stroke-dasharray="508.9 2100"/>
+    <circle r="329" stroke="#ffba60" transform="rotate(147)" stroke-dasharray="338.799 2100"/>
+    <circle r="329" stroke="#9e8bea" transform="rotate(209.25)" stroke-dasharray="222.51 2100"/>
+    <circle r="329" stroke="#a7e7df" transform="rotate(251.25)" stroke-dasharray="88.995 2100"/>
+  </g>
+  <g fill="#76dfa5">
+    <rect x="318" y="312" width="66" height="126" rx="33"/>
+    <rect x="407" y="262" width="66" height="176" rx="33"/>
+    <rect x="496" y="211" width="66" height="227" rx="33"/>
+  </g>
+  <g fill="none" stroke="#e1fffa" stroke-width="20" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M295 543 327 477 Q334 464 348 464 H532 Q546 464 553 477 L585 543"/>
+    <rect x="292" y="530" width="296" height="95" rx="25"/>
+    <path d="M346 577.5H418"/>
+  </g>
+  <g fill="#e1fffa"><circle cx="492" cy="577.5" r="12"/><circle cx="536" cy="577.5" r="12"/></g>
+</svg>

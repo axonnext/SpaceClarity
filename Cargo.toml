@@ -1,0 +1,44 @@
+[package]
+name = "spaceclarity"
+version = "0.14.5"
+license = "GPL-3.0-only"
+edition = "2024"
+rust-version = "1.96"
+description = "A native Windows disk analyser and reviewed cleanup utility"
+default-run = "spaceclarity"
+
+[[bin]]
+name = "spaceclarity"
+path = "src/SpaceClarity/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+ab_glyph = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_axon = "=1.2.0"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "accessibility"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "=0.18.0", default-features = false }
+arboard = { version = "=3.7.0", default-features = false, features = ["image-data"] }
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_System_UpdateAgent", "Win32_System_Variant", "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi",
+    "Win32_Security", "Win32_Security_Authorization", "Win32_System_SystemServices", "Win32_Storage_FileSystem",
+    "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Power",
+    "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true
+debug = 0
+
+[build-dependencies]
+slint-build = "=1.19.1"
+winresource = { version = "=0.1.23", default-features = false }
+
+resvg = { version = "=0.49.0", default-features = false }
