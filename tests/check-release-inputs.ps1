@@ -2,6 +2,38 @@
 # Exercise the verifier's untrusted input boundary. No signing key or EXE runs.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Check the paths given to the artifact action in both release workflows.
+# A directory, wildcard or standalone application would expose loose payload files.
+foreach ($workflow in '.github/workflows/windows.yml', '.github/workflows/sign-windows.yml') {
+    $uploads = 0
+    $steps = (Get-Content -LiteralPath $workflow -Raw) -split '(?m)(?=^      - )'
+    foreach ($step in $steps) {
+        if ($step -notmatch '(?m)^      (?:- |  )uses: actions/upload-artifact@') { continue }
+        $uploads++
+        if ($step -notmatch '(?m)^          path:[ \t]+([^\r\n]+)') {
+            throw "Missing explicit artifact path in $workflow"
+        }
+        $paths = @($Matches[1].Trim())
+        if ($paths[0] -eq '|') {
+            if ($step -notmatch '(?m)^          path: \|\r?\n((?:            [^\r\n]+(?:\r?\n|$))+)') {
+                throw "Missing artifact path list in $workflow"
+            }
+            $paths = $Matches[1].Trim() -split '\r?\n'
+        }
+        foreach ($entry in $paths) {
+            $path = $entry.Trim()
+            $leaf = ($path -split '/')[-1]
+            if ($path -match '[*?\[\]]' -or
+                ($leaf -cnotmatch '^SpaceClarity-\$\{\{ (?:steps\.payload\.outputs|needs\.windows\.outputs|inputs)\.version \}\}-Windows-x64-Setup\.exe$' -and
+                 $leaf -cnotin 'SHA256SUMS.txt', 'SHA256SUMS.txt.p7s')) {
+                throw "Unexpected release artifact path in ${workflow}: $path"
+            }
+        }
+    }
+    if (!$uploads) { throw "Expected an installer upload in $workflow" }
+}
+Write-Host 'PASS only installers and checksum attestations are published as workflow artifacts'
+
 $verify = (Resolve-Path -LiteralPath .github/workflows/verify-release.ps1).Path
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("spaceclarity-verify-" + [guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path $folder
@@ -67,13 +99,13 @@ try {
     foreach ($omitted in $files) {
         $partial = $lines | Where-Object { !$_.EndsWith("  $omitted") }
         [IO.File]::WriteAllText($manifest, ($partial -join "`n") + "`n")
-        Expect-Rejection 'Manifest does not match the portable files, including Languages/.'
+        Expect-Rejection 'Manifest does not match the installation payload, including Languages/.'
     }
     [IO.File]::WriteAllText($manifest, $valid)
     foreach ($file in $files) {
         $path = Join-Path $folder $file
         [IO.File]::WriteAllText($path, 'changed')
-        Expect-Rejection 'Manifest does not match the portable files, including Languages/.'
+        Expect-Rejection 'Manifest does not match the installation payload, including Languages/.'
         [IO.File]::WriteAllText($path, 'dummy')
     }
     [IO.File]::WriteAllText((Join-Path $folder 'extra.txt'), 'extra')

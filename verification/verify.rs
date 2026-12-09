@@ -48,12 +48,12 @@ const CHECKS: &[(&str, &str)] = &[
         "Core::engine::tests::oversized_download_is_permanent_only_after_consent_and_fresh_verification",
     ),
     (
-        "Shared writable portable storage",
-        "Core::storage::portable::portable_storage_ignores_collisions_and_reuses_writable_shared_data",
+        "Desktop storage rejects collisions with the installation",
+        "Core::storage::user_data::tests::installed_data_rejects_collisions_and_installation_overlap",
     ),
     (
-        "Settings location across restarts",
-        "Core::storage::portable::shared_portable_root_uses_protected_data_across_restarts_without_migrating_files",
+        "Desktop settings reopen after a restart",
+        "Core::storage::user_data::tests::installed_data_reopens_the_same_desktop_directory",
     ),
     (
         "Top-level installers and skipped links",

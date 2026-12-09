@@ -1,29 +1,60 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Exercise the public CLI with synthetic fixtures. No workstation scan or cleanup.
+#[cfg(not(windows))]
 use serde::Deserialize;
-use std::{fs, path::PathBuf, process::Command};
+#[cfg(not(windows))]
+use std::fs;
+use std::{path::PathBuf, process::Command};
 
+#[cfg(not(windows))]
 struct TempDir(PathBuf);
+#[cfg(not(windows))]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(not(windows))]
 #[derive(Deserialize)]
 enum Envelope {
     #[serde(rename = "axondoc")]
     AxonDoc { document_type: String, data: Report },
 }
+#[cfg(not(windows))]
 #[derive(Deserialize)]
 struct Report {
     findings: Vec<Observation>,
 }
+#[cfg(not(windows))]
 #[derive(Deserialize)]
 struct Observation {
     bytes: u64,
 }
 
+#[test]
+fn installed_cli_identifies_itself_and_reads_the_bundled_report() {
+    let app = env!("CARGO_BIN_EXE_spaceclarity");
+    let version = Command::new(app).arg("--version").output().unwrap();
+    assert!(version.status.success(), "{version:?}");
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        concat!("SpaceClarity ", env!("CARGO_PKG_VERSION"))
+    );
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo-sample_report.axn2");
+    let opened = Command::new(app)
+        .arg("--compare")
+        .arg(&sample)
+        .arg(&sample)
+        .output()
+        .unwrap();
+    assert!(opened.status.success(), "{opened:?}");
+}
+
+// HOME is process-local here. Windows known folders cannot be redirected this
+// way. Windows write-policy coverage lives in the binary tests and in the
+// installed-application smoke test on the disposable Windows runner.
+#[cfg(not(windows))]
 #[test]
 fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     let nonce = std::time::SystemTime::now()
@@ -35,16 +66,20 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     );
     fs::create_dir(&root.0).unwrap();
     // Launch an isolated executable with a completely different working directory.
-    let folder = root.0.join("Portable folder");
+    let folder = root.0.join("Installed application");
     fs::create_dir(&folder).unwrap();
-    let app = &folder.join(if cfg!(windows) {
-        "spaceclarity.exe"
-    } else {
-        "spaceclarity"
-    });
-    fs::copy(env!("CARGO_BIN_EXE_spaceclarity"), app).unwrap();
+    let app = folder.join("spaceclarity");
+    fs::copy(env!("CARGO_BIN_EXE_spaceclarity"), &app).unwrap();
+    let home = root.0.join("Test account");
+    let desktop = home.join("Desktop");
+    fs::create_dir_all(&desktop).unwrap();
+    let launch = || {
+        let mut command = Command::new(&app);
+        command.env("HOME", &home);
+        command
+    };
     let name = "review with spaces.axn2";
-    let output = Command::new(app)
+    let output = launch()
         .arg("--scan-report")
         .current_dir(&root.0)
         .arg(name)
@@ -52,22 +87,17 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    // Both session types may save in this portable copy's writable root or Data folder.
-    let direct = folder.join(name);
-    let nested = folder.join("Data").join(name);
-    let report = match (direct.is_file(), nested.is_file()) {
-        (true, false) => direct,
-        (false, true) => nested,
-        _ => panic!("expected exactly one saved report in the portable folder or Data: {output:?}"),
-    };
+    let dir = desktop.join("spaceclarity");
+    let report = dir.join(name);
+    assert!(report.is_file());
     assert!(!root.0.join(name).exists());
-    let dir = report.parent().unwrap();
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     let outside = root.0.join("unauthorised.axn2");
     let reserved = dir.join("settings.axn2");
     let raw = fs::read_to_string(&report).unwrap();
     for path in [&outside, &reserved, &report] {
         assert!(
-            !Command::new(app)
+            !launch()
                 .arg("--scan-report")
                 .arg(path)
                 .arg("--demo")
@@ -110,7 +140,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
             .any(|item| item.bytes > u32::MAX.into())
     );
     assert!(
-        Command::new(app)
+        launch()
             .arg("--compare")
             .arg(&report)
             .arg(&report)
@@ -120,7 +150,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     );
     let converted = dir.join("readable.txt");
     let export = || {
-        Command::new(app)
+        launch()
             .arg("--export-text")
             .arg(&report)
             .arg("readable.txt")
@@ -139,7 +169,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     assert_eq!(text, fs::read_to_string(&converted).unwrap());
     assert_eq!(raw, fs::read_to_string(&report).unwrap());
     assert!(
-        Command::new(app)
+        launch()
             .args(["--scan-report", "scan.txt", "--demo"])
             .current_dir(&root.0)
             .output()
@@ -158,7 +188,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
         dir.join("other.axn2"),
     ] {
         assert!(
-            !Command::new(app)
+            !launch()
                 .arg("--export-text")
                 .arg(&report)
                 .arg(&bad)
@@ -174,7 +204,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     let foreign = raw.replacen("spaceclarity/scan-report", "other/scan-report", 1);
     for text in [foreign.as_str(), raw.strip_prefix("axondoc").unwrap()] {
         fs::write(&invalid, text).unwrap();
-        let comparison = Command::new(app)
+        let comparison = launch()
             .arg("--compare")
             .arg(&invalid)
             .arg(&report)
@@ -186,7 +216,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     }
     let wrong = root.0.join("bad.json");
     assert!(
-        !Command::new(app)
+        !launch()
             .arg("--scan-report")
             .arg(&wrong)
             .arg("--demo")
