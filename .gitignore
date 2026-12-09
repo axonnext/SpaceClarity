@@ -1,0 +1,27 @@
+# Cargo output and portable build artefacts
+/target/
+/spaceclarity.exe
+/verification/*.exe
+/verification/*.o
+/SHA256SUMS.txt
+/SHA256SUMS.txt.p7s
+/SpaceClarity-*.zip
+
+# Local sessions and exports beside a portable executable
+/Data/
+/*.axn2
+!/demo-sample_report.axn2
+/Cleanup-Scan-*.txt
+/Disk-Atlas-*.txt
+/Combined-Scan-*.txt
+/AXON-Document-*.txt
+/spaceclarity-result-*.png
+/crash*.log
+/.spaceclarity-*.tmp
+
+# Signing credentials and desktop metadata
+*.pfx
+*.p12
+*.key
+.DS_Store
+Thumbs.db
