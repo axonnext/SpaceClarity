@@ -2636,18 +2636,35 @@ mod tests {
     #[test]
     fn junction_in_ancestor_chain_is_rejected() {
         let fixture = Fixture::new();
-        fs::create_dir_all(fixture.0.join("target/child")).unwrap();
-        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
-        // Only constant relative names enter the command interpreter.
+        let target = fixture.0.join("target");
+        let junction = fixture.0.join("junction");
+        let child = target.join("child");
+        let linked_child = junction.join("child");
+        fs::create_dir_all(&child).unwrap();
+
+        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let result = std::process::Command::new(shell)
-            .current_dir(&fixture.0)
-            .args(["/d", "/c", "mklink", "/J", "junction", "target"])
+            .env("SPACECLARITY_TEST_LINK", &junction)
+            .env("SPACECLARITY_TEST_TARGET", &target)
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(
+                "New-Item -ItemType Junction -Path $env:SPACECLARITY_TEST_LINK \
+                 -Value $env:SPACECLARITY_TEST_TARGET -ErrorAction Stop | Out-Null",
+            )
             .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-        assert!(pin_directories(&fixture.0.join("target/child")).is_ok());
-        assert!(pin_directories(&fixture.0.join("junction/child")).is_err());
-        fs::remove_dir(fixture.0.join("junction")).unwrap();
+            .expect("start Windows PowerShell to create the test junction");
+        assert!(
+            result.status.success(),
+            "could not create junction {junction:?} pointing to {target:?}: {result:?}"
+        );
+        assert_eq!(
+            fs::canonicalize(&linked_child).expect("resolve the child through the junction"),
+            fs::canonicalize(&child).expect("resolve the child directly"),
+        );
+        drop(pin_directories(&child).expect("accept the direct child path"));
+        assert!(pin_directories(&linked_child).is_err());
+        fs::remove_dir(junction).unwrap();
     }
 
     #[cfg(windows)]
