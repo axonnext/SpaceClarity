@@ -18,8 +18,9 @@ additional typefaces. Roomy-MIT.txt contains the original Roomy notice.
 
 Package index
 
-The 261 entries below cover the locked normal dependency tree for
-x86_64-pc-windows-gnu. Each entry gives the package name and version, the
+This index covers both x86_64-pc-windows-gnu and x86_64-pc-windows-msvc.
+Each build uses 261 packages. The 260 shared packages are listed once.
+Only the matching windows_x86_64 import library is linked. Each entry gives the package name and version, the
 licence expression published by the package and the identifiers of the
 licence texts and notices reproduced below. Where a package omits a licence
 file, the index includes the terms from the corresponding upstream revision.
@@ -271,6 +272,7 @@ windows-sys 0.61.2 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494
 windows-targets 0.52.6 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494
 windows-threading 0.2.1 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494
 windows_x86_64_gnu 0.52.6 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494
+windows_x86_64_msvc 0.52.6 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494
 winit 0.30.13 | Apache-2.0 | 6dc0e068dcf3
 winnow 1.0.5 | MIT | 8793aa4141de
 writeable 0.6.4 | Unicode-3.0 | cde87abe221f

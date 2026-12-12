@@ -1,5 +1,11 @@
 # SpaceClarity dependency review
 
+## Current Windows builds
+
+The Windows x64 GNU and MSVC builds use the same locked application dependencies except for the target-specific Windows import library. Both variants appear in the [package index](notices/Dependencies.txt). Since 0.14.9, the MSVC build of the application and setup helper links the C runtime statically and needs no Visual C++ Redistributable. Windows Setup requires NSIS 3.12 or newer. The application has no built-in updater.
+
+## Previous releases
+
 Version 0.3.13 keeps the full set of third-party versions from 0.3.12. The build checks icon dimensions, size and drawing elements using the XML parser already exposed by resvg. Reassess the pinned Slint renderer when a relevant advisory or a version change warrants review.
 
 Version 0.3.12 removes the update client and its direct dependencies on ed25519-dalek, hex and url. Seven third-party packages left the lockfile and the Windows normal dependency index fell from 268 entries to 261. The previously locked resvg 0.49.0 also serves as a direct build dependency for fixed icons. Slint stays at 1.19.1 and serde_axon at 1.2.0. The previous version comparisons below describe their original releases.

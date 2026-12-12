@@ -1,4 +1,4 @@
-# SpaceClarity 0.14.6 reference and development history
+# SpaceClarity 0.14.9 reference and development history
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
@@ -10,11 +10,13 @@ SpaceClarity shows what occupies a Windows drive and lets you review cleanup act
 
 Choose **About → Open Help** to open the [illustrated guide](SpaceClarity-Help.html) in your default browser. The guide works offline. Select any screenshot to enlarge it.
 
-Run `SpaceClarity-0.14.6-Windows-x64-Setup.exe` and approve the administrator prompt. Setup installs the app for all accounts in `%ProgramFiles%\SpaceClarity` by default. It creates a desktop shortcut and a Start menu folder with application and uninstaller shortcuts. [Installation instructions and downloads](README.md#install-on-windows).
+A native 64-bit helper checks the selected folder’s ownership, permissions and path during installation, repair and removal. Setup displays the reason for a rejected folder in the chosen language. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries.
 
-Settings, history, reports, text copies and exported result cards go in `Data\<SID>` beneath the installation folder. Each Windows account uses its own directory. Uninstalling through Windows Settings keeps these files, and reinstalling at the same location reuses them. See [Storage and privacy](#storage-and-privacy).
+Run `SpaceClarity-0.14.9-Windows-x64-Setup.exe` and approve the administrator prompt. Setup installs the app for all accounts in `%ProgramFiles%\SpaceClarity` by default. It offers a shared desktop shortcut and creates a Start menu folder with application and uninstaller shortcuts. [Installation instructions and downloads](README.md#install-on-windows).
 
-The Windows workflow produces an unsigned test installer. Published releases use the protected signing workflow. See [Build and signing notes](packaging/SIGNING.md).
+Settings, history, reports, text copies and exported result cards go in each Windows account’s own `%LOCALAPPDATA%\SpaceClarity` folder. Uninstalling through Windows Settings keeps these files, and a later installation in any folder uses them again. See [Storage and privacy](#storage-and-privacy).
+
+The Windows workflow produces an unsigned test installer. Signing is a separate optional step on the protected branch. See [Build and signing notes](packaging/SIGNING.md).
 
 ## Licence
 
@@ -26,7 +28,33 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 
 ## Version numbering
 
-SpaceClarity uses **major.minor.bugfix**. Major releases advance the first number, new features advance the second, and fixes advance the third. Version 0.5.0 added the unreadable entry list and saved its details in new map reports. Version 0.5.1 removed the first path from the map banner. Version 0.5.2 explained the skipped entries in Application Storage Footprint. Version 0.5.3 explains partial readings in Install Tracker and Live Activity.
+SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for the release history.
+
+## What changed in 0.14.9
+
+SpaceClarity and its setup helper no longer need the Visual C++ Redistributable, so installation, updates and removal work on a clean copy of Windows. If the helper cannot start, Setup says so and shows the Windows error code.
+
+When an update or removal stops because the installation folder’s owner or permissions have changed, Setup explains what changed and that an administrator must undo it. The uninstaller says that SpaceClarity was not removed. [Storage and privacy](#storage-and-privacy) lists the commands that restore the folder.
+
+Each Windows account now keeps its settings, history, reports, text copies and result cards in its own `%LOCALAPPDATA%\SpaceClarity` folder, which other accounts can’t open or claim. The first launch moves the account’s files from its folder in the installation’s `Data` folder. Setup no longer creates `Data`. If an earlier version created it, Setup stops accounts from adding folders there. Automatic reports keep saving when the settings file cannot be read, with the default limit of 50.
+
+The Canadian French translation keeps colons, question marks and quotation marks on the same line as the preceding word.
+
+## What changed in 0.14.8
+
+Recycle Bin items start unchecked. Open the list to choose what to remove. Anything added after the scan stays unchecked and is marked **Added since the scan**.
+
+Disk Atlas keeps folder totals and up to 1,000 of the largest files in an automatic report. Choose **Save Report** on the live map to keep the full list when it fits. **Settings → Automatic Reports** lets you limit the number of automatic saves. When the limit is reached, existing reports stay on disk. You can remove several reports together, including damaged reports that can no longer be opened.
+
+Setup uses a native 64-bit helper to check the installation folder. Installation, repair and removal work without Windows PowerShell. Setup explains folder problems in the selected language. The application keeps using its own private account folder if another Windows account has already claimed the usual name.
+
+## What changed in 0.14.7
+
+SpaceClarity checks both the creation and modification dates before removing temporary files. Steam and Epic browser sessions stay unselected until you choose them. Scans allow other programs to save files in the folders being checked.
+
+Saved Reports shows how much space your reports occupy. You can delete a saved report after confirming your choice. Space Rewind retains history changes made by overlapping standard and administrator windows.
+
+Setup preserves additional translation files during reinstallation. You can choose whether to create a shared desktop shortcut.
 
 ## What changed in 0.14.6
 
@@ -174,8 +202,8 @@ SpaceClarity now uses the circular five-colour magnifying glass throughout the a
 
 | Location | Which files qualify |
 | --- | --- |
-| Downloaded Windows Updates and Delivery Optimization Cache | No minimum age. Windows may download the files again. SpaceClarity skips both caches if the update installer is busy, Windows Update requires a restart or its status cannot be checked. Finish the update, restart if required and scan again. |
-| Windows Temporary Files | Files at least one day old. |
+| Downloaded Windows Updates and Delivery Optimization Cache | Both creation and modification must be at least a day ago. Let active downloads finish before cleanup. Windows may download the files again. SpaceClarity skips both caches if the update installer is busy, Windows Update requires a restart or its status cannot be checked. Finish the update, restart if required and scan again. |
+| Windows Temporary Files | Only files created and last modified at least a day ago. |
 | System Minidumps and System Crash Dump | All eligible files in the Minidump directory, regardless of extension, and the separate `MEMORY.DMP` file. No minimum age. |
 | Archived Error Reports and Queued Error Reports | No minimum age. Removing queued reports can discard reports that Windows has yet to send. |
 
@@ -231,9 +259,9 @@ The [Report Saved popup](docs/05e-report-saved.png) shows where SpaceClarity sav
 
 ## Choose What to Remove From the Recycle Bin
 
-A fresh standard-user scan checks every eligible Recycle Bin entry across your drives. **Clear the checkbox beside anything you want to keep.** A new scan starts a new selection, so check your choices again before confirming.
+A fresh scan leaves **Recycle Bin** unchecked. Select only items you want to remove permanently. Starting another scan resets the selection.
 
-Click the [Recycle Bin row or its arrow](docs/03b-recycle-bin.png) to expand it. Compare the original folders if two entries have the same name. Windows may omit a location or size. Click the row again to collapse it. Reopening the row refreshes the Windows Shell listing and preserves your choices for matching items. New entries found during a refresh start checked unless you cleared the whole category. Changed entries and possible replacements stay unchecked. Recheck the list before confirming. The main checkbox shows a partial selection if you have cleared some entries. Clear the whole category to keep everything.
+Click the [Recycle Bin row or its arrow](docs/03b-recycle-bin.png) to expand it. Compare the original folders if two entries have the same name. Windows may omit a location or size. Click the row again to collapse it. Reopening the row refreshes the Windows Shell listing and preserves your choices for matching items. Items added since the scan appear unchecked with an **Added since the scan** label. Selecting the whole category covers only the items already listed. Changed entries and possible replacements stay unchecked. Recheck the list before confirming. The main checkbox shows a partial selection if you have cleared some entries. Clear the whole category to keep everything.
 
 Choose [Review Cleanup](docs/04c-empty-bin.png) to check the selected bin items alongside the other actions. Choose **Cancel** to make changes. **Clean Selected Items** permanently removes the checked bin entries. This cannot be undone. Items that arrive after review stay in the bin. SpaceClarity processes the bin first. Downloads and AppData folders recycled during the same cleanup stay in the bin.
 
@@ -264,7 +292,7 @@ Version 0.3.12 limited Windows caches, dumps and error reports to inspection at 
 
 ## Earlier changes in 0.3.11
 
-Version 0.3.11 removed the Recycle Bin from cleanup selections. Version 0.3.16 gave it a separate button. Version 0.3.17 restored the checkbox and combined review. Version 0.3.18 added individual checkboxes. In 0.3.24 eligible entries start checked on a fresh standard-user scan.
+Version 0.3.11 removed the Recycle Bin from cleanup selections. Version 0.3.16 gave it a separate button. Version 0.3.17 restored the checkbox and combined review. Version 0.3.18 added individual checkboxes. Version 0.14.8 leaves all entries unchecked until you select them.
 
 In 0.3.11, suspected leftover app folders were restricted to inspection and all administrator cleanup actions started unchecked. See [the changes in 0.9.0](#what-changed-in-090) and [Windows Leftovers](#review-windows-leftovers) for the current rules.
 
@@ -339,7 +367,7 @@ Select **Insights** to switch between the eight views. To see them with fictiona
 
 1. On [Home](docs/01-home.png), choose **Scan My PC**. [Looking Around Your PC…](docs/02-scanning.png) shows the current location and a running total. The checklist stays visible for at least five seconds. The saved report covers cleanup locations only. Choose **Cancel Scan** to stop early.
 2. When the heading changes to [Scan Complete](docs/02b-scan-complete.png), the checklist stays in place and the button changes to **View Results**. If **Report Saved** appears, choose **Close** or press **Escape**. Read the category sizes, total found, locations checked and entries examined at your own pace. The message “No files were removed.” confirms that the scan left your files alone. Choose **View Results** to open **Safe to Clean**.
-3. Review [categories and sizes](docs/03-results.png). Under **App Caches**, uncheck Steam and Epic web caches to keep their cookies and saved sessions. [Expand a downloads category](docs/04-review.png) to select individual files. Expand the [Recycle Bin](docs/03b-recycle-bin.png) and clear the checkboxes for items you want to keep. Expand [Windows Leftovers](docs/03c-windows-leftovers.png) to review locations selected for permanent deletion. Inspect [Leftover App Folders](docs/04d-appdata.png) before manually selecting any you no longer need. Check **Unverified App Folders** carefully. The installed application list was incomplete, so an application may still need them.
+3. Review [categories and sizes](docs/03-results.png). Under **App Caches**, leave Steam and Epic web caches unchecked to keep their cookies and saved sessions. [Expand a downloads category](docs/04-review.png) to select individual files. Expand the [Recycle Bin](docs/03b-recycle-bin.png) and check only the items you want to remove. Expand [Windows Leftovers](docs/03c-windows-leftovers.png) to review locations selected for permanent deletion. Inspect [Leftover App Folders](docs/04d-appdata.png) before manually selecting any you no longer need. Check **Unverified App Folders** carefully. The installed application list was incomplete, so an application may still need them.
 4. Choose **Review Cleanup**. Read the [confirmation list](docs/04b-confirm.png), including the actions for permanent deletion, recycling and opening another application. Choose **Cancel** to revise the selection or **Clean Selected Items** to proceed.
 5. Follow the [cleanup progress](docs/06-cleaning.png). Quick cleanups take about five seconds. **Stop Cleanup** stops further work where possible. Changes already made stay in effect. The [finished screen](docs/06b-cleanup-complete.png) stays open until you choose **View Cleanup Results**.
 6. Check [Cleanup Results](docs/07-done.png). If anything was skipped, choose [View Skipped Items](docs/07b-skipped-items.png) to see what happened and whether another attempt makes sense. A file in use may be removable after you close its app. Leave protected items alone. Choose **Scan Again** to check what is still eligible and review the new selection before confirming. The list does not delete or retry anything.
@@ -353,10 +381,10 @@ For a broader view, open [Disk Atlas](docs/05-space-map.png). Choosing a differe
 
 | Area | What to review |
 | --- | --- |
-| Temporary files and diagnostics | Old temporary files, crash dumps and Windows Error Reporting data. |
-| Recycle Bin | All eligible entries start checked on a fresh standard-user scan. Clear individual checkboxes or the whole category to keep items. Check your selection in [Review Cleanup](docs/04c-empty-bin.png) before confirming permanent removal. Unchecked items stay in the bin. |
+| Temporary files and diagnostics | Temporary files created and last modified at least a day ago, crash dumps and Windows Error Reporting data. |
+| Recycle Bin | All entries start unchecked. Items added while reviewing remain unchecked. Check your selection in [Review Cleanup](docs/04c-empty-bin.png) before confirming permanent removal. Unchecked items stay in the bin. |
 | Browsers | Specific cache directories for Chrome, Chromium, Edge, Brave, Vivaldi, Firefox and Opera. The browser’s password and bookmark stores are outside these rules. |
-| Applications | Caches for apps such as Discord, Spotify, Slack, Teams and VS Code, package managers including npm, pip, Yarn and NuGet, and game launchers including Steam, Epic, Battle.net, EA, Ubisoft Connect, Riot and GOG. Steam and Epic web caches start checked and may contain sign-in cookies. |
+| Applications | Caches for apps such as Discord, Spotify, Slack, Teams and VS Code, package managers including npm, pip, Yarn and NuGet, and game launchers including Steam, Epic, Battle.net, EA, Ubisoft Connect, Riot and GOG. Steam and Epic web caches start unchecked. Selecting them can sign you out. |
 | Graphics Shader Caches | NVIDIA, AMD, Intel, DirectX and Steam caches. AMD checks include DirectX, OpenGL and Vulkan cache folders. Eligible caches start checked, like Browser Caches and Temporary Files. Clear the checkbox before **Review Cleanup** to keep them. Games may stutter briefly while they rebuild deleted shaders. |
 | Downloads | Old Installers checks for setup files at least seven days old directly in Downloads. Large Downloads checks Downloads and its subfolders for other files of at least 250 MiB untouched for 30 days. It excludes recognised installer extensions. Both groups start unchecked. In Settings, choose whether selected downloads go to the Recycle Bin or are permanently deleted. |
 | Steam Games | Steam must report at least 1 GiB installed. The list includes games last played at least 60 days ago and games with an unknown play date. They start unchecked. Steam handles uninstall requests. |
@@ -378,6 +406,12 @@ For ordinary file cleanup, SpaceClarity rechecks the identity, location, length 
 The receipt separates permanently removed bytes, files moved to the Recycle Bin, requests sent to other apps, completed system actions and skipped items. File and map totals use logical sizes. Compression, sparse allocation, recycled files and other disk activity can make the change in available space differ from the removal total. Opening Steam or Windows Storage records a handoff without assuming that another app removed anything.
 
 ## Read and compare reports
+
+**Manage reports.** Open [Reports → Saved Reports](docs/09c-saved-reports.png) to see the total and each file’s size. Choose **Delete Report** for one file, or mark several and choose **Delete Selected Reports**. Check the names, count and size before confirming. Deletion is permanent. SpaceClarity rechecks the file’s identity, permissions and location. A changed file is left in place. You can remove a damaged or oversized generated report without opening it. Custom documents, preferences and history are excluded.
+
+**Automatic reports.** The app saves complete cleanup scans and a summary of each live drive map. Disk Atlas includes folder totals and up to 1,000 of the largest files. A saved summary only shows recorded paths. To keep the entire file index, choose **Save Report** while the live map is open. A manual save or command-line AXON export falls back to a summary if the full report would exceed 512 MiB. If the folder totals alone exceed the limit, the save fails. Existing files larger than 512 MiB cannot be opened here.
+
+**Limit automatic saves.** In **Settings → Automatic Reports**, choose a maximum of 1 to 500 reports. The default is 50. Automatic saving pauses when the next report would exceed this count or 1 GiB in total. Only the new automatic reports with the `Auto-` prefix count towards these limits. Existing reports are never deleted to make space. Remove old automatic reports to resume or use **Save Report** to keep a manual copy. At 1 GiB of total report storage, the Reports page also prompts you to review your files.
 
 1. In [Reports](docs/09-scan-reports.png), select **Open Report** and choose a file. To try the bundled report, select [demo-sample_report.axn2](demo-sample_report.axn2) in the installation folder. Use **Saved Reports** for your own saved scans and maps.
 2. **View Reports** opens with **Plain Text** selected. SpaceClarity displays the contents without markup. Scroll through it, select a passage, or use **Copy Text** to copy the text. For long documents, use the page controls to move between pages and **Copy Page** to copy only the current page.
@@ -411,12 +445,12 @@ SpaceClarity saves copies in the [account data folder](#storage-and-privacy). Th
 
 ### Report filenames
 
-Automatic saves use `Cleanup-Scan-` for **Scan My PC** and `Disk-Atlas-` for **Disk Atlas**. Saving a copy of a report containing both kinds of data, such as the bundled example, uses `Combined-Scan-`. These examples show a scan taken on 7 December 2026 at 2:30 p.m. local time, with a UTC offset of −07:00.
+Automatic saves use `Auto-Cleanup-Scan-` for **Scan My PC** and `Auto-Disk-Atlas-` for **Disk Atlas**. Saving a copy of a report containing both kinds of data, such as the bundled example, uses `Combined-Scan-`. These examples show a scan taken on 7 December 2026 at 2:30 p.m. local time, with a UTC offset of −07:00.
 
 | Report | Example filename |
 | --- | --- |
-| Cleanup scan | `Cleanup-Scan-12-Findings-2026-12-07_14-30-00-0700.axn2` |
-| Disk Atlas | `Disk-Atlas-C-82543-Files-2026-12-07_14-30-00-0700.axn2` |
+| Cleanup scan | `Auto-Cleanup-Scan-12-Findings-2026-12-07_14-30-00-0700.axn2` |
+| Disk Atlas | `Auto-Disk-Atlas-C-82543-Files-2026-12-07_14-30-00-0700.axn2` |
 | Combined report copy | `Combined-Scan-C-12-Findings-82543-Files-2026-12-07_14-30-00-0700.axn2` |
 
 **Findings** counts the entries saved in the report. A single finding can cover many files. The live list of Recycle Bin items stays out of the report. **Files** counts mapped files. Map names use a drive letter or the word `Folder`. The generated name omits personal folder and account names.
@@ -433,13 +467,36 @@ A normal launch creates a missing `settings.axn2` with the initial preferences b
 
 SpaceClarity uses [serde_axon 1.2.0](https://crates.io/crates/serde_axon/1.2.0) from crates.io for settings and scan reports. `Cargo.lock` pins the package and registry checksum.
 
-Setup creates `Data` inside the chosen installation folder. Each account uses a subfolder named with its Windows security identifier (SID). To find yours, run `whoami /user` and paste the full path into Explorer, replacing `<SID>` in `%ProgramFiles%\SpaceClarity\Data\<SID>` with the displayed identifier. For a custom installation, use its path in place of `%ProgramFiles%\SpaceClarity`. You can also open the installation folder, choose `Data` and open the folder matching your SID. Each account can read and write its own files. The installed `Languages` folder, offline help and bundled report sit alongside `Data`.
+Each Windows account keeps its documents in its own `%LOCALAPPDATA%\SpaceClarity` folder, normally `C:\Users\<account>\AppData\Local\SpaceClarity`. Paste `%LOCALAPPDATA%\SpaceClarity` into the Explorer address bar to open yours. SpaceClarity creates the folder on first use and gives access only to your account and Windows itself. It never uses an existing folder with another owner or other permissions. The installed `Languages` folder, offline help and bundled report stay in the installation folder.
 
 On upgrade from 0.14.5, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. A conflicting filename stays on the Desktop. Text and PNG exports also stay there and can be copied separately.
 
-Before backing up, fully exit SpaceClarity and copy your SID folder. Uninstalling preserves the Data directory. Install SpaceClarity again in the same location to reuse it.
+On upgrade from 0.14.6, 0.14.7 or 0.14.8, each account’s first launch moves every file from its old folder in the installation’s `Data` folder. That folder is `Data\<SID>`, or the private folder with a random suffix recorded under `HKCU\Software\SpaceClarity\DataFolders`. SpaceClarity verifies each copy before deleting the original, then removes the emptied folder. A file whose name is already taken, a linked file and a file owned by another account stay where they are, and SpaceClarity says that some documents remain. To find your old folder, run `whoami /user` and open the folder named with the displayed security identifier (SID) in `Data`. Compare the remaining files with those in `%LOCALAPPDATA%\SpaceClarity`, keep the copies you want and delete the rest.
 
-Reports can contain private file paths. Windows limits access to each account’s data folder. A full drive or damaged folder permissions can prevent a save. If the installation’s Data folder is missing, run Setup again and choose the same installation folder.
+A program started without your Windows profile, for example with `runas /noprofile`, still finds `%LOCALAPPDATA%\SpaceClarity`, because Windows records the location of every profile for the whole PC. Such a program can’t read the record of an old folder with a random suffix, so that folder moves at your next normal launch. An account that has never signed in has no profile folder yet. Its settings last until SpaceClarity exits, and reports can’t be saved until the account signs in normally.
+
+Before backing up, fully exit SpaceClarity and copy `%LOCALAPPDATA%\SpaceClarity`. The **Report Saved** popup shows the full path. Uninstalling keeps each account’s folder, and a later installation in any folder uses it again.
+
+**Startup after uninstall.** Setup removes matching startup commands for accounts signed in during removal. If you were signed out, sign in and open **Task Manager → Startup apps**. Disable the old SpaceClarity entry if present. To remove it altogether, open Registry Editor and look under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Remove only the value called `SpaceClarity` if its data is exactly the quoted path of the removed executable followed by ` --background`, for example `"C:\Program Files\SpaceClarity\spaceclarity.exe" --background`. Leave the key and all other entries alone. If you have reinstalled SpaceClarity, use **Settings → Start with Windows** in the current installation instead.
+
+**Program folder permissions.** Setup gives the installation folder and its `Languages` folder fixed permissions: full control for SYSTEM and Administrators, read and run for Users. Setup no longer creates `Data`. If an earlier version created it, Setup lets each signed-in account list it and open its own old folder but never add a folder. The folders inside keep their own permissions. If the owner or permissions of these folders, or of a folder above them, change after installation, Setup refuses to update or remove SpaceClarity. The uninstaller deletes files there with administrator rights, so a folder that other accounts can change is never trusted. To restore the settings that Setup applies, open PowerShell as an administrator and run the following commands. For a custom installation, change the first line.
+
+```powershell
+$program = "$env:ProgramFiles\SpaceClarity"
+$protected = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;OW)'
+$listOnly = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;AU)'
+$folders = @(($program, $protected), ("$program\Languages", $protected))
+if (Test-Path -LiteralPath "$program\Data") { $folders += , ("$program\Data", $listOnly) }
+foreach ($folder in $folders) {
+    $acl = Get-Acl -LiteralPath $folder[0]
+    $acl.SetSecurityDescriptorSddlForm($folder[1], 'Owner, Group, Access')
+    Set-Acl -LiteralPath $folder[0] -AclObject $acl
+}
+```
+
+A changed folder above the installation folder, such as `Program Files`, needs its original permissions back. If Setup reports a link, junction or alias in the path, an administrator must put the original folder back in its place.
+
+Reports can contain private file paths. Windows limits access to each account’s data folder. A full drive or damaged folder permissions can prevent a save. If SpaceClarity says that its folder isn’t private to your account, rename `%LOCALAPPDATA%\SpaceClarity`, reopen SpaceClarity and copy your files into the new folder.
 
 Copying documents can change their permissions. On drives with Windows file permissions, choose **Settings → Protect Existing Files**, read the scope and confirm with **Protect Files**. This checks settings, both history files and automatically named scan and map reports in the active data directory only. It skips linked, offline, invalid, inaccessible and other users’ files. The result counts changed and skipped documents. Already protected files need no change. The tool leaves the folder permissions, document contents, custom filenames, bundled example and all other directories alone.
 
@@ -448,8 +505,9 @@ Copying documents can change their permissions. On drives with Windows file perm
 | Preferences | `settings.axn2` | `spaceclarity/settings` |
 | Drive history | `history.axn2` | `spaceclarity/history` |
 | Installation comparisons | `installations.axn2` | `spaceclarity/installations` |
-| Cleanup scan | `Cleanup-Scan-*.axn2` | `spaceclarity/scan-report` |
-| Disk Atlas | `Disk-Atlas-*.axn2` | `spaceclarity/scan-report` |
+| Cleanup scan | `Auto-Cleanup-Scan-*.axn2` | `spaceclarity/scan-report` |
+| Disk Atlas | `Auto-Disk-Atlas-*.axn2` | `spaceclarity/scan-report` |
+| Manual copies and older reports | `Cleanup-Scan-*.axn2` or `Disk-Atlas-*.axn2` | `spaceclarity/scan-report` |
 | Combined report copy | `Combined-Scan-*.axn2` | `spaceclarity/scan-report` |
 | Bundled report | `demo-sample_report.axn2` | `spaceclarity/scan-report` |
 
@@ -480,7 +538,7 @@ Under **Application → Appearance**, choose **Light** (the default) or **Dark**
 **Start with Windows** is available in both session types with writable settings. It applies to the account running SpaceClarity. If you entered credentials for a different administrator, check which account you intend to register. Enable it to register this copy under the current user’s `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` key. Windows starts the executable with `--background` at sign-in. This also enables the tray. A disabled Windows startup entry stays disabled until you enable it in **Windows Settings → Apps → Startup**. SpaceClarity leaves unrelated entries alone. Use Windows Settings to uninstall SpaceClarity. To install an update, exit the app and run the newer setup executable.
 
 - **Low space** checks the system drive every 30 or 60 minutes at a threshold of 1 to 500 GiB.
-- **Weekly cache review** requires a verified desktop account. It waits for five minutes of inactivity and AC power. It stops on activity, battery power or a five-minute timeout. It can remind you when it finds at least 1 GiB.
+- **Weekly cache review** requires a verified desktop account. It waits for five minutes of inactivity and AC power. It stops on activity, battery power or a 30-minute timeout. After repeated timeouts it waits longer between attempts. It can remind you when it finds at least 1 GiB.
 - Both checks share a limit of one reminder in 24 hours. The tray menu can pause reminders for a day. Opening a notification starts a fresh review. Background checks never run cleanup.
 
 When periodic readings and low-space reminders are both on, a sufficiently reliable recent trend can also warn when the system drive is projected to reach the threshold within a week. This shares the existing daily reminder limit. History settings are under **Insights → Rewind → History**.
@@ -489,7 +547,7 @@ When periodic readings and low-space reminders are both on, a sufficiently relia
 
 Open [How to Translate SpaceClarity](Languages/SpaceClarity-Translation-Guide.html) to try a short German translation, check your progress and learn how to create your own language file.
 
-Open the installation’s `Languages` folder. Settings and reports are kept separately in `Data\<SID>`. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
+Open the installation’s `Languages` folder. Settings and reports are kept separately in `%LOCALAPPDATA%\SpaceClarity`. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
 
 1. To change a translation, open its file in a UTF-8 text editor. To add a language, copy `en.axn2` to a new file in the same folder. For German, use `de.axn2`, set `code` to `"de"` and set `name` to `"Deutsch"`. You can add your name under `translator`.
 2. Keep `axondoc{` at the start, preserve the section and entry names and edit the text in quotation marks. Keep every `{}` placeholder where its value belongs. In `common.item_number`, for instance, `"Item {}"` could become `"Eintrag {}"`.
@@ -505,6 +563,13 @@ The progress total comes from the English entries built into this version. Missi
 This test build contains no update client, release feed, or updater preferences. The release signing workflow is separate from the application.
 
 ## Command line
+
+When a script needs the exit code, wait for the desktop process explicitly. In PowerShell, run this example in the installation folder with a new file name.
+
+```powershell
+$job = Start-Process -FilePath .\spaceclarity.exe -ArgumentList '--scan-report', 'review.axn2', '--demo' -Wait -PassThru
+if ($job.ExitCode -ne 0) { throw "Report export failed with exit code $($job.ExitCode)." }
+```
 
 Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo]` with a new `.axn2` or `.txt` output name. The command saves cleanup findings and maps the system drive by default. Supply `--map DIRECTORY` to change the mapping location. With `--demo`, both the findings and the map are fictional. For `--export-text`, give the path to an existing AXON Next document and a new `.txt` output name. A full output path must point inside the account data folder. SpaceClarity rejects other output directories, reserved document names and existing files. A bare output name always refers to this data folder, even if the command runs from elsewhere.
 
@@ -549,15 +614,15 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Install NSIS 3.11 or newer. After building the release executable on Windows, run `.\installer\build.ps1` from the repository root. The resulting `target\installer\SpaceClarity-0.14.6-Windows-x64-Setup.exe` includes the program, the help pages, the bundled report, languages and licence files. See the [release signing guide](packaging/SIGNING.md) to verify a signed installer.
-
-## Dependency changes in 0.2.3
-
-Slint and its build tools now use 1.19.1. The Windows bindings share one version each of `windows` and `windows-core`. The normal dependency tree dropped from 27 duplicated library names to five on both Windows x64 targets. Three remain when procedural macros are excluded. The [dependency review](DEPENDENCIES.md) lists the versions, their consumers, the full lockfile comparison and the checks that prevent regressions.
+Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.14.9-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
 
 ## Verification
 
-### Verification for 0.14.6
+### Verification for 0.14.9
+
+The Windows workflow runs the native unit and CLI integration tests, builds the executable and packages the installer. New unit tests cover the data folder in the account’s profile, an existing folder that SpaceClarity didn’t create, moving every file from an old account folder and automatic saves with an unreadable settings file. The packaging script rejects an executable or setup helper that imports the Visual C++ runtime. The installer test checks that Setup creates no Data folder and locks one kept from 0.14.8, and that an account’s 0.14.8 files move into its profile. It also starts the app as a standard user without a loaded profile, and with a data folder that an administrator created. The release input check compares every list of installed files with the NSIS manifest. On Linux, 335 unit and interaction tests and 2 command-line integration tests passed. The Windows build of the application, its tests and the setup helper compiled without warnings. Consult the [workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml) for the result of a specific commit. The [Windows checks](docs/WINDOWS-VERIFICATION.md) describe the interactive checks for the installed app.
+
+### Verification for 0.14.8
 
 The Windows workflow runs the native unit and CLI integration tests, builds the executable and packages the installer. Consult the [workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml) for the result of a specific commit. The [Windows checks](docs/WINDOWS-VERIFICATION.md) describe the interactive checks for the installed app.
 

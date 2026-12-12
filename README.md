@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.14.6](https://img.shields.io/badge/version-0.14.6-4c6ef5)](CHANGELOG.md)
+[![version 0.14.9](https://img.shields.io/badge/version-0.14.9-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -32,7 +32,7 @@ Disk Atlas shows how a drive’s contents are divided among folders. You can fol
 
 [![Disk Atlas showing a 224.1 GiB drive map, folder sizes and the largest files in a demo session](docs/05-space-map.png)](docs/05-space-map.png)
 
-*Disk Atlas with fictional data. [Browse all 45 screenshots](docs/SCREENSHOTS.md).*
+*Disk Atlas with fictional data. [Browse all 48 screenshots](docs/SCREENSHOTS.md).*
 
 ## How much space do you need?
 
@@ -50,7 +50,7 @@ Suppose you have 14 GiB free and want to install a 15 GiB game while keeping 2 G
 * **Review Cleanup** lists what will be permanently deleted, sent to the Recycle Bin or handed over to another application. After cleanup, [View Skipped Items](docs/07b-skipped-items.png) explains what stayed behind and why.
 
 > [!IMPORTANT]
-> Recycle Bin items start selected in a standard-user scan. Expand **Recycle Bin** and untick anything you want to keep. Confirming cleanup permanently deletes the selected bin items. Stopping a cleanup cannot undo completed actions.
+> **Recycle Bin** starts unchecked. Expand the list and select only what you want to delete permanently. New items stay unchecked when the list refreshes. Stopping cleanup cannot undo actions already completed.
 
 | Choose individual items | Review the proposed actions |
 | --- | --- |
@@ -73,9 +73,9 @@ The eight [Insights tools](INSIGHTS.md) use scan results, recorded drive reading
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.14.6-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.14.9-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
-Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Uninstalling leaves the Data folder in place. Reinstall in the same location to use those files again.
+Setup and removal check the installation folder with a built-in 64-bit helper. Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the optional desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Uninstalling leaves each account’s `%LOCALAPPDATA%\SpaceClarity` folder in place, and a later installation uses those files again.
 
 To explore the app with fictional files and simulated cleanup, open PowerShell in the application folder and run
 
@@ -87,9 +87,15 @@ Choose **Scan My PC**, wait for **Scan Complete**, then select **View Results**.
 
 ## Storage and privacy
 
-SpaceClarity saves settings, history and reports under `Data\<SID>` inside its installation folder. Windows assigns each account a security identifier (SID). Run `whoami /user` to find yours. Paste the complete path in Explorer, replacing `<SID>` in `%ProgramFiles%\SpaceClarity\Data\<SID>` with your identifier. For a custom installation, use that installation’s path instead. SpaceClarity reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
+SpaceClarity saves settings, history and reports in each Windows account’s own `%LOCALAPPDATA%\SpaceClarity` folder. Paste `%LOCALAPPDATA%\SpaceClarity` into the Explorer address bar to open yours. Only your account and Windows itself can open it, and uninstalling SpaceClarity leaves it in place. SpaceClarity reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). The **Report Saved** message shows the path in use.
 
-On upgrade from 0.14.5, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. A conflicting filename stays on the Desktop. Text and PNG exports also stay there and can be copied separately.
+Open **Reports → Saved Reports** to see how much space the reports use. Select one or more reports, check their names and confirm to delete them permanently. Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
+
+Automatic Disk Atlas reports keep folder totals and up to 1,000 of the largest files. For the full file list, choose **Save Report** on the live map. SpaceClarity saves a summary if the list would put the report over 512 MiB. Automatic saves pause at 50 reports or 1 GiB. You can change the count in **Settings → Automatic Reports**. SpaceClarity keeps existing reports until you choose to delete them.
+
+If you used the 0.14.5 test build, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. A conflicting filename stays on the Desktop. Text and PNG exports also stay there and can be copied separately.
+
+If you used 0.14.6, 0.14.7 or 0.14.8, the first launch moves every file from your account’s folder in the installation’s `Data` folder after verifying each copy, then removes the emptied folder. A file whose name is already taken stays behind, and SpaceClarity says that some documents remain. [Storage and privacy](REFERENCE.md#storage-and-privacy) explains how to find them.
 
 Reports can contain personal file and folder names. To share cleanup totals without exposing those paths, use the [PNG result card](docs/08-share-card.png). See [Storage and privacy](REFERENCE.md#storage-and-privacy) for file locations, permissions and naming conventions.
 
@@ -122,13 +128,18 @@ cargo test --locked --all-targets
 cargo build --release --locked
 ```
 
-To build the Windows installer, install NSIS 3.11 or newer and run the packaging script from the repository root.
+The repository’s `.cargo/config.toml` links the C runtime statically, so SpaceClarity runs on Windows without the Visual C++ Redistributable. A Windows Cargo build alone lacks the installed language files and per-account storage. For a full Windows test, build and run Setup. Launch the installed copy from Start.
+
+To build the installer from a clean checkout, use PowerShell 7 and install 7-Zip in its default location. Run the following from the repository root. The first command downloads and verifies the pinned NSIS compiler and its 64-bit resources. When Debian’s main archive no longer has the resource package, it uses the permanent copy on `snapshot.debian.org`. The second builds the Rust helper and packages the release.
 
 ```powershell
-.\installer\build.ps1
+$compiler = ./.github/workflows/prepare-nsis.ps1
+./installer/build.ps1 -CompilerPath $compiler
 ```
 
-The setup executable is written to `target\installer\SpaceClarity-0.14.6-Windows-x64-Setup.exe`.
+If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly. Setup requires the native x64 target.
+
+The setup executable is written to `target\installer\SpaceClarity-0.14.9-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 
