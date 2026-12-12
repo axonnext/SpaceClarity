@@ -112,7 +112,7 @@ jobs:
                   throw "Unexpected publisher or missing timestamp on $File"
               }
           }
-          $rootFiles = @('spaceclarity.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
+          $rootFiles = @('spaceclarity.exe', 'setup-guard.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
           $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
           $languagePaths = @($languageFiles | ForEach-Object { "Languages/$_" })
           $files = $rootFiles + $languagePaths
@@ -140,9 +140,11 @@ jobs:
           }
           if (($hashes -join ',') -cne $env:UNSIGNED_HASHES) { throw 'Files differ from the tested build.' }
           $application = Join-Path $dir spaceclarity.exe
+          $guard = Join-Path $dir setup-guard.exe
           Sign-Executable $application
+          Sign-Executable $guard
 
-          # Authenticate all installed files, including the signed application.
+          # Authenticate the signed setup helper alongside the installed files.
           $lines = foreach ($file in $files) {
             (Get-FileHash -LiteralPath (Join-Path $dir $file) -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $file
           }
@@ -162,7 +164,7 @@ jobs:
             throw 'Wrong checksum signer'
           }
           $outputDir = Join-Path $work 'output'
-          ./installer/build.ps1 -Executable $application -PayloadDirectory $dir -OutputDirectory $outputDir
+          ./installer/build.ps1 -RequiredNsisSeries '3.13' -Executable $application -SetupGuard $guard -PayloadDirectory $dir -OutputDirectory $outputDir
           $result = Join-Path $outputDir $name
           Sign-Executable $result
           "hash=$((Get-FileHash -LiteralPath $result -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT

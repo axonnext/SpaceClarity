@@ -28,6 +28,12 @@ jobs:
       - name: Reject signing outside the protected default branch
         if: inputs.sign_release && (!github.ref_protected || github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
         run: throw 'Signing requires the protected default branch.'
+      - name: Check required workflow files and reject malformed release inputs
+        run: |
+          if (!(Test-Path -LiteralPath 'tests/check-release-inputs.ps1' -PathType Leaf)) {
+            throw 'Missing required workflow file tests/check-release-inputs.ps1.'
+          }
+          ./tests/check-release-inputs.ps1
       - name: Require the independently configured release publisher pin
         if: inputs.sign_release
         env:
@@ -42,8 +48,6 @@ jobs:
         run: |
           ./.github/workflows/check-bindings.ps1
           ./tests/check-dependencies.ps1
-      - name: Reject malformed release packages without a signing key
-        run: ./tests/check-release-inputs.ps1
       - name: Run all tests natively and require both registry and access token checks
         env:
           TMP: ${{ runner.temp }}
@@ -74,13 +78,23 @@ jobs:
           }
       - name: Build the Windows executable
         run: cargo +1.100.1-x86_64-pc-windows-msvc build --release --locked
+      - name: Test the directory checks and build the native x64 setup helper
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+        run: |
+          rustc --edition=2024 --test installer/setup_guard.rs -o "$env:RUNNER_TEMP/setup-guard-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compile the setup checks.' }
+          & "$env:RUNNER_TEMP/setup-guard-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Native setup checks failed.' }
+          rustc --edition=2024 --target x86_64-pc-windows-msvc -C opt-level=s -C panic=abort -C strip=symbols -C target-feature=+crt-static installer/setup_guard.rs -o target/release/setup-guard.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compile the native setup helper.' }
       - name: Check the version and stage the report, languages, notices, offline guide and licence files
         id: payload
         run: |
           $version = (Get-Content -Raw Cargo.toml | Select-String -Pattern '(?m)^version = "([0-9.]+)"').Matches[0].Groups[1].Value
           $manifest = [xml](Get-Content -Raw assets/spaceclarity.manifest)
           if (!$version -or $manifest.assembly.assemblyIdentity.version -ne "$version.0") { throw 'Application version mismatch.' }
-          $rootFiles = @('spaceclarity.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
+          $rootFiles = @('spaceclarity.exe', 'setup-guard.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
           $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
           $languagePaths = @($languageFiles | ForEach-Object { "Languages/$_" })
           $files = $rootFiles + $languagePaths
@@ -108,25 +122,32 @@ jobs:
               $out.Write($bytes, 0, $bytes.Length)
             }
           } finally { $out.Dispose() }
-          $exe = 'target/release/spaceclarity.exe'
           # The protected signer accepts only the exact unsigned build tested here.
-          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') {
-            throw 'Expected a fresh unsigned build.'
+          foreach ($exe in 'target/release/spaceclarity.exe', 'target/release/setup-guard.exe') {
+            if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') {
+              throw "Expected a fresh unsigned build of $exe."
+            }
           }
           $hashes = foreach ($name in $files) {
             (Get-FileHash -Algorithm SHA256 -LiteralPath "target/release/$name").Hash
           }
           "hashes=$($hashes -join ',')" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Install the NSIS compiler
-        run: choco upgrade nsis --version=3.11 --allow-downgrade --yes --no-progress
-      - name: Build and test the Windows installer
+      - name: Build and test the native x64 installer using NSIS 3.13
         id: pack
         env:
           VERSION: ${{ steps.payload.outputs.version }}
         run: |
-          ./installer/build.ps1 -PayloadDirectory target/release
+          $compiler = ./.github/workflows/prepare-nsis.ps1
+          ./installer/build.ps1 -CompilerPath $compiler -RequiredNsisSeries '3.13' -PayloadDirectory target/release -SetupGuard target/release/setup-guard.exe
           $setup = "target/installer/SpaceClarity-$env:VERSION-Windows-x64-Setup.exe"
+          ./.github/workflows/extract-installer-payload.ps1 -Setup $setup -Destination target/unpacked
+          foreach ($entry in Get-ChildItem -LiteralPath target/unpacked -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath((Resolve-Path target/unpacked).Path, $entry.FullName)
+            if ((Get-FileHash -LiteralPath $entry.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path 'target/release' $relative)).Hash) {
+              throw "Extracted installer payload differs from the build at $relative."
+            }
+          }
           ./.github/workflows/test-installer.ps1 -Setup $setup -PayloadDirectory target/release -Version $env:VERSION
           "hash=$((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
       - name: Upload the Windows setup

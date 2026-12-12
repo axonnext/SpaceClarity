@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$rootFiles = @('spaceclarity.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
+$rootFiles = @('spaceclarity.exe', 'setup-guard.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
 $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
 $languagePaths = @($languageFiles | ForEach-Object { "Languages/$_" })
 $files = $rootFiles + $languagePaths
@@ -89,9 +89,11 @@ if ($publisher.Subject -eq $publisher.Issuer -or $publisher.Subject -match 'Spac
 }
 
 if (!$IsWindows) { throw 'Authenticode verification requires Windows.' }
-$sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $root.FullName 'spaceclarity.exe')
-if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
-    !$sig.TimeStamperCertificate -or $sig.SignerCertificate.GetCertHashString($sha256) -ne $PublisherSha256) {
-    throw 'Untrusted or missing publisher signature or timestamp on spaceclarity.exe'
+foreach ($name in 'spaceclarity.exe', 'setup-guard.exe') {
+    $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $root.FullName $name)
+    if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
+        !$sig.TimeStamperCertificate -or $sig.SignerCertificate.GetCertHashString($sha256) -ne $PublisherSha256) {
+        throw "Untrusted or missing publisher signature or timestamp on $name"
+    }
 }
-'Verified the publisher, signed checksums and timestamped executable signature.'
+'Verified the publisher, signed checksums and timestamped application and helper signatures.'
