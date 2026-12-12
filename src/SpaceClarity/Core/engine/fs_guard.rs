@@ -18,6 +18,8 @@ pub(super) struct Stamp {
     pub readonly: bool,
     #[cfg(windows)]
     pub attributes: u32,
+    #[cfg(windows)]
+    pub created: Option<SystemTime>,
     pub bytes: u64,
     pub modified: SystemTime,
 }
@@ -25,7 +27,12 @@ pub(super) struct Stamp {
 #[derive(Clone, Copy)]
 pub(super) enum Access {
     Inventory,
+    /// A long-lived cleanup pin allows saves inside the directory while
+    /// denying deletion and renaming of the directory itself.
     GuardAncestor,
+    /// Short, path-based Shell handoffs and target writer checks.
+    #[cfg(windows)]
+    Handoff,
     Delete,
     /// A Windows cleanup candidate must allow an exclusive open.
     DeleteWindows,
@@ -102,7 +109,11 @@ pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
             FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         ),
-        Access::GuardAncestor => (FILE_READ_ATTRIBUTES | FILE_TRAVERSE, FILE_SHARE_READ),
+        Access::GuardAncestor => (
+            FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        ),
+        Access::Handoff => (FILE_READ_ATTRIBUTES | FILE_TRAVERSE, FILE_SHARE_READ),
         Access::DeleteWindows => (FILE_READ_ATTRIBUTES | DELETE, 0),
         Access::Delete | Access::DeleteReadonlyCache => {
             (FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ)
@@ -118,9 +129,9 @@ pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
     let stamp = file_stamp(&file, access)?;
-    if matches!(access, Access::Inventory) {
-        // A read-only scan permits directory writers. Reject a transient
-        // ancestor redirection even if the original path is later restored.
+    if !matches!(access, Access::Handoff) {
+        // A shared directory pin permits ordinary writers. Check the actual
+        // opened path even for final deletion and recycling handles.
         crate::Core::spacemap::verify_read_path(&file, path)?;
     }
     Ok((file, stamp))
@@ -165,17 +176,20 @@ fn file_stamp(file: &File, access: Access) -> io::Result<Stamp> {
         ));
     }
     let created = info.ftCreationTime;
+    let meta = file.metadata()?;
+    let birth = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
     Ok(Stamp {
         id: Identity {
             volume: info.dwVolumeSerialNumber.into(),
             index,
-            birth: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+            birth,
         },
         directory,
         readonly: info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0,
         attributes: info.dwFileAttributes,
         bytes: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
-        modified: file.metadata()?.modified()?,
+        created: meta.created().ok().filter(|_| birth != 0),
+        modified: meta.modified()?,
     })
 }
 
@@ -348,23 +362,86 @@ pub(super) fn allocation(file: &File, stamp: &Stamp) -> Option<u64> {
     meta.blocks().checked_mul(512)
 }
 
-/// Pin ancestors from the volume root down. A junction check on the final
-/// component alone would accept paths reached through a junction higher up.
+/// Strict pins for path-based Shell handoffs outside the cleanup engine.
+#[cfg(windows)]
 pub(crate) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
+    pin_chain(path, None, Access::Handoff)
+}
+
+/// Pin ancestors from the volume root down, or only the part of the chain
+/// below a still-pinned root. Never follow links in intermediate components.
+fn pin_chain(path: &Path, held: Option<&Path>, access: Access) -> io::Result<Vec<File>> {
     if !regular_absolute(path) {
         return Err(rejected("Expected an absolute local path"));
     }
-    let mut chain: Vec<_> = path.ancestors().collect();
+    if held.is_some_and(|prefix| !path.starts_with(prefix)) {
+        return Err(rejected("Path outside the pinned directory"));
+    }
+    let mut chain: Vec<_> = path.ancestors().take_while(|p| Some(*p) != held).collect();
     chain.reverse();
     let mut handles = Vec::with_capacity(chain.len());
     for parent in chain {
-        let (handle, stamp) = open(parent, Access::GuardAncestor)?;
+        let (handle, stamp) = open(parent, access)?;
         if !stamp.directory {
             return Err(rejected("An ancestor is not a directory"));
         }
         handles.push(handle);
     }
     Ok(handles)
+}
+
+/// Own the pins together with the path they cover. A caller cannot skip
+/// checking a prefix just by supplying an arbitrary trusted path.
+pub(super) struct CleanupPins<'a> {
+    path: &'a Path,
+    handles: Vec<File>,
+}
+
+impl<'a> CleanupPins<'a> {
+    pub(super) fn new(path: &'a Path) -> io::Result<Self> {
+        Ok(Self {
+            path,
+            handles: pin_chain(path, None, Access::GuardAncestor)?,
+        })
+    }
+
+    pub(super) fn include_root(&mut self, path: &'a Path) -> io::Result<Stamp> {
+        if path.parent() != Some(self.path) || !regular_absolute(path) {
+            return Err(rejected("Expected a direct child directory"));
+        }
+        let (handle, stamp) = open(path, Access::GuardAncestor)?;
+        if !stamp.directory {
+            return Err(rejected("Expected a directory"));
+        }
+        // Retain the existing refusal to clean a target with an active
+        // directory writer. Never retain this probe during file operations.
+        #[cfg(windows)]
+        if open(path, Access::Handoff)?.1.id != stamp.id {
+            return Err(rejected("Directory changed during access"));
+        }
+        self.path = path;
+        self.handles.push(handle);
+        Ok(stamp)
+    }
+
+    pub(super) fn below(&self, parent: &Path) -> io::Result<Vec<File>> {
+        if self.path == parent {
+            return Ok(Vec::new());
+        }
+        pin_chain(parent, Some(self.path), Access::GuardAncestor)
+    }
+
+    pub(super) fn release_root(&mut self, root: &Path) -> io::Result<()> {
+        if self.path != root || self.handles.len() < 2 {
+            return Err(rejected("Expected the pinned root directory"));
+        }
+        self.path = self
+            .path
+            .parent()
+            .ok_or_else(|| rejected("Missing parent directory"))?;
+        self.handles.pop();
+        Ok(())
+    }
 }
 
 #[cfg(windows)]

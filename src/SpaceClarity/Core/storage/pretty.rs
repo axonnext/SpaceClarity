@@ -1,6 +1,7 @@
 //! Layout for SpaceClarity's own serde_axon output. Never rewrite a document
 //! supplied by the user. In particular, path punctuation is part of the value.
 use super::*;
+use crate::Core::spacemap::BigFile;
 use std::fmt::Write as _;
 
 pub(super) const PREFIX: &str = "axondoc{\n  document_type: \"spaceclarity/scan-report\"\n";
@@ -90,6 +91,7 @@ fn list<T: Serialize>(out: &mut String, key: &str, items: &[T], depth: usize) ->
         out.push('\n');
         for group in items.chunks(RUN) {
             batch(out, group, depth + 1)?;
+            check_report_size(out.len())?;
         }
         out.push_str(&pad);
     }
@@ -145,7 +147,95 @@ fn created_token(at: &chrono::DateTime<chrono::FixedOffset>) -> io::Result<Strin
     serde_axon::writer::to_string(&value).map_err(invalid)
 }
 
+// The live map stays complete. Automatic reports keep a short index, and
+// explicit exports only shorten it if the entire document would be too large.
+const SUMMARY_FILES: usize = 1_000;
+
+fn largest_files(files: &[BigFile]) -> Vec<&BigFile> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    // A user-supplied report need not have sorted rows. Keep at most 1,000
+    // indices in memory, preserving input order for ties.
+    let mut best = BinaryHeap::new();
+    for (i, f) in files.iter().enumerate() {
+        let key = (Reverse(f.bytes), i);
+        if best.len() < SUMMARY_FILES {
+            best.push(key);
+        } else if let Some(mut smallest) = best.peek_mut()
+            && key < *smallest
+        {
+            *smallest = key;
+        }
+    }
+    best.into_sorted_vec()
+        .into_iter()
+        .map(|(_, i)| &files[i])
+        .collect()
+}
+
+// Measure the exact escaped size a batch at a time. Do not first allocate a
+// 512 MiB buffer just to discover that a full index will not fit.
+fn index_size<T: Serialize>(files: &[T], budget: usize) -> io::Result<Option<usize>> {
+    let mut len = "      largest: []\n".len();
+    if !files.is_empty() {
+        len += "\n      ".len();
+    }
+    let mut row = String::new();
+    for group in files.chunks(RUN) {
+        row.clear();
+        batch(&mut row, group, 4)?;
+        len = len.saturating_add(row.len());
+        if len > budget {
+            return Ok(None);
+        }
+    }
+    Ok((len <= budget).then_some(len))
+}
+
+fn file_index(
+    out: &mut String,
+    files: &[BigFile],
+    automatic: bool,
+    budget: usize,
+    tail_size: usize,
+) -> io::Result<ReportDetail> {
+    let automatic_summary = automatic && files.len() > SUMMARY_FILES;
+    if !automatic_summary && let Some(len) = index_size(files, budget)? {
+        out.try_reserve_exact(len + tail_size)
+            .map_err(io::Error::other)?;
+        list(out, "largest", files, 3)?;
+        return Ok(ReportDetail::Full);
+    }
+    let largest = largest_files(files);
+    let mut kept = largest.len();
+    loop {
+        if let Some(len) = index_size(&largest[..kept], budget)? {
+            out.try_reserve_exact(len + tail_size)
+                .map_err(io::Error::other)?;
+            list(out, "largest", &largest[..kept], 3)?;
+            return Ok(if automatic_summary && kept == largest.len() {
+                ReportDetail::AutomaticSummary
+            } else {
+                ReportDetail::SizeLimited
+            });
+        }
+        if kept == 0 {
+            // Even folder totals alone exceed the supported document size.
+            return Err(invalid("AXON document exceeds the supported file size"));
+        }
+        kept /= 2;
+    }
+}
+
 pub(super) fn report(data: &Report) -> io::Result<String> {
+    encode_snapshot(data, false, REPORT_LIMIT).map(|(text, _)| text)
+}
+
+pub(super) fn encode_snapshot(
+    data: &Report,
+    automatic: bool,
+    limit: usize,
+) -> io::Result<(String, ReportDetail)> {
+    let mut detail = ReportDetail::Full;
     let mut out = format!(
         "{PREFIX}  data: {{\n    schema: {}\n    created: {}\n",
         data.schema,
@@ -168,15 +258,22 @@ pub(super) fn report(data: &Report) -> io::Result<String> {
         )
         .unwrap();
         list(&mut out, "folders", &m.folders, 3)?;
-        list(&mut out, "largest", &m.largest, 3)?;
-        list(&mut out, "system_files", &m.system_files, 3)?;
-        list(&mut out, "unreadable", &m.unreadable, 3)?;
-        out.push_str("    }\n");
+        let mut tail = String::new();
+        list(&mut tail, "system_files", &m.system_files, 3)?;
+        list(&mut tail, "unreadable", &m.unreadable, 3)?;
+        tail.push_str("    }\n");
+        let tail_size = tail.len() + "  }\n}\n".len();
+        let budget = limit.saturating_sub(out.len() + tail_size);
+        detail = file_index(&mut out, &m.largest, automatic, budget, tail_size)?;
+        out.push_str(&tail);
     } else {
         out.push_str("    space_map: null\n");
     }
     out.push_str("  }\n}\n");
-    Ok(out)
+    if out.len() > limit {
+        return Err(invalid("AXON document exceeds the supported file size"));
+    }
+    Ok((out, detail))
 }
 
 // Use only writer-generated row boundaries. Every chunk must be exactly the
@@ -193,6 +290,10 @@ fn rows<T: Serialize + DeserializeOwned>(
             .nth(RUN - 1)
             .map_or(body.len(), |(i, _)| i + ending.len());
         let (chunk, tail) = body.split_at(end);
+        // A missing boundary must not copy the whole drive map into one batch.
+        if chunk.len() > 64 * 1024 * 1024 {
+            return Err(invalid("Report batch exceeds the supported size"));
+        }
         let text = format!("[{chunk}]");
         let mut items: Vec<T> =
             serde_axon::from_str_with(&text, report_options(text.len())).map_err(invalid)?;
@@ -264,6 +365,89 @@ pub(super) fn read(text: &str) -> io::Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_summary_preserves_totals_and_explicit_save_preserves_index() {
+        let count = SUMMARY_FILES + 25;
+        // Imported reports can put the largest files last.
+        let files = (1..=count)
+            .map(|i| BigFile {
+                path: format!("C:\\Données\\{i} [一].txt"),
+                bytes: i as u64,
+            })
+            .collect::<Vec<_>>();
+        let bytes = files.iter().map(|f| f.bytes).sum();
+        let map = SpaceMap {
+            root: r"C:\".into(),
+            files: count as u64,
+            bytes,
+            largest: files,
+            folders: vec![crate::Core::spacemap::Folder {
+                path: r"C:\Données".into(),
+                files: count as u64,
+                bytes,
+                ..Default::default()
+            }],
+            used_bytes: Some(bytes),
+            ..Default::default()
+        };
+        let report = Report::new(&[], Some(map));
+        let (auto, detail) = encode_snapshot(&report, true, REPORT_LIMIT).unwrap();
+        assert_eq!(detail, ReportDetail::AutomaticSummary);
+        let summary = read(&auto).unwrap();
+        let original = report.space_map.as_ref().unwrap();
+        let saved = summary.space_map.as_ref().unwrap();
+        assert!(saved.partial_index());
+        assert!(!original.partial_index());
+        assert_eq!(saved.largest.len(), SUMMARY_FILES);
+        assert_eq!(saved.largest.first().unwrap().bytes, count as u64);
+        assert_eq!(saved.largest.last().unwrap().bytes, 26);
+        assert_eq!(saved.folders, original.folders);
+        assert_eq!((saved.files, saved.bytes), (original.files, original.bytes));
+        assert_eq!(saved.used_bytes, original.used_bytes);
+        assert!(comparable_maps(original, saved));
+        let mut newer = report.clone();
+        newer.space_map.as_mut().unwrap().folders[0].bytes += 9;
+        assert_eq!(compare(&summary, &newer)[0].delta, 9);
+        assert!(
+            crate::Core::document::report_text(&summary)
+                .unwrap()
+                .contains(&saved.report_summary())
+        );
+        let (full, detail) = encode_snapshot(&report, false, REPORT_LIMIT).unwrap();
+        assert_eq!(detail, ReportDetail::Full);
+        assert_eq!(read(&full).unwrap(), report);
+        assert_eq!(
+            encode_snapshot(&report, false, full.len()).unwrap().1,
+            ReportDetail::Full
+        );
+        assert_eq!(
+            encode_snapshot(&report, false, full.len() - 1).unwrap(),
+            (auto, ReportDetail::SizeLimited)
+        );
+    }
+
+    #[test]
+    fn a_tight_size_limit_only_shortens_the_file_list() {
+        let mut data = sample_report().unwrap();
+        let original = data.space_map.as_mut().unwrap();
+        let files = std::mem::take(&mut original.largest);
+        assert!(!files.is_empty());
+        let smallest = report(&data).unwrap();
+        data.space_map.as_mut().unwrap().largest = files;
+        for automatic in [false, true] {
+            let (encoded, detail) = encode_snapshot(&data, automatic, smallest.len()).unwrap();
+            assert_eq!(detail, ReportDetail::SizeLimited);
+            assert_eq!(encoded, smallest);
+            let decoded = read(&encoded).unwrap();
+            assert_eq!(decoded.findings, data.findings);
+            assert!(decoded.space_map.unwrap().partial_index());
+            assert!(encode_snapshot(&data, automatic, smallest.len() - 1).is_err());
+            let (complete, detail) = encode_snapshot(&data, automatic, REPORT_LIMIT).unwrap();
+            assert_eq!(detail, ReportDetail::Full);
+            assert_eq!(read(&complete).unwrap(), data);
+        }
+    }
 
     #[test]
     fn document_layout_preserves_windows_paths_and_literal_delimiters() {

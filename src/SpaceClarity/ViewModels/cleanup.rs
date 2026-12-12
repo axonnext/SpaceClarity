@@ -2,6 +2,7 @@
 //! findings can reach the cleanup worker, never a path or action from the UI.
 mod bin;
 use super::{CleanupData, CleanupRow, ConfirmRow, MainWindow};
+use crate::Core::localise::diagnostic;
 use crate::Core::{catalog::Action, engine::Finding, format_bytes, localise::t, platform};
 use slint::{ComponentHandle, Image, Model, VecModel};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
@@ -30,7 +31,7 @@ pub(super) fn caption(group: &str) -> (&str, &str) {
         ),
         "Recycle Bin" => (
             "Recycle Bin",
-            "Uncheck anything you want to keep. Checked items are permanently deleted.",
+            "Only checked items will be permanently deleted.",
         ),
         "Windows leftovers" => (
             "Windows leftovers",
@@ -130,6 +131,7 @@ fn folder(f: &Finding) -> Option<&Path> {
         Action::Tree
         | Action::SystemTree
         | Action::Cache
+        | Action::LauncherProfile
         | Action::InspectOnly
         | Action::Leftover
         | Action::Steam(_)
@@ -142,7 +144,20 @@ fn folder(f: &Finding) -> Option<&Path> {
 }
 
 fn clears_launcher_profile(f: &Finding) -> bool {
-    f.rule.action == Action::Cache && f.rule.detail == crate::Core::catalog::LAUNCHER_DETAIL
+    f.rule.action == Action::LauncherProfile
+}
+
+fn item_title(f: &Finding) -> slint::SharedString {
+    let name = t(&f.rule.label);
+    if f.rule.running {
+        format!(
+            "{name} · {}",
+            t("This application is running. Close it before cleanup.")
+        )
+        .into()
+    } else {
+        name.into()
+    }
 }
 
 fn detail(f: &Finding) -> slint::SharedString {
@@ -171,10 +186,9 @@ fn detail(f: &Finding) -> slint::SharedString {
 }
 
 pub(super) fn initial_selection(f: &Finding, elevated: bool) -> bool {
-    // A summary or a count alone cannot select anything in the Recycle Bin.
-    // Only a fresh, itemised inventory goes into the normal cleanup review.
+    // Permanent deletion from the Recycle Bin always requires an explicit choice.
     if f.rule.action == Action::RecycleBin {
-        return f.rule.default_selected && !f.bin_items().is_empty();
+        return false;
     }
     // Only an elevated scan can preselect the fixed Windows targets.
     // These entries still require review and are never eligible for a plan.
@@ -222,13 +236,7 @@ impl CleanupState {
             .iter()
             .map(|f| initial_selection(f, elevated))
             .collect();
-        let bin = findings
-            .iter()
-            .find(|f| f.rule.action == Action::RecycleBin && initial_selection(f, elevated));
-        self.bin_choice = Rc::new(RefCell::new(
-            bin.map(|f| bin::Choice::all(f.bin_items()))
-                .unwrap_or_default(),
-        ));
+        self.bin_choice = Default::default();
         self.findings = findings;
     }
 
@@ -258,7 +266,7 @@ impl CleanupState {
                 self.findings.get(id).is_none_or(|f| {
                     !f.rule.action.removes_files()
                         || f.rule.action.windows_cleanup()
-                        || f.rule.action == Action::Leftover
+                        || matches!(f.rule.action, Action::Leftover | Action::LauncherProfile)
                         || f.readonly_files() != 0
                         || f.allocated_bytes().is_none_or(|bytes| bytes == 0)
                         || (w.get_recycle_downloads() && f.rule.action.can_recycle())
@@ -268,7 +276,7 @@ impl CleanupState {
             return false;
         }
         self.bin_view = None;
-        self.bin_choice = Default::default();
+        self.bin_choice.borrow_mut().clear();
         self.chosen.fill(false);
         for &id in ids {
             self.chosen[id] = true;
@@ -394,7 +402,7 @@ impl CleanupState {
                     CleanupRow {
                         group_id: i as i32,
                         item_id: id as i32,
-                        title: t(&f.rule.label).into(),
+                        title: item_title(f),
                         detail: detail(f),
                         inspect_only: g.inspect_only,
                         amount: format_bytes(f.bytes).into(),
@@ -431,7 +439,7 @@ impl CleanupState {
             t("Items selected"),
             n,
             f.files,
-            t("Uncheck anything you want to keep. Checked items are permanently deleted.")
+            t("Only checked items will be permanently deleted.")
         )
         .into()
     }
@@ -464,7 +472,7 @@ impl CleanupState {
         {
             if matches!(self.bin_view, Some(bin::View::Failed)) {
                 self.chosen[id] = false;
-                self.bin_choice = Default::default();
+                self.bin_choice.borrow_mut().clear();
             } else {
                 self.update_bin(i, id);
             }
@@ -488,7 +496,7 @@ impl CleanupState {
             }
             if matches!(self.bin_view, Some(bin::View::Failed)) {
                 self.chosen[id] = false;
-                self.bin_choice = Default::default();
+                self.bin_choice.borrow_mut().clear();
             }
         }
         self.refresh(w);
@@ -598,7 +606,7 @@ impl CleanupState {
         let selection = self.selected();
         let rows: Vec<_> = crate::Core::engine::cleanup_order(&selection)
             .map(|f| ConfirmRow {
-                title: t(&f.rule.label).into(),
+                title: item_title(f),
                 detail: detail(f),
                 amount: format_bytes(f.bytes).into(),
                 operation: t(operation(f, recycle)).into(),
@@ -713,7 +721,7 @@ pub(super) fn bind(
         if let Some(dir) = state.all().get(id as usize).and_then(folder)
             && let Err(error) = platform::open_folder(dir)
         {
-            w.set_notice(error.to_string().into());
+            w.set_notice(diagnostic(error).into());
         }
     });
     let (s, weak) = (state.clone(), w.as_weak());
@@ -731,7 +739,7 @@ pub(super) fn bind(
         // The URI is fixed by the platform layer. No finding is selected,
         // no cleanup is requested and no bytes are credited by this action.
         if let Err(error) = platform::windows_storage() {
-            w.set_notice(error.to_string().into());
+            w.set_notice(diagnostic(error).into());
         }
     });
     let weak = w.as_weak();
@@ -808,6 +816,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launcher_warnings_do_not_depend_on_display_text_or_process_state() {
+        let mut item = crate::Core::demo::findings()
+            .into_iter()
+            .find(|f| f.rule.group == "Applications")
+            .unwrap();
+        item.rule.action = Action::LauncherProfile;
+        item.rule.default_selected = true;
+        item.rule.detail.clear();
+        for running in [true, false] {
+            item.rule.running = running;
+            assert!(clears_launcher_profile(&item));
+            assert!(!initial_selection(&item, false) && !initial_selection(&item, true));
+            let mut state = CleanupState::default();
+            state.initialise_selection(vec![item.clone()], false);
+            assert_eq!(state.totals(), (0, item.bytes));
+        }
+        item.rule.action = Action::Cache;
+        item.rule.detail = crate::Core::catalog::LAUNCHER_DETAIL.into();
+        assert!(!clears_launcher_profile(&item));
+        assert!(initial_selection(&item, false));
+    }
+
+    #[test]
     fn category_names_cannot_supply_svg_markup_or_external_resources() {
         let fallback = category_index("");
         for label in [
@@ -840,7 +871,6 @@ mod tests {
                 .sum::<u64>()
         );
         assert!(state.picked().all(|f| f.rule.default_selected));
-        // The bin is preselected but remains in the permanent-deletion review group.
         assert_eq!(
             safe,
             state
@@ -906,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn bin_starts_fully_checked_and_stays_out_of_plans_and_saved_reports() {
+    fn bin_requires_opt_in_and_stays_out_of_plans_and_saved_reports() {
         let mut state = sample();
         let group = state
             .groups
@@ -916,6 +946,15 @@ mod tests {
         let id = state.groups[group].ids[0];
         let original = state.selected().len();
         assert!(state.groups[group].caution && !state.groups[group].inspect_only);
+        assert!(!state.findings[id].rule.default_selected && !state.chosen[id]);
+        assert_eq!(state.checks(&state.groups[group]), (false, false));
+        assert!(
+            state
+                .selected()
+                .iter()
+                .all(|f| f.rule.action != Action::RecycleBin)
+        );
+        assert!(state.change(group, -1));
         assert!(state.chosen[id]);
         assert_eq!(state.checks(&state.groups[group]), (true, false));
         let bin = state
@@ -928,10 +967,10 @@ mod tests {
         assert!(!bin.rule.auto_selectable());
         assert!(!initial_selection(&bin.with_bin_items(Vec::new()), false));
         assert!(state.change(group, -1));
-        assert_eq!(state.selected().len(), original - 1);
+        assert_eq!(state.selected().len(), original);
         assert!(state.change(group, -1));
         assert!(state.chosen[id]);
-        assert_eq!(state.selected().len(), original);
+        assert_eq!(state.selected().len(), original + 1);
         state.reviewed_recycle = Some(true);
         assert!(!state.change(group, -1));
         state.reviewed_recycle = None;
@@ -959,6 +998,24 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_scan_clears_bin_choices_even_with_a_stale_default() {
+        let mut entry = crate::Core::demo::findings()
+            .into_iter()
+            .find(|f| f.rule.action == Action::RecycleBin)
+            .unwrap();
+        entry.rule.default_selected = true;
+        assert!(!entry.rule.auto_selectable() && !entry.rule.weekly());
+        let mut state = CleanupState::default();
+        for elevated in [false, true, false] {
+            state.initialise_selection(vec![entry.clone()], elevated);
+            assert!(state.selected().is_empty());
+            assert_eq!(state.checks(&state.groups[0]), (false, false));
+            assert!(state.change(0, -1));
+            assert_eq!(state.selected()[0].bin_items(), entry.bin_items());
+        }
+    }
+
+    #[test]
     fn refreshed_bin_preserves_exclusions_by_identity_and_never_inherits_by_position() {
         let mut state = sample();
         let group = state
@@ -969,6 +1026,7 @@ mod tests {
         let id = state.groups[group].ids[0];
         state.expanded = Some(group);
         let mut current = state.findings[id].bin_items().to_vec();
+        assert!(state.change(group, -1));
         assert!(state.change(group, 0));
         let excluded = current[0].clone();
         current.reverse();
@@ -983,12 +1041,12 @@ mod tests {
             .into_iter()
             .find(|f| f.rule.action == Action::RecycleBin)
             .unwrap();
-        assert_eq!(frozen.files, 117);
+        assert_eq!(frozen.files, 116);
         assert!(!frozen.bin_items().contains(&excluded));
-        assert!(frozen.bin_items().contains(&added));
+        assert!(!frozen.bin_items().contains(&added));
         assert!(state.change(group, -1));
         assert_eq!(state.bin_choice.borrow().count, 118);
-        assert_eq!(frozen.files, 117);
+        assert_eq!(frozen.files, 116);
     }
 
     #[test]
@@ -1071,7 +1129,12 @@ mod tests {
             f.rule.path = f.rule.path.to_string_lossy().replace('\\', "/").into();
             assert_eq!(
                 f.rule.min_age_days,
-                u64::from(f.rule.label == "Windows temporary files")
+                u64::from(matches!(
+                    f.rule.label.as_str(),
+                    "Windows temporary files"
+                        | "Downloaded Windows updates"
+                        | "Delivery Optimization cache"
+                ))
             );
             assert!(!initial_selection(f, true));
             f.rule.default_selected = true;

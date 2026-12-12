@@ -1,4 +1,5 @@
 use super::{MainWindow, SettingsData, Ui};
+use crate::Core::localise::diagnostic;
 use crate::MainWindow::tray::Tray;
 use crate::{
     Core::{
@@ -25,8 +26,7 @@ pub(super) fn apply_theme(w: &MainWindow, name: &str) {
     w.global::<Ui>().invoke_apply_theme(index as i32);
 }
 
-pub(super) const SESSION_NOTICE: &str =
-    "Changes last until you exit. Check that you can write to your account folder inside SpaceClarity’s Data folder.";
+pub(super) const SESSION_NOTICE: &str = "Changes last until you exit. Check that you can write to the SpaceClarity folder in %LOCALAPPDATA%.";
 
 // A directory or file may remain busy beyond the short retries in storage.
 // Keep one deadline, never a snapshot of settings that could go stale.
@@ -140,7 +140,9 @@ impl Preferences {
         ui.set_tray(s.tray);
         ui.set_low_space(s.low_space);
         ui.set_weekly(s.weekly);
+        ui.set_weekly_delayed(s.weekly && s.next_weekly_retry > crate::Core::now());
         ui.set_threshold(s.threshold_gb as i32);
+        ui.set_report_limit(s.automatic_report_limit as i32);
         ui.set_interval(s.interval_minutes as i32);
         ui.set_paused(s.snooze_until > crate::Core::now());
         let languages = localise::menu();
@@ -180,8 +182,7 @@ impl Preferences {
     fn refresh_startup(&mut self, w: &MainWindow) {
         let ui = w.global::<SettingsData>();
         self.last_startup_check = Instant::now();
-        let mut note =
-            t("Open SpaceClarity in the tray when I sign in.");
+        let mut note = t("Open SpaceClarity in the tray when I sign in.");
         self.startup = if self.startup_available() {
             match storage::in_user_scope(|| startup::read(self.previous())) {
                 Ok(status) => {
@@ -189,7 +190,11 @@ impl Preferences {
                     Some(status)
                 }
                 Err(e) => {
-                    note = format!("{} {e}", t("Could not check Windows startup."));
+                    note = format!(
+                        "{} {}",
+                        t("Could not check Windows startup."),
+                        diagnostic(e)
+                    );
                     None
                 }
             }
@@ -279,7 +284,7 @@ impl Preferences {
                         return;
                     }
                 }
-                let warning = format!("{} {error}", t("Could not save settings."));
+                let warning = format!("{} {}", t("Could not save settings."), diagnostic(error));
                 w.set_notice(warning.as_str().into());
                 self.save_state.warning = Some(warning);
             }
@@ -339,7 +344,18 @@ impl Preferences {
             w.global::<SettingsData>().set_protecting(false);
             let message = match job.join() {
                 Ok(Ok(report)) => {
-                    let mut failures = report.failures.join("\n\n");
+                    let mut failures = report
+                        .failures
+                        .iter()
+                        .map(|failure| {
+                            if let Some((file, reason)) = failure.rsplit_once(" — ") {
+                                format!("{file} — {}", diagnostic(reason))
+                            } else {
+                                failure.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
                     if report.skipped > report.failures.len() {
                         failures.push_str(&format!(
                             "\n\n{} {}",
@@ -357,7 +373,7 @@ impl Preferences {
                         report.skipped
                     )
                 }
-                Ok(Err(error)) => t(&error.to_string()),
+                Ok(Err(error)) => diagnostic(error),
                 Err(_) => t("Could not protect files."),
             };
             w.set_notice(message.into());
@@ -374,7 +390,12 @@ impl Preferences {
             };
             w.set_notice(notice.into());
         }
-        let paused = self.settings.snooze_until > crate::Core::now();
+        let now = crate::Core::now();
+        let delayed = self.settings.weekly && self.settings.next_weekly_retry > now;
+        if ui.get_weekly_delayed() != delayed {
+            ui.set_weekly_delayed(delayed);
+        }
+        let paused = self.settings.snooze_until > now;
         if ui.get_paused() != paused {
             ui.set_paused(paused);
         }
@@ -407,7 +428,14 @@ impl Preferences {
                     .map_or(self.settings.startup, startup::Snapshot::current))
         {
             if let Err(e) = self.set_startup(w, action) {
-                w.set_notice(format!("{} {e}", t("Could not change Windows startup.")).into());
+                w.set_notice(
+                    format!(
+                        "{} {}",
+                        t("Could not change Windows startup."),
+                        diagnostic(e)
+                    )
+                    .into(),
+                );
             }
             self.refresh(w);
             return false;
@@ -418,7 +446,7 @@ impl Preferences {
             return false;
         }
         if let Err(e) = self.apply(&next) {
-            w.set_notice(e.to_string().into());
+            w.set_notice(diagnostic(e).into());
             self.refresh(w);
             return false;
         }
@@ -463,6 +491,7 @@ fn edit(s: &mut Settings, action: &str, value: i32) {
                 s.theme = (*theme).into();
             }
         }
+        "report-limit" => s.automatic_report_limit = value.clamp(1, 500) as u32,
         "threshold" => s.threshold_gb = value.clamp(1, 500) as u64,
         "interval" if matches!(value, 30 | 60) => s.interval_minutes = value as u32,
         "pause" if s.low_space || s.weekly => {
@@ -533,7 +562,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<Preferences>>) {
                         .set_failure_details(Default::default());
                     w.global::<SettingsData>().set_protecting(true);
                 }
-                Err(e) => w.set_notice(e.to_string().into()),
+                Err(e) => w.set_notice(diagnostic(e).into()),
             }
         });
     }
@@ -571,7 +600,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<Preferences>>) {
         {
             let mut prefs = prefs.borrow_mut();
             if let Err(e) = prefs.begin_hibernation(|| platform::set_hibernation(true)) {
-                w.set_notice(e.to_string().into());
+                w.set_notice(diagnostic(e).into());
             }
             w.global::<SettingsData>()
                 .set_hibernating(prefs.hibernating());
@@ -583,6 +612,17 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<Preferences>>) {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn automatic_report_limit_is_bounded_independently_of_drive_history() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.automatic_report_limit, 50);
+        for (requested, expected) in [(-1, 1), (1, 1), (24, 24), (700, 500)] {
+            edit(&mut settings, "report-limit", requested);
+            assert_eq!(settings.automatic_report_limit, expected);
+            assert_eq!(settings.threshold_gb, 10);
+        }
+    }
 
     #[test]
     fn delayed_explorer_only_retries_on_silent_launch_and_gives_up_after_five_seconds() {

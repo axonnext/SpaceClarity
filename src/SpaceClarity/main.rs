@@ -27,7 +27,7 @@ const HELP: &str = "SpaceClarity — Windows disk analyser and cleaner\n\n\
 spaceclarity                        Open the desktop app\n\
 spaceclarity --demo                 Open the app with fictional data\n\
 spaceclarity --background           Start in the tray if enabled\n\
-spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in your account data folder under the installation\n\
+spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in your account data folder\n\
 spaceclarity --scan-report NAME.txt [--map DIRECTORY] [--demo]  Save a readable report\n\
     Reports map the system drive unless --map specifies a directory.\n\
 spaceclarity --export-text FILE.axn2 NAME.txt   Create a readable copy\n\
@@ -61,13 +61,18 @@ fn report(path: PathBuf, map: Option<PathBuf>, demo_mode: bool) -> Result<(), St
             Some(spacemap::scan(&platform::system_drive(), &stop).map_err(|e| e.to_string())?)
         }
     };
-    let path = storage::write_cli_report(&path, &report).map_err(|e| e.to_string())?;
+    let saved = storage::write_cli_report(&path, &report).map_err(|e| e.to_string())?;
+    if saved.detail == storage::ReportDetail::SizeLimited {
+        eprintln!(
+            "The full list exceeds 512 MiB. Saved folder totals and up to 1,000 largest files."
+        );
+    }
     if report.space_map.as_ref().is_some_and(|map| map.truncated) {
         eprintln!(
             "Some names could not be represented in the report. Their sizes are included in the totals."
         );
     }
-    println!("Saved {}", path.display());
+    println!("Saved {}", saved.path.display());
     Ok(())
 }
 
@@ -183,12 +188,15 @@ fn panic_logging_skips_busy_and_poisoned_writers() {
 fn log_error(message: &str) {
     static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     try_log(&WRITER, || {
-        if platform::standard_session_blocked() {
-            return;
-        }
-        if let Ok(dir) = storage::app_dir() {
-            let _ = storage::append_crash_log(&dir, message);
-        }
+        // Never open a log using administrator rights. Only a verified
+        // matching desktop account can record an elevated failure.
+        let _ = crate::Core::catalog::with_user_access(|| {
+            if let Ok(dir) = storage::app_dir() {
+                // The panic hook includes the source location and message.
+                // Keep both for the matching desktop account, even after UAC.
+                let _ = storage::append_crash_log(&dir, message);
+            }
+        });
     });
 }
 
@@ -305,6 +313,16 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
+        };
+        // SAFETY: Set the process policy once, before starting workers, keeping
+        // the inherited flags. Empty removable drives should return errors
+        // to the capacity probes instead of opening a blocking system dialog.
+        unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(windows)]
     let has_console = !args.is_empty()

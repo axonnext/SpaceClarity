@@ -28,6 +28,7 @@ export global ReportsData {
     in-out property <bool> has-map;
     in-out property <string> mapped-size;
     in-out property <string> map-info;
+    in-out property <string> index-summary;
     in-out property <string> map-caption;
     in-out property <string> map-counts;
     in-out property <string> baseline;
@@ -37,6 +38,17 @@ export global ReportsData {
     in-out property <[ReportRow]> rows;
     in-out property <string> empty-message;
     in-out property <[string]> history;
+    in-out property <[bool]> removable;
+    in-out property <string> saved-size;
+    in-out property <bool> storage-warning;
+    in-out property <[bool]> marked;
+    in-out property <[string]> marked-names;
+    in-out property <string> marked-size;
+    in-out property <bool> confirm-marked;
+    in-out property <int> removal-index: -1;
+    in-out property <bool> working;
+    in-out property <string> activity;
+    in-out property <bool> filtering;
     in-out property <bool> show-history;
     in-out property <bool> show-details;
     in-out property <ReportRow> selected;
@@ -44,7 +56,10 @@ export global ReportsData {
     callback export-report();
     callback export-text();
     callback close-report();
+    callback show-saved();
+    callback toggle-report(int);
     callback open-history(int);
+    callback remove-report();
     callback select-tab(int);
     callback filter(string);
     callback clear-baseline();
@@ -215,39 +230,124 @@ component ReportTable inherits Rectangle {
         x: 20px; width: parent.width - 40px;
         y: heading.height; height: parent.height - self.y;
         horizontal-alignment: center; color: Ui.muted;
-        text: ReportsData.empty-message;
+        text: ReportsData.filtering ? Ui.tr("Loading…") : ReportsData.empty-message;
+    }
+}
+
+// Bind to the row model even when the list recycles off-screen controls.
+component ReportMark inherits Rectangle {
+    in property <int> index;
+    in property <string> name;
+    private property <bool> checked: root.index < ReportsData.marked.length && ReportsData.marked[root.index];
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: Ui.tr("Delete report") + "  " + root.name;
+    accessible-action-default => { ReportsData.toggle-report(root.index); }
+    forward-focus: keys;
+    Rectangle {
+        width: 19px; height: 19px; border-radius: 5px;
+        background: root.checked ? Ui.accent : Ui.surface;
+        border-color: root.checked || hit.has-hover || keys.has-focus ? Ui.teal : Ui.muted;
+        border-width: 1.5px;
+        if root.checked : Image {
+            width: 15px; height: 15px; source: @image-url("../Controls/done-check.svg"); colorize: white;
+        }
+    }
+    if keys.has-focus : Rectangle {
+        width: 27px; height: 27px; border-radius: 7px;
+        border-width: 1px; border-color: Ui.teal;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { ReportsData.toggle-report(root.index); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                ReportsData.toggle-report(root.index);
+                return accept;
+            }
+            return reject;
+        }
     }
 }
 
 component ReportDialog inherits Rectangle {
     background: Ui.dark ? #020a0db3 : #0c262e58;
     private property <ReportRow> entry: ReportsData.selected;
+    private property <bool> batch: ReportsData.show-history && ReportsData.confirm-marked && ReportsData.marked-names.length > 0;
+    private property <bool> confirming: batch || (ReportsData.show-history && ReportsData.removal-index >= 0 && ReportsData.removal-index < ReportsData.history.length);
+    private property <string> summary: Ui.tr("Items selected") + "  " + ReportsData.marked-names.length + "  ·  " + ReportsData.marked-size;
+    function cancel() {
+        ReportsData.removal-index = -1;
+        ReportsData.confirm-marked = false;
+    }
     function close() {
+        root.cancel();
         ReportsData.show-history = false;
         ReportsData.show-details = false;
     }
     TouchArea { clicked => { root.close(); } }
     Card {
-        width: min(620px, parent.width - 50px);
-        height: ReportsData.show-history ? min(410px, parent.height - 26px) : root.entry.path == "" ? 166px : 264px;
+        width: min(ReportsData.show-history ? 820px : 620px, parent.width - 50px);
+        height: root.confirming && !root.batch ? 242px : ReportsData.show-history ? min(410px, parent.height - 26px) : root.entry.path == "" ? 166px : 264px;
         TouchArea { }
         LabelText {
             x: 23px; y: 17px; width: parent.width - 46px; height: 31px;
-            text: ReportsData.show-history ? Ui.tr("Saved reports") : root.entry.label;
+            text: root.batch ? root.summary : ReportsData.show-history ? Ui.tr("Saved reports") + "  ·  " + ReportsData.saved-size : root.entry.label;
             font-weight: 700; font-size: 20px;
         }
-        if ReportsData.show-history : ListView {
+        if ReportsData.show-history && !root.confirming : saved := ListView {
             x: 18px; y: 56px; width: parent.width - 36px; height: parent.height - 120px;
             horizontal-scrollbar-policy: always-off;
-            for name[i] in ReportsData.history : Btn {
-                compact: true;
-                width: parent.width - 12px;
-                text: name;
-                clicked => {
-                    root.close();
-                    ReportsData.open-history(i);
+            for report-name[i] in ReportsData.history : Rectangle {
+                width: saved.visible-width;
+                height: 42px;
+                if ReportsData.removable[i] : ReportMark {
+                    x: 0px; width: 38px; height: parent.height;
+                    index: i; name: report-name;
+                }
+                Btn {
+                    x: 40px; compact: true;
+                    width: parent.width - self.x - (remove.visible ? remove.width + 12px : 4px);
+                    text: report-name;
+                    clicked => {
+                        root.close();
+                        ReportsData.open-history(i);
+                    }
+                }
+                remove := Btn {
+                    visible: ReportsData.removable[i];
+                    enabled: self.visible;
+                    compact: true; flat: true;
+                    width: self.preferred-width;
+                    x: parent.width - self.width - 4px;
+                    text: Ui.tr("Delete report");
+                    clicked => { ReportsData.removal-index = i; }
                 }
             }
+        }
+        if root.confirming : Text {
+            x: 23px; y: 60px; width: parent.width - 46px; height: 61px;
+            color: Ui.ink; font-size: 17px; font-weight: 600;
+            wrap: word-wrap;
+            text: root.batch ? Ui.tr("Permanently delete the selected reports?") : Ui.tr("Permanently delete this saved report?");
+        }
+        if root.batch : confirmed := ListView {
+            x: 23px; y: 118px; width: parent.width - 46px; height: parent.height - 182px;
+            horizontal-scrollbar-policy: always-off;
+            for label in ReportsData.marked-names : Text {
+                width: confirmed.visible-width - 12px;
+                height: self.preferred-height + 10px;
+                color: Ui.ink; font-size: 14px; wrap: char-wrap; text: label;
+            }
+        }
+        if root.confirming && !root.batch : Text {
+            x: 23px; y: 118px; width: parent.width - 46px; height: 62px;
+            color: Ui.muted; font-size: 14px;
+            wrap: char-wrap; text: ReportsData.history[ReportsData.removal-index];
         }
         if ReportsData.show-details : LabelText {
             x: 23px; y: 52px; width: parent.width - 46px; height: 24px;
@@ -269,9 +369,24 @@ component ReportDialog inherits Rectangle {
                 text: Ui.tr("Copy path"); compact: true;
                 clicked => { ReportsData.copy-text(root.entry.path); }
             }
+            if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : LabelText {
+                text: root.summary; color: Ui.teal; font-weight: 600;
+                horizontal-stretch: 1;
+            }
+            if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : Btn {
+                text: Ui.tr("Delete selected reports"); compact: true;
+                clicked => { ReportsData.confirm-marked = true; }
+            }
+            if root.confirming : Btn {
+                text: root.batch ? Ui.tr("Delete selected reports") : Ui.tr("Delete report"); compact: true; danger: true;
+                clicked => { ReportsData.remove-report(); }
+            }
             Btn {
-                text: Ui.tr("Close"); compact: true; primary: true;
-                clicked => { root.close(); }
+                text: root.confirming ? Ui.tr("Cancel") : Ui.tr("Close"); compact: true; primary: true;
+                clicked => {
+                    if root.confirming { root.cancel(); }
+                    else { root.close(); }
+                }
             }
         }
     }
@@ -468,9 +583,11 @@ component ReportContent inherits Rectangle {
     private property <bool> map-bar: !ReportsData.document-view && ReportsData.current-tab == 1 && ReportsData.has-map;
     private property <length> body-y: guidance.y + guidance.height + (guidance.visible ? 10px : 0px);
     guidance := Text {
-        visible: ReportsData.has-cleanup && !ReportsData.has-map;
+        visible: (ReportsData.has-cleanup && !ReportsData.has-map)
+            || (!ReportsData.document-view && ReportsData.current-tab == 2 && ReportsData.index-summary != "");
         y: 45px; width: parent.width; height: self.visible ? self.preferred-height : 0px;
-        text: Ui.tr("Open a Disk Atlas report to see Folders, Largest Files and Drive Mapped.");
+        text: ReportsData.has-map ? ReportsData.index-summary
+            : Ui.tr("Open a Disk Atlas report to see Folders, Largest Files and Drive Mapped.");
         color: Ui.muted; font-size: 13px; wrap: word-wrap;
     }
     if !ReportsData.document-view : HorizontalLayout {
@@ -568,6 +685,7 @@ component ReportContent inherits Rectangle {
 }
 
 export component ReportsPage inherits Rectangle {
+    private property <bool> available: !ReportsData.working && !ReportsData.show-history && !ReportsData.show-details;
     HorizontalLayout {
         width: parent.width; height: 39px; y: 0px; spacing: 17px;
         LabelText {
@@ -575,45 +693,45 @@ export component ReportsPage inherits Rectangle {
             horizontal-stretch: 0;
         }
         LabelText {
-            color: Ui.teal; text: ReportsData.source; font-size: 13px; horizontal-stretch: 1;
+            color: Ui.teal; text: ReportsData.working ? ReportsData.activity : ReportsData.source; font-size: 13px; horizontal-stretch: 1;
         }
         LabelText {
             text: ReportsData.document-view ? "" : ReportsData.scan-time; font-size: 13px; color: Ui.muted; horizontal-stretch: 0;
         }
         Btn {
             visible: ReportsData.history.length > 0;
-            enabled: self.visible;
+            enabled: self.visible && root.available;
             min-width: self.visible ? 32px : 0px;
             max-width: self.visible ? parent.width : 0px;
-            text: Ui.tr("Saved reports"); compact: true;
-            clicked => { ReportsData.show-history = true; }
+            text: Ui.tr("Saved reports") + "  ·  " + ReportsData.saved-size; compact: true;
+            clicked => { ReportsData.show-saved(); }
         }
     }
     HorizontalLayout {
         y: 48px; width: parent.width; height: 34px; spacing: 8px;
         Btn {
             text: Ui.tr("Open report"); primary: true; compact: true;
-            enabled: ReportsData.dialogs;
+            enabled: ReportsData.dialogs && root.available;
             clicked => { ReportsData.pick(false); }
         }
         Btn {
             visible: ReportsData.loaded && !ReportsData.other-document;
             min-width: self.visible ? 32px : 0px;
             max-width: self.visible ? parent.width : 0px;
-            text: Ui.tr("Choose baseline"); compact: true; enabled: self.visible && ReportsData.dialogs;
+            text: Ui.tr("Choose baseline"); compact: true; enabled: self.visible && ReportsData.dialogs && root.available;
             clicked => { ReportsData.pick(true); }
         }
         Btn {
             visible: ReportsData.loaded && !ReportsData.other-document;
             min-width: self.visible ? 32px : 0px;
             max-width: self.visible ? parent.width : 0px;
-            text: Ui.tr("Save report"); compact: true; enabled: self.visible && ReportsData.dialogs;
+            text: Ui.tr("Save report"); compact: true; enabled: self.visible && ReportsData.dialogs && root.available;
             clicked => { ReportsData.export-report(); }
         }
         Btn {
             visible: ReportsData.loaded;
             text: Ui.tr("Save text copy"); compact: true;
-            enabled: self.visible && ReportsData.dialogs;
+            enabled: self.visible && ReportsData.dialogs && root.available;
             clicked => { ReportsData.export-text(); }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -624,8 +742,16 @@ export component ReportsPage inherits Rectangle {
             clicked => { ReportsData.close-report(); }
         }
     }
+    if ReportsData.storage-warning : Rectangle {
+        y: 93px; width: parent.width; height: 35px;
+        background: Ui.warning; border-radius: 8px;
+        LabelText {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            color: Ui.amber; text: Ui.tr("Saved reports use at least 1 GiB. Review them to free up space.");
+        }
+    }
     if !ReportsData.loaded : Card {
-        y: 106px; width: parent.width; height: parent.height - self.y;
+        y: ReportsData.storage-warning ? 139px : 106px; width: parent.width; height: parent.height - self.y;
         LabelText {
             x: 24px; width: parent.width - 48px; y: parent.height / 2 - 45px; height: 32px;
             text: Ui.tr("No report open"); font-size: 21px; font-weight: 600;
@@ -638,7 +764,7 @@ export component ReportsPage inherits Rectangle {
         }
     }
     if ReportsData.loaded : ReportContent {
-        y: 97px; width: root.width; height: root.height - self.y;
+        y: ReportsData.storage-warning ? 139px : 97px; width: root.width; height: root.height - self.y;
     }
     if ReportsData.show-history || ReportsData.show-details : ReportDialog {
         width: root.width; height: root.height;

@@ -8,7 +8,7 @@ fn message_box(message: &str, flags: u32) -> i32 {
     // SAFETY: both strings are NUL-terminated and outlive this synchronous call.
     unsafe {
         MessageBoxW(
-            std::ptr::null_mut(),
+            crate::Core::platform::recycle_owner().unwrap_or(std::ptr::null_mut()),
             text.as_ptr(),
             windows_sys::w!("SpaceClarity"),
             flags,

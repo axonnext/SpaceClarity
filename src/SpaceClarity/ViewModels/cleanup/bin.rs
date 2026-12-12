@@ -81,28 +81,25 @@ impl View {
 #[derive(Default)]
 pub(super) struct Choice {
     flags: Vec<bool>,
-    // Clearing the group opts out of future arrivals in this scan. Clearing
-    // individual rows only excludes those Shell identities, even across gaps.
-    include_new: bool,
-    excluded: HashSet<Vec<u8>>,
+    // Arrival markers belong to the scan, not to the current selection.
+    added: Vec<bool>,
     pub count: usize,
     pub bytes: u64,
     pub unknown: usize,
 }
 
 impl Choice {
-    pub(super) fn all(items: &[BinItem]) -> Self {
-        Self {
-            flags: vec![true; items.len()],
-            include_new: true,
-            excluded: HashSet::new(),
-            count: items.len(),
-            bytes: items
-                .iter()
-                .filter_map(|i| i.bytes)
-                .fold(0u64, u64::saturating_add),
-            unknown: items.iter().filter(|i| i.bytes.is_none()).count(),
-        }
+    pub(super) fn clear(&mut self) {
+        self.flags.clear();
+        self.count = 0;
+        self.bytes = 0;
+        self.unknown = 0;
+    }
+
+    fn include(&mut self, entry: &BinItem) {
+        self.count += 1;
+        self.bytes = self.bytes.saturating_add(entry.bytes.unwrap_or(0));
+        self.unknown += usize::from(entry.bytes.is_none());
     }
 
     pub(super) fn toggle(&mut self, items: &[BinItem], item: i32) -> bool {
@@ -110,11 +107,15 @@ impl Choice {
             return false;
         }
         if item == -1 {
-            *self = if self.count == items.len() {
-                Self::default()
-            } else {
-                Self::all(items)
-            };
+            // Select only the items in this inventory, never future arrivals.
+            let select = self.count != items.len();
+            self.clear();
+            if select {
+                self.flags.resize(items.len(), true);
+                for entry in items {
+                    self.include(entry);
+                }
+            }
             return true;
         }
         let Some(entry) = items.get(item as usize) else {
@@ -124,14 +125,8 @@ impl Choice {
         let flag = &mut self.flags[item as usize];
         *flag = !*flag;
         if *flag {
-            self.excluded.remove(entry.identity.as_slice());
-            self.count += 1;
-            self.bytes = self.bytes.saturating_add(entry.bytes.unwrap_or(0));
-            self.unknown += usize::from(entry.bytes.is_none());
+            self.include(entry);
         } else {
-            if self.include_new {
-                self.excluded.insert(entry.identity.clone());
-            }
             self.count -= 1;
             self.bytes = self.bytes.saturating_sub(entry.bytes.unwrap_or(0));
             self.unknown -= usize::from(entry.bytes.is_none());
@@ -149,14 +144,9 @@ impl Choice {
     }
 
     pub(super) fn reconcile(&mut self, old: &[BinItem], new: &[BinItem]) {
-        // Only an explicit expansion before Review Cleanup reaches this code.
-        // New rows can join that review. An already confirmed list is immutable.
+        // Match by opaque Shell identity only. A replacement at the same path
+        // or an item that disappeared and returned needs a fresh choice.
         let prior = std::mem::take(self);
-        self.include_new = prior.include_new;
-        self.excluded = prior.excluded;
-        if !self.include_new && prior.count == 0 {
-            return;
-        }
         let mut present = HashSet::with_capacity(new.len());
         let mut ambiguous = HashSet::new();
         for item in new {
@@ -164,32 +154,29 @@ impl Choice {
                 ambiguous.insert(item.identity.as_slice());
             }
         }
-        let location = |i: &BinItem| (i.original_folder.to_lowercase(), i.name.to_lowercase());
-        let mut disappeared = HashSet::new();
         let mut previous = HashMap::with_capacity(old.len());
         for (index, item) in old.iter().enumerate() {
             let id = item.identity.as_slice();
-            let checked = prior.flags.get(index).copied().unwrap_or(false);
-            if previous.insert(id, (item, checked)).is_some() {
+            if previous.insert(id, index).is_some() {
                 ambiguous.insert(id);
             }
-            if !present.contains(id) {
-                disappeared.insert(location(item));
-            }
         }
-        for (idx, item) in new.iter().enumerate() {
+        self.flags.reserve(new.len());
+        self.added.reserve(new.len());
+        for item in new {
             let id = item.identity.as_slice();
-            if id.is_empty() || ambiguous.contains(id) || self.excluded.contains(id) {
-                continue;
-            }
-            let checked = match previous.get(id) {
-                Some(&(before, checked)) => checked && before == item,
-                // A matching display path can veto a possible replacement,
-                // but never proves the identity of an item to be deleted.
-                None => self.include_new && !disappeared.contains(&location(item)),
-            };
+            let before = previous.get(id).copied();
+            self.added
+                .push(before.is_none_or(|i| prior.added.get(i) == Some(&true)));
+            let checked = before.is_some_and(|i| {
+                !id.is_empty()
+                    && !ambiguous.contains(id)
+                    && prior.flags.get(i) == Some(&true)
+                    && old[i] == *item
+            });
+            self.flags.push(checked);
             if checked {
-                self.toggle(new, idx as i32);
+                self.include(item);
             }
         }
     }
@@ -257,11 +244,7 @@ impl Rows {
 }
 
 fn display(text: &str) -> slint::SharedString {
-    text.replace(
-        |c: char| c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'),
-        "�",
-    )
-    .into()
+    crate::Core::spacemap::safe_display(text).into()
 }
 
 fn location(item: &BinItem) -> slint::SharedString {
@@ -292,20 +275,21 @@ impl Model for Rows {
         }
         let index = row - self.group - 1;
         let item = self.finding.bin_items().get(index)?;
+        let choice = self.choice.borrow();
+        let added = choice.added.get(index) == Some(&true);
         Some(CleanupRow {
             group_id: self.group as i32,
             item_id: index as i32,
             bin_item: true,
             is_folder: item.folder,
-            checked: self
-                .choice
-                .borrow()
-                .flags
-                .get(index)
-                .copied()
-                .unwrap_or(false),
+            checked: choice.flags.get(index) == Some(&true),
+            caution: added,
             title: display(&item.name),
-            detail: location(item),
+            detail: if added {
+                format!("{} · {}", t("Added since the scan"), location(item)).into()
+            } else {
+                location(item)
+            },
             amount: size(item),
             ..Default::default()
         })
@@ -360,13 +344,25 @@ impl Model for Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn initial_selection_includes_unknown_sizes_and_clearing_all_survives_refresh() {
+    fn bin_names_and_locations_neutralise_directional_marks_for_display_only() {
+        let mut item = crate::Core::demo::bin_items().remove(0);
+        item.name = "report\u{061c}\u{200e}\u{200f}.txt".into();
+        item.original_folder = "folder\u{200e}".into();
+        assert_eq!(display(&item.name), "report���.txt");
+        assert_eq!(location(&item), "folder�");
+        assert_eq!(item.name, "report\u{061c}\u{200e}\u{200f}.txt");
+    }
+    #[test]
+    fn explicit_select_all_includes_unknown_sizes_and_clearing_all_survives_refresh() {
         let mut items = crate::Core::demo::bin_items();
         items.truncate(3);
         items[1].bytes = None;
         items[2].bytes = Some(0);
-        let mut choice = Choice::all(&items);
+        let mut choice = Choice::default();
+        assert!(choice.selected(&items).is_empty());
+        assert!(choice.toggle(&items, -1));
         assert_eq!(choice.selected(&items), items);
         assert_eq!(
             (choice.count, choice.unknown, choice.bytes),
@@ -382,20 +378,68 @@ mod tests {
     }
 
     #[test]
-    fn new_rows_join_an_explicit_refresh_without_overriding_manual_exclusions() {
+    fn select_all_applies_only_to_the_current_inventory() {
         let items = crate::Core::demo::bin_items();
-        let mut choice = Choice::all(&items[..1]);
-        assert!(choice.toggle(&items[..1], 0));
-        // An individual exclusion is different from clearing the group.
-        choice.reconcile(&items[..1], &items[1..2]);
-        assert_eq!(choice.selected(&items[1..2]), items[1..2]);
-        choice.reconcile(&items[1..2], &items[..3]);
-        assert_eq!(choice.selected(&items[..3]), items[1..3]);
+        let mut choice = Choice::default();
+        assert!(choice.toggle(&items[..2], -1));
+        choice.reconcile(&items[..2], &items[..3]);
+        assert_eq!(choice.selected(&items[..3]), items[..2]);
+        assert_eq!(choice.added, [false, false, true]);
+        // Only a second explicit selection includes the new item.
         assert!(choice.toggle(&items[..3], -1));
-        assert!(choice.toggle(&items[..3], -1));
-        assert!(choice.toggle(&items[..3], 0));
-        choice.reconcile(&items[..3], &items[..4]);
-        assert_eq!(choice.selected(&items[..4]), items[..1]);
+        assert_eq!(choice.selected(&items[..3]), items[..3]);
+        choice.reconcile(&items[..3], &items[1..4]);
+        assert_eq!(choice.selected(&items[1..4]), items[1..3]);
+        // A previously selected item that was missing on the last refresh
+        // must not return checked, even if its identity is unchanged.
+        choice.reconcile(&items[1..4], &items[..4]);
+        assert_eq!(choice.selected(&items[..4]), items[1..3]);
+        assert_eq!(choice.added, [true, false, true, true]);
+    }
+
+    #[test]
+    fn arrivals_are_marked_before_any_selection_and_across_reordering_and_clear() {
+        let items = crate::Core::demo::bin_items();
+        let mut choice = Choice::default();
+        choice.reconcile(&items[..1], &items[..2]);
+        assert!(choice.selected(&items[..2]).is_empty());
+        assert!(choice.toggle(&items[..2], 1));
+        assert_eq!(choice.selected(&items[..2]), items[1..2]);
+        choice.clear();
+        let reversed = [items[1].clone(), items[0].clone()];
+        choice.reconcile(&items[..2], &reversed);
+        let finding = crate::Core::demo::findings()
+            .into_iter()
+            .find(|f| f.rule.action == crate::Core::catalog::Action::RecycleBin)
+            .unwrap()
+            .with_bin_items(reversed.to_vec());
+        let rows = model(
+            vec![Default::default()],
+            0,
+            &finding,
+            Rc::new(RefCell::new(choice)),
+            None,
+        );
+        let arrival = rows.row_data(1).unwrap();
+        let original = rows.row_data(2).unwrap();
+        assert!(arrival.caution && !arrival.checked);
+        assert!(arrival.detail.starts_with(&t("Added since the scan")));
+        assert!(arrival.detail.ends_with(&items[1].original_folder));
+        assert!(!original.caution && !original.checked);
+        assert_eq!(original.detail, location(&items[0]));
+    }
+
+    #[test]
+    fn duplicate_shell_identities_never_inherit_a_selection() {
+        let items = crate::Core::demo::bin_items();
+        let duplicate = [items[0].clone(), items[0].clone()];
+        let mut choice = Choice::default();
+        assert!(choice.toggle(&items[..1], -1));
+        choice.reconcile(&items[..1], &duplicate);
+        assert!(choice.selected(&duplicate).is_empty());
+        assert!(choice.toggle(&duplicate, 1));
+        choice.reconcile(&duplicate, &items[..1]);
+        assert!(choice.selected(&items[..1]).is_empty());
     }
 
     #[test]

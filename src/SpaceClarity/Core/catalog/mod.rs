@@ -16,9 +16,10 @@ pub enum Action {
     Tree,
     /// Fixed Windows locations. Only explicitly reviewed regular files may be removed.
     SystemTree,
-    /// Named cache trees, including Steam and Epic browser profiles. Temporary
-    /// files and diagnostics retain ordinary read-only protection.
+    /// Rebuildable cache trees eligible for the read-only cache setting.
     Cache,
+    /// Whole Steam or Epic browser profiles include cookies and saved sessions.
+    LauncherProfile,
     /// Individual system crash dump, subject to the same review as Windows folders.
     File,
     Installer,
@@ -56,14 +57,18 @@ impl Action {
             || self.can_recycle()
             || matches!(
                 self,
-                Self::Steam(_) | Self::Hibernate | Self::WindowsOld | Self::RecycleBin
+                Self::Steam(_)
+                    | Self::Hibernate
+                    | Self::WindowsOld
+                    | Self::RecycleBin
+                    | Self::LauncherProfile
             )
     }
 
     pub fn directory(self) -> bool {
         matches!(
             self,
-            Self::Tree | Self::SystemTree | Self::Cache | Self::Leftover
+            Self::Tree | Self::SystemTree | Self::Cache | Self::Leftover | Self::LauncherProfile
         )
     }
 
@@ -77,6 +82,8 @@ pub struct Rule {
     pub id: String,
     pub label: String,
     pub detail: String,
+    /// Snapshot for the review screen. Never authorises an operation.
+    pub running: bool,
     pub path: PathBuf,
     pub action: Action,
     pub group: String,
@@ -110,21 +117,23 @@ impl WindowsTarget {
     ];
 
     pub(crate) fn spec(self) -> (&'static str, &'static str, &'static str, u64, Action) {
-        const UPDATE: &str = "Windows may download these files again.";
+        // The Update Agent can report an idle installer during a download.
+        // Protect recent payloads independently of the live busy/reboot check.
+        const UPDATE: &str = "Older than one day. Windows may download these files again.";
         const DUMP: &str = "Deleting dumps removes information used to diagnose crashes.";
         match self {
             Self::Updates => (
                 "Downloaded Windows updates",
                 "SoftwareDistribution/Download",
                 UPDATE,
-                0,
+                1,
                 Action::SystemTree,
             ),
             Self::Delivery => (
                 "Delivery Optimization cache",
                 "ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache",
                 UPDATE,
-                0,
+                1,
                 Action::SystemTree,
             ),
             Self::Temp => (
@@ -205,10 +214,11 @@ impl Rule {
 
     #[cfg(test)]
     pub fn weekly(&self) -> bool {
-        matches!(
-            self.group.as_str(),
-            "Temporary" | "Browsers" | "Applications" | "Crash reports"
-        )
+        self.auto_selectable()
+            && matches!(
+                self.group.as_str(),
+                "Temporary" | "Browsers" | "Applications" | "Crash reports"
+            )
     }
 }
 
@@ -359,11 +369,11 @@ fn hold(path: &Path) -> Option<Vec<crate::Core::spacemap::DirGuard>> {
     if !local_volume(path) {
         return None;
     }
-    crate::Core::spacemap::hold_directories(path).ok()
+    crate::Core::spacemap::hold_read_directories(path).ok()
 }
 
-/// Only passive scans may tolerate concurrently open directory writers. Cleanup
-/// always repeats discovery under strict guards, including inventory checks.
+/// Both discovery passes are observational. Before cleanup we also probe
+/// the location for an existing writer, then revalidate each listing.
 #[derive(Clone, Copy)]
 enum Discovery {
     Scan,
@@ -384,9 +394,7 @@ impl Discovery {
             Self::Recheck => crate::Core::spacemap::hold_directories(parent)?,
         };
         let observations = read(fs::read_dir(parent)?)?;
-        if let Self::Scan = self {
-            crate::Core::spacemap::revalidate_read_directories(&guards)?;
-        }
+        crate::Core::spacemap::revalidate_read_directories(&guards)?;
         Ok(observations)
     }
 
@@ -515,6 +523,7 @@ impl Catalogue<'_> {
             group: group.into(),
             label: label.into(),
             detail: detail.into(),
+            running: false,
             path,
             action,
             default_selected,
@@ -577,8 +586,8 @@ impl Catalogue<'_> {
                 label,
                 LAUNCHER_DETAIL,
                 path,
-                Action::Cache,
-                true,
+                Action::LauncherProfile,
+                false,
                 0,
                 0,
             );
@@ -951,16 +960,16 @@ impl Catalogue<'_> {
         {
             return;
         }
-        use crate::Core::spacemap::{DirGuard, Entry, Frame, revalidate_read_directories};
-        // Pin the complete chain, including Downloads. Keep each parent cursor
-        // and its strict guard alive while enumerating all its descendants.
+        use crate::Core::spacemap::{Entry, Frame, revalidate_read_directories};
+        // Each cursor already owns a read/write-shared directory guard.
+        // Retain it until the subtree has been enumerated and revalidated.
         let Some(parents) = hold(root) else { return };
         let Ok(first) = Frame::open(root, 0, None) else {
             return;
         };
         let start = self.rules.len();
-        let mut stack = vec![(first, None, start)];
-        while let Some((frame, _, checkpoint)) = stack.last_mut() {
+        let mut stack = vec![(first, start)];
+        while let Some((frame, checkpoint)) = stack.last_mut() {
             if cancelled(self.stop) {
                 self.discard_downloads_since(start);
                 return;
@@ -981,16 +990,13 @@ impl Catalogue<'_> {
                     if !crate::Core::engine::fs_guard::regular_absolute(path) {
                         continue;
                     }
-                    let Ok(pin) = DirGuard::open(path) else {
-                        continue;
-                    };
                     let Ok(child) = Frame::open(path, 0, *expected) else {
                         continue;
                     };
                     if crate::Core::engine::fs_guard::enumerated_metadata(&entry)
                         .is_ok_and(|m| !is_system(&m))
                     {
-                        stack.push((child, Some(pin), self.rules.len()));
+                        stack.push((child, self.rules.len()));
                     }
                     continue;
                 }
@@ -1266,16 +1272,16 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
 // Return the age of the newest change, including the root and every child
 // directory. A skipped, linked, special or replaced entry invalidates the tree.
 fn old_tree(path: &Path, now: SystemTime, stop: &AtomicBool) -> Option<u64> {
-    use crate::Core::spacemap::{DirGuard, Entry, Frame, revalidate_read_directories};
+    use crate::Core::spacemap::{Entry, Frame, revalidate_read_directories};
     let parents = hold(path)?;
     let root = fs::symlink_metadata(path).ok()?;
     let mut newest = root.modified().ok()?;
     if !root.is_dir() || is_link(&root) || is_system(&root) || !age_ok(newest, now, LEFTOVER_DAYS) {
         return None;
     }
-    let mut stack = vec![(Frame::open(path, 0, None).ok()?, None)];
+    let mut stack = vec![Frame::open(path, 0, None).ok()?];
     let mut bytes = 0u64;
-    while let Some((frame, _pin)) = stack.last_mut() {
+    while let Some(frame) = stack.last_mut() {
         if cancelled(stop) {
             return None;
         }
@@ -1291,8 +1297,7 @@ fn old_tree(path: &Path, now: SystemTime, stop: &AtomicBool) -> Option<u64> {
         }
         match entry {
             Entry::Directory(path, expected) => {
-                let pin = DirGuard::open(&path).ok()?;
-                stack.push((Frame::open(&path, 0, expected).ok()?, Some(pin)));
+                stack.push(Frame::open(&path, 0, expected).ok()?);
             }
             Entry::File(_, size, ..) => bytes = bytes.checked_add(size)?,
             Entry::Skipped => return None,
@@ -1336,7 +1341,11 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Vec<Ru
                 if let Some(temp) = system::user_temp() {
                     c.configured_temp(temp);
                 }
-                if weekly || cancelled(stop) {
+                if weekly {
+                    c.rules.retain(Rule::auto_selectable);
+                    return;
+                }
+                if cancelled(stop) {
                     return;
                 }
                 system::mark_running(&mut c.rules);
@@ -1345,12 +1354,11 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Vec<Ru
                     id: "recycle-bin".into(),
                     group: "Recycle Bin".into(),
                     label: "Recycle Bin".into(),
-                    detail:
-                        "Uncheck anything you want to keep. Checked items are permanently deleted."
-                            .into(),
+                    detail: "Only checked items will be permanently deleted.".into(),
                     path: PathBuf::new(),
                     action: Action::RecycleBin,
-                    default_selected: true,
+                    running: false,
+                    default_selected: false,
                     min_age_days: 0,
                     min_bytes: 0,
                 });
@@ -1472,6 +1480,45 @@ mod catalogue_fixtures {
             stop,
             now: SystemTime::now(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn downloads_and_leftover_walks_allow_ordinary_directory_writers() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let (_fixture, loc) = fixture();
+        let root = loc.downloads.as_ref().unwrap();
+        let nested = root.join("project");
+        fs::create_dir_all(&nested).unwrap();
+        let writer = |p: &Path| {
+            fs::OpenOptions::new()
+                .access_mode(FILE_ADD_FILE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(p)
+                .unwrap()
+        };
+        let _writers = [writer(root), writer(&nested)];
+        let file = nested.join("archive.zip");
+        let pending = nested.join("archive.part");
+        fs::File::create(&pending)
+            .unwrap()
+            .set_len(250 * MIB)
+            .unwrap();
+        let pins = hold(root).unwrap();
+        let cursor = crate::Core::spacemap::Frame::open(&nested, 0, None).unwrap();
+        fs::rename(&pending, &file).unwrap();
+        cursor.guard.revalidate().unwrap();
+        crate::Core::spacemap::revalidate_read_directories(&pins).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut c = catalogue(&loc, &stop);
+        c.access = Discovery::Scan;
+        c.now += Duration::from_secs(100 * DAY + DAY / 2);
+        c.downloads();
+        assert_eq!(c.rules.len(), 1);
+        assert_eq!(c.rules[0].path, file);
+        assert_eq!(old_tree(root, c.now, &stop), Some(100));
     }
 
     #[test]
@@ -1744,8 +1791,9 @@ mod catalogue_fixtures {
                     .unwrap_or_else(|| panic!("Missing {label}: {path:?}"));
                 assert_eq!(row.group, group);
                 assert_eq!(row.label, label);
-                assert!(row.auto_selectable());
-                assert_eq!(row.weekly(), group != "Shader caches");
+                let profile = matches!(label, "Steam browser cache" | "Epic Games Launcher");
+                assert_eq!(row.auto_selectable(), !profile);
+                assert_eq!(row.weekly(), !profile && group != "Shader caches");
             }
         }
     }
@@ -1924,8 +1972,9 @@ mod catalogue_fixtures {
             assert_eq!(c.rules.len(), roots.len());
             for root in &roots {
                 let rule = c.rules.iter().find(|r| &r.path == root).unwrap();
-                assert_eq!(rule.action, Action::Cache);
-                assert!(rule.auto_selectable());
+                assert_eq!(rule.action, Action::LauncherProfile);
+                assert!(rule.requires_review() && !rule.default_selected);
+                assert!(!rule.auto_selectable() && !rule.weekly());
                 assert!(rule.detail.contains("cookies and saved sessions"));
                 assert!(rule.detail.contains("sign in again"));
             }
@@ -2042,7 +2091,13 @@ mod catalogue_fixtures {
                 assert!(renamed.requires_review() && !renamed.auto_selectable());
                 assert!(row.requires_review() && !row.auto_selectable() && !row.weekly());
                 if let Some(target) = row.windows_target() {
-                    assert_eq!(row.min_age_days, u64::from(target == WindowsTarget::Temp));
+                    assert_eq!(
+                        row.min_age_days,
+                        u64::from(matches!(
+                            target,
+                            WindowsTarget::Temp | WindowsTarget::Updates | WindowsTarget::Delivery
+                        ))
+                    );
                 }
             }
         }

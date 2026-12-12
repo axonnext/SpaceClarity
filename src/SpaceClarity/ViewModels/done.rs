@@ -1,5 +1,6 @@
 //! Keep the private cleanup log separate from the shareable, aggregate-only receipt.
 use super::{DoneData, MainWindow, SkipRow};
+use crate::Core::localise::diagnostic;
 use crate::{
     Controls::card::{self, Receipt},
     Core::{engine::SkippedItem, format_bytes, localise::t},
@@ -102,7 +103,13 @@ impl DoneState {
         ui.set_messages(
             self.messages
                 .iter()
-                .map(|m| t(m))
+                .map(|m| {
+                    if let Some((label, detail)) = m.split_once(": ") {
+                        format!("{}: {}", t(label), diagnostic(detail))
+                    } else {
+                        diagnostic(m)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n\n")
                 .into(),
@@ -166,7 +173,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<DoneState>>) {
             };
             let message = match copy_card(&receipt) {
                 Ok(()) => t("Card copied"),
-                Err(error) => error.to_string(),
+                Err(error) => diagnostic(error),
             };
             w.set_notice(message.into());
         });
@@ -179,7 +186,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<DoneState>>) {
             };
             let message = match card::save_receipt(&receipt) {
                 Ok(path) => format!("{}  {}", t("Card saved"), path.display()),
-                Err(error) => error.to_string(),
+                Err(error) => diagnostic(error),
             };
             w.set_notice(message.into());
         });

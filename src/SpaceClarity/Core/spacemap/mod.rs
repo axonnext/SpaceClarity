@@ -225,7 +225,7 @@ pub struct SpaceMap {
     #[serde(default)]
     pub truncated: bool,
     pub folders: Vec<Folder>,
-    /// Full file index in descending size order. Older reports may contain only a prefix.
+    /// The live map has a full index. Saved maps may list just the largest files.
     pub largest: Vec<BigFile>,
     /// A second index into the same measured files, including in older reports.
     /// These bytes are already part of the root total. Never a cleanup request.
@@ -273,6 +273,21 @@ pub(crate) fn system_file(root: &str, path: &str) -> bool {
 }
 
 impl SpaceMap {
+    // A short file list does not mean any folder totals were omitted.
+    // Keep summary reports eligible for folder-by-folder comparisons.
+    pub(crate) fn partial_index(&self) -> bool {
+        (self.largest.len() as u64) < self.files
+    }
+
+    pub(crate) fn report_summary(&self) -> String {
+        format!(
+            "{}  {} / {}",
+            crate::Core::localise::t("File names recorded"),
+            self.largest.len(),
+            self.files,
+        )
+    }
+
     fn record_system_file(&mut self, path: &str, bytes: u64) {
         let Some(index) = system_index(&self.root, path) else {
             return;
@@ -371,13 +386,13 @@ fn cloud_placeholder(attrs: u32) -> bool {
         != 0
 }
 
-/// Inventory and document storage pin paths with shared read/write access.
-/// Cleanup rechecks use strict guards that deny both writes and deletion.
+/// Long-lived guards permit read/write sharing and deny deletion. A strict
+/// probe during rediscovery is limited to the location itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Strict,
     Read,
-    // Cleanup guards reopen with read sharing, but still require a stable index.
+    // Enumeration guards reopen with read/write sharing and require a stable index.
     #[cfg(windows)]
     Recheck,
     Enumerate,
@@ -413,6 +428,16 @@ impl DirGuard {
 
     pub(crate) fn open_read(path: &Path) -> io::Result<Self> {
         Self::open_with(path, Access::Read)
+    }
+
+    // A verified FAT-family drive root with a zero index is valid for
+    // read-only mapping. It still cannot support cleanup identity checks.
+    #[cfg(windows)]
+    pub(crate) fn unindexed_drive(&self) -> Option<u8> {
+        if self.id.index != 0 {
+            return None;
+        }
+        drive_root(self.path.to_str()?)
     }
 
     fn open_with(path: &Path, mode: Access) -> io::Result<Self> {
@@ -478,7 +503,11 @@ fn invalid_directory() -> io::Error {
 }
 
 pub(crate) fn hold_directories(path: &Path) -> io::Result<Vec<DirGuard>> {
-    hold_chain(path, DirGuard::open)
+    let guards = hold_read_directories(path)?;
+    // Reject a target with an existing incompatible writer, but never hold
+    // a write-denying handle during enumeration or over a parent chain.
+    drop(DirGuard::open(path)?);
+    Ok(guards)
 }
 
 pub(crate) fn hold_read_directories(path: &Path) -> io::Result<Vec<DirGuard>> {

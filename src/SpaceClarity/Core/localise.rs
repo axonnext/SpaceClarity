@@ -388,6 +388,104 @@ impl Catalogue {
             .map(String::as_str)
     }
 
+    // Translate only known application diagnostics. Keep the original technical
+    // wording for English and incomplete language packs, and never translate an
+    // embedded path or a system-supplied explanation by substring replacement.
+    fn diagnostic(&self, message: &str, index: usize) -> String {
+        if index == 0 {
+            return message.to_owned();
+        }
+        let words = &self.packs[index].words;
+        if let Some(text) = words.get(message) {
+            return text.clone();
+        }
+        for intro in [
+            "Could not check Windows Update.",
+            "Windows could not verify whether SpaceClarity is running as an administrator. Try again.",
+            "Could not open through the standard Windows desktop. Start Explorer or reopen SpaceClarity without administrator privileges.",
+        ] {
+            if let Some(detail) = message
+                .strip_prefix(intro)
+                .and_then(|v| v.strip_prefix(' '))
+                && let Some(text) = words.get(intro)
+            {
+                return format!("{text} {detail}");
+            }
+        }
+        if let Some(code) = message.strip_prefix("Windows command exited with code ")
+            && code.parse::<u32>().is_ok()
+            && let Some(text) = words.get("Windows command exited with code {}")
+        {
+            return text.replacen("{}", code, 1);
+        }
+        let key = match message {
+            "The selected item is too large for the Recycle Bin." => {
+                "The item was too large for the Recycle Bin."
+            }
+            "Missing installer folder." | "Installer selection unavailable." => {
+                "Choose the installer again."
+            }
+            "Missing executable folder" => "Missing installation folder.",
+            "Expected a local, non-device path"
+            | "Expected a local disk"
+            | "Expected an absolute local path"
+            | "Expected a local SpaceClarity data path"
+            | "Expected a local, ordinary data folder." => "Expected a local absolute path",
+            "Quote in shell path"
+            | "Quote in shell target"
+            | "Invalid inventory path"
+            | "An ancestor is not a directory" => "Unexpected path component",
+            "Expected an ordinary current-user SpaceClarity file or directory"
+            | "Cannot identify a regular file or directory"
+            | "Missing legacy directory identity"
+            | "Opened path does not match the requested location" => {
+                "The location could not be verified."
+            }
+            "Expected a read-only regular cache file"
+            | "expected a regular AXON file"
+            | "expected a regular output file" => "Expected an ordinary file",
+            "Linked or special object" => "Linked or offline file",
+            "Directory has no stable file identifier" => {
+                "Filesystem did not supply a stable file identifier"
+            }
+            "Document changed during migration"
+            | "The selected item has changed"
+            | "Object changed while opening it"
+            | "Directory entry changed during discovery"
+            | "Directory changed during access" => "The entry changed during the scan.",
+            "document changed while opening it" => "Document changed while reading",
+            "Oversized SpaceClarity document"
+            | "Oversized document"
+            | "Report batch exceeds the supported size" => {
+                "AXON document exceeds the supported file size"
+            }
+            "Expected a native AXON date and time for created" => "Invalid scan time",
+            "Unexpected report rows"
+            | "Missing report list"
+            | "Unclosed report list"
+            | "Unexpected report list"
+            | "Unexpected report header"
+            | "Inconsistent Disk Atlas drive measurements" => {
+                "The scan report has an invalid structure."
+            }
+            "Expected an AXON Next document."
+            | "Expected an axondoc document."
+            | "an AXON Next document must start with axondoc{" => {
+                "Expected an AXON Next document beginning with axondoc."
+            }
+            "Skipped directory entry" => "The entry could not be read.",
+            "Invalid directory enumeration record" | "File listing stopped" => {
+                "The directory listing could not be completed."
+            }
+            "Installation history unavailable" => "Could not read installation history.",
+            _ => return message.to_owned(),
+        };
+        words
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| message.to_owned())
+    }
+
     fn translate(&self, key: &str, index: usize) -> String {
         if let Some(s) = self.lookup(key, index) {
             return s.to_owned();
@@ -481,6 +579,10 @@ pub fn set_language(tag: &str) {
 }
 pub fn t(key: &str) -> String {
     catalogue().translate(key, ACTIVE.read().unwrap().index)
+}
+pub(crate) fn diagnostic(error: impl std::fmt::Display) -> String {
+    let message = error.to_string();
+    catalogue().diagnostic(&message, ACTIVE.read().unwrap().index)
 }
 pub fn confidence(level: &str) -> String {
     match level {
@@ -606,6 +708,30 @@ mod tests {
             catalogue().translate("Make room", catalogue().find("pt-BR").unwrap()),
             "Liberar"
         );
+    }
+
+    #[test]
+    fn diagnostic_text_preserves_codes_paths_and_unknown_reasons() {
+        let c = catalogue();
+        let detail = r"C:\Users\Sophie\Invalid file name — Windows error 5";
+        let full = format!("Could not check Windows Update. {detail}");
+        for (i, pack) in c.packs.iter().enumerate() {
+            assert_eq!(c.diagnostic(detail, i), detail);
+            let rendered = c.diagnostic(&full, i);
+            assert!(rendered.ends_with(detail));
+            assert_eq!(rendered == full, i == 0, "{}", pack.code);
+            let malformed = "Windows command exited with code C:\\Windows";
+            assert_eq!(c.diagnostic(malformed, i), malformed);
+            let result = c.diagnostic("Windows command exited with code 123", i);
+            assert!(result.contains("123") && !result.contains("{}"));
+            for message in [
+                "Unexpected report header",
+                "The installer changed. Choose it again.",
+                "The data folder is not private to your account. Its permissions were left unchanged.",
+            ] {
+                assert_eq!(c.diagnostic(message, i) == message, i == 0, "{}", pack.code);
+            }
+        }
     }
 
     #[test]

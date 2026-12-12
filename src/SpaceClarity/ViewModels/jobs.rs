@@ -42,6 +42,7 @@ impl ScanResult {
 
 pub(super) enum Work {
     Scanned(Box<ScanResult>),
+    Partial(Vec<Finding>),
     Failed(&'static str),
     Cleaned(Outcome),
     Cancelled,
@@ -73,8 +74,20 @@ fn finish_scan(
     if cancel.load(Ordering::Acquire) {
         return Work::Cancelled;
     }
-    if let Some(error) = scan_error(&tracker.snapshot()) {
+    let state = tracker.snapshot();
+    if let Some(error) = scan_error(&state) {
         return Work::Failed(error);
+    }
+    if state.unavailable() != 0 {
+        return if items.is_empty() {
+            Work::Failed(
+                "Could not verify your Windows account. Reopen SpaceClarity and scan again.",
+            )
+        } else {
+            // Partial results are for immediate review only. Do not write a
+            // report that would imply the missing folders had no contents.
+            Work::Partial(items)
+        };
     }
     if !tracker.begin_save(cancel) {
         return Work::Cancelled;
@@ -100,7 +113,11 @@ impl Job {
     }
 
     pub(super) fn clean(demo: bool, findings: Vec<Finding>, recycle: bool, readonly: bool) -> Self {
+        #[cfg(windows)]
+        let bind_owner = crate::Core::platform::capture_recycle_owner();
         Self::start(true, move |cancel, tracker| {
+            #[cfg(windows)]
+            bind_owner();
             Work::Cleaned(if demo {
                 demo_cleanup(&findings, recycle, cancel, tracker)
             } else {
@@ -177,8 +194,8 @@ impl Job {
         // the user stopped a cleanup before the last item was processed.
         Some(match result {
             Ok(Work::Failed(error)) => Err(t(error)),
-            Ok(Work::Scanned(_)) if stopped => Ok(Work::Cancelled),
-            Ok(Work::Scanned(rows)) => {
+            Ok(Work::Scanned(_) | Work::Partial(_)) if stopped => Ok(Work::Cancelled),
+            Ok(work @ (Work::Scanned(_) | Work::Partial(_))) => {
                 let state = self.progress.snapshot();
                 if let Some(error) = scan_error(&state) {
                     return Some(Err(t(error)));
@@ -186,7 +203,7 @@ impl Job {
                 // Publish the last snapshot even when the worker finished before
                 // the first poll. Returning the data records the scan, not a page change.
                 show_complete(w, &state);
-                Ok(Work::Scanned(rows))
+                Ok(work)
             }
             Ok(Work::Cleaned(outcome)) => {
                 show_cleanup_end(w, &self.progress.snapshot(), &outcome, stopped);
@@ -214,6 +231,8 @@ impl Drop for Job {
 fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elapsed: f32) {
     let data = w.global::<ProgressData>();
     data.set_complete(false);
+    let unavailable = state.unavailable();
+    data.set_partial_scan(unavailable != 0);
     data.set_cleanup_title(Default::default());
     data.set_cleanup_note(Default::default());
     data.set_saving(state.saving);
@@ -278,7 +297,11 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
         } else {
             "Locations checked"
         });
-        caption = format!("{label}  {} / {}", state.finished, state.total);
+        caption = format!(
+            "{label}  {} / {}",
+            state.finished.saturating_sub(unavailable),
+            state.total
+        );
         if !cleaning && state.inspected > 0 {
             caption.push_str(&format!(
                 "   ·   {}  {}",
@@ -294,10 +317,12 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
         .enumerate()
         .filter(|_| !cleaning)
         .map(|(index, group)| {
-            let done = group.finished == group.locations;
+            let done = group.finished == group.locations && group.unavailable == 0;
             ProgressRow {
                 title: t(&group.name).into(),
-                amount: if done || group.bytes > 0 {
+                amount: if group.unavailable > 0 {
+                    t("Partial").into()
+                } else if done || group.bytes > 0 {
                     format_bytes(group.bytes).into()
                 } else {
                     Default::default()
@@ -331,7 +356,38 @@ fn show_complete(w: &MainWindow, state: &Status) {
         data.set_known(true);
         data.set_caption(format!("{}  0 / 0", t("Locations checked")).into());
     }
-    data.set_activity(t("No files were removed.").into());
+    data.set_activity(
+        t(if state.unavailable() > 0 {
+            "Partial data. Uncertain paths are excluded."
+        } else {
+            "No files were removed."
+        })
+        .into(),
+    );
+    if state.readonly_leftovers || !state.excluded_drives.is_empty() {
+        let mut notes = Vec::new();
+        if !w.get_notice().is_empty() {
+            notes.push(w.get_notice().to_string());
+        }
+        if !state.excluded_drives.is_empty() {
+            let drives = state
+                .excluded_drives
+                .iter()
+                .map(|drive| format!("{drive}:"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            notes.push(
+                t("Cleanup requires stable file identifiers. Excluded drives: {}")
+                    .replace("{}", &drives),
+            );
+        }
+        if state.readonly_leftovers {
+            notes.push(t(
+                "Leftover folders containing read-only items were excluded.",
+            ));
+        }
+        w.set_notice(notes.join(" ").into());
+    }
     data.set_complete(true);
 }
 
@@ -414,12 +470,17 @@ pub(super) fn show_demo(w: &MainWindow, cleaning: bool) {
     present(w, cleaning, false, &tracker.snapshot(), 0.0);
 }
 
-pub(super) fn show_scan_summary(w: &MainWindow) {
+pub(super) fn show_scan_summary(w: &MainWindow, partial: bool) {
     let tracker = Progress::default();
     let rows = crate::Core::demo::findings();
     tracker.prepare(rows.iter().map(|r| (r.rule.group.as_str(), 1)));
     for (i, row) in rows.iter().enumerate() {
         tracker.start(&row.rule.group, &row.rule.label);
+        if partial && i == 0 {
+            tracker.account_unavailable();
+            tracker.finish_location(1, 0);
+            continue;
+        }
         tracker.examine(row.files);
         tracker.finish_location(i as u64 + 1, row.bytes);
     }
@@ -465,6 +526,7 @@ fn record_demo(row: &Finding, recycle: bool, result: &mut Outcome) {
         | Action::SystemTree
         | Action::Tree
         | Action::Cache
+        | Action::LauncherProfile
         | Action::Installer
         | Action::Leftover
         | Action::LargeDownload => {
@@ -604,6 +666,33 @@ mod tests {
         assert!(!scan.report.findings.is_empty());
         assert!(scan.report.space_map.is_none());
         assert!(scan.saved.is_none());
+    }
+
+    #[test]
+    fn unavailable_account_keeps_reviewed_rows_but_never_publishes_a_partial_scan() {
+        let tracker = Progress::default();
+        tracker.prepare([("Windows leftovers", 1), ("Applications", 1)]);
+        tracker.start("Windows leftovers", "Windows temporary files");
+        tracker.finish_location(1, 4096);
+        tracker.start("Applications", "Steam browser cache");
+        tracker.account_unavailable();
+        tracker.finish_location(2, 0);
+        let state = tracker.snapshot();
+        assert_eq!(state.unavailable(), 1);
+        assert_eq!(state.bytes, 4096);
+        assert_eq!(state.groups[0].unavailable, 0);
+        assert_eq!(state.groups[1].unavailable, 1);
+        let stop = AtomicBool::new(false);
+        let run = |items| finish_scan(items, &stop, &tracker, |_| panic!("must not save"));
+        assert!(matches!(run(vec![]), Work::Failed(_)));
+        let windows = crate::Core::demo::findings()
+            .into_iter()
+            .filter(|f| f.rule.action.windows_cleanup())
+            .collect();
+        assert!(matches!(run(windows), Work::Partial(rows) if !rows.is_empty()));
+        assert!(!tracker.snapshot().saving);
+        tracker.request_stop(&stop);
+        assert!(matches!(run(vec![]), Work::Cancelled));
     }
 
     #[test]

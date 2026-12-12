@@ -4,7 +4,7 @@ use crate::Core::document::{self, Document, Opened};
 use crate::Core::localise::t;
 use crate::Core::spacemap::SpaceMap;
 use crate::Core::storage::{self, Report};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -14,6 +14,8 @@ use std::{
 
 pub(super) mod reader;
 mod table;
+mod work;
+use work::{Output, Request};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
@@ -58,12 +60,13 @@ pub(super) struct ReportState {
     demo: bool,
     map: std::rc::Weak<RefCell<super::map::MapState>>,
     report: Option<Arc<Report>>,
-    other: Option<Rc<Document>>,
+    other: Option<Arc<Document>>,
     path: String,
-    history: Vec<PathBuf>,
+    history: Vec<storage::SavedReport>,
+    work: work::Work,
     tab: Tab,
     baseline: Option<(Report, PathBuf)>,
-    changes: Rc<Vec<storage::Change>>,
+    changes: Arc<Vec<storage::Change>>,
 }
 
 impl ReportState {
@@ -85,28 +88,7 @@ impl ReportState {
     pub(super) fn refresh(&mut self, w: &MainWindow) {
         let data = w.global::<ReportsData>();
         data.set_dialogs(!self.demo || data.get_standalone());
-        if !self.demo && !data.get_standalone() {
-            match storage::report_paths() {
-                Ok(paths) => self.history = paths,
-                Err(err) => {
-                    self.history.clear();
-                    w.set_notice(err.to_string().into());
-                }
-            }
-        }
-        let names: Vec<_> = self
-            .history
-            .iter()
-            .map(|path| {
-                SharedString::from(
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .as_ref(),
-                )
-            })
-            .collect();
-        data.set_history(ModelRc::new(VecModel::from(names)));
+        self.list_saved(w);
         self.present(w);
     }
 
@@ -119,6 +101,7 @@ impl ReportState {
                 map.borrow_mut().close_saved(w);
             }
         }
+        self.invalidate(w);
         self.path = path;
         let data = w.global::<ReportsData>();
         data.set_document_view(true);
@@ -128,15 +111,14 @@ impl ReportState {
 
     pub(super) fn load_document(&mut self, w: &MainWindow, doc: Document, path: String) {
         self.replace(w, path);
-        self.other = Some(Rc::new(doc));
+        self.other = Some(Arc::new(doc));
         self.present(w);
     }
 
     pub(super) fn load(&mut self, w: &MainWindow, report: Report, path: String) {
         self.replace(w, path);
-        self.tab = Tab::initial(&report);
         self.report = Some(Arc::new(report));
-        self.compare(w);
+        self.clear_baseline(w);
     }
 
     pub(super) fn open_file(&mut self, w: &MainWindow, path: PathBuf, baseline: bool) {
@@ -144,38 +126,30 @@ impl ReportState {
             return;
         }
         if baseline {
-            if self.report.is_none() {
+            let Some(current) = self.report.clone() else {
                 return;
-            }
-            match storage::read_report(&path) {
-                Ok(report) => {
-                    self.baseline = Some((report, path));
-                    self.tab = Tab::Changes;
-                    w.global::<ReportsData>().set_document_view(false);
-                    w.global::<ReportsData>().set_plain_view(false);
-                    self.compare(w);
-                }
-                Err(err) => {
-                    w.set_notice(format!("{} · {err}", t("Could not open scan report")).into())
-                }
-            }
-            return;
-        }
-        match document::read(&path) {
-            Ok(Opened::Scan(report)) => self.load(w, report, path.display().to_string()),
-            Ok(Opened::Other(doc)) => self.load_document(w, doc, path.display().to_string()),
-            Err(err) => w.set_notice(format!("{} · {err}", t("Could not open document")).into()),
+            };
+            self.start(w, Request::Compare, move || {
+                let base = storage::read_report(&path)?;
+                let changes = storage::compare(&base, &current);
+                Ok(Output::Compare(base, path, changes))
+            });
+        } else {
+            self.start(w, Request::Open, move || {
+                document::read(&path).map(|opened| Output::Open(opened, path))
+            });
         }
     }
 
     /// End the viewing session without affecting saved files, cleanup or the
     /// list of reports the user can open next.
     pub(super) fn close(&mut self, w: &MainWindow) {
+        self.invalidate(w);
         self.report = None;
         self.other = None;
         self.path.clear();
         self.baseline = None;
-        self.changes = Rc::default();
+        self.changes = Arc::default();
         self.tab = Tab::default();
         let data = w.global::<ReportsData>();
         data.set_loaded(false);
@@ -189,6 +163,8 @@ impl ReportState {
         data.set_document_summary(Default::default());
         data.set_document_rows(Default::default());
         data.set_show_history(false);
+        data.set_removal_index(-1);
+        data.set_confirm_marked(false);
         data.set_show_details(false);
         // The virtual row model itself owns a reference to the report.
         data.set_rows(Default::default());
@@ -202,6 +178,7 @@ impl ReportState {
         data.set_locations(Default::default());
         data.set_has_cleanup(false);
         data.set_has_map(false);
+        data.set_index_summary(Default::default());
         data.set_mapped_size(Default::default());
         data.set_map_info(Default::default());
         data.set_map_caption(Default::default());
@@ -211,18 +188,19 @@ impl ReportState {
         data.set_empty_message(Default::default());
     }
 
-    fn compare(&mut self, w: &MainWindow) {
-        self.changes = Rc::new(match (&self.baseline, &self.report) {
-            (Some((older, _)), Some(current)) => storage::compare(older, current),
-            _ => vec![],
-        });
+    fn clear_baseline(&mut self, w: &MainWindow) {
+        self.baseline = None;
+        self.tab = self.report.as_deref().map(Tab::initial).unwrap_or_default();
+        self.changes = Arc::default();
         w.global::<ReportsData>().set_query(SharedString::default());
         self.present(w);
     }
 
-    fn present(&self, w: &MainWindow) {
+    fn present(&mut self, w: &MainWindow) {
         let data = w.global::<ReportsData>();
         data.set_show_history(false);
+        data.set_removal_index(-1);
+        data.set_confirm_marked(false);
         data.set_show_details(false);
         data.set_loaded(self.report.is_some() || self.other.is_some());
         data.set_other_document(self.other.is_some());
@@ -271,6 +249,11 @@ impl ReportState {
         }
         let map = report.space_map.as_ref();
         data.set_has_map(map.is_some());
+        data.set_index_summary(
+            map.filter(|m| m.partial_index())
+                .map(|m| m.report_summary().into())
+                .unwrap_or_default(),
+        );
         data.set_document_title(
             t(if has_cleanup {
                 "Scan report"
@@ -318,6 +301,9 @@ impl ReportState {
                 ));
             }
         }
+        if let Some(map) = map.filter(|m| m.partial_index()) {
+            summary.push(map.report_summary());
+        }
         data.set_document_summary(summary.join("     ·     ").into());
         let baseline = self.baseline.as_ref().map(|(base, path)| {
             let title = if partial_comparison(base, report) {
@@ -352,7 +338,7 @@ impl ReportState {
         self.show_rows(w);
     }
 
-    fn show_rows(&self, w: &MainWindow) {
+    fn show_rows(&mut self, w: &MainWindow) {
         let Some(current) = &self.report else { return };
         let data = w.global::<ReportsData>();
         data.set_current_tab(self.tab as i32);
@@ -378,12 +364,7 @@ impl ReportState {
             self.tab.empty_message()
         };
         data.set_empty_message(t(empty).into());
-        data.set_rows(table::rows(
-            current.clone(),
-            self.changes.clone(),
-            self.tab,
-            &query,
-        ));
+        self.filter_rows(w);
     }
 }
 
@@ -398,6 +379,33 @@ fn show_page(w: &MainWindow, requested: i32) {
     } else {
         body
     });
+}
+
+// A single row action is independent of any marked rows. The batch action
+// always uses exactly the marked rows in the order shown in the confirmation.
+fn removal_indices(index: i32, batch: bool, marks: &ModelRc<bool>) -> Vec<usize> {
+    match (index, batch) {
+        (-1, true) => marks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, marked)| marked.then_some(i))
+            .collect(),
+        (i, false) if i >= 0 => vec![i as usize],
+        _ => Vec::new(),
+    }
+}
+
+fn clear_marks(data: &ReportsData, rows: usize) {
+    data.set_confirm_marked(false);
+    data.set_removal_index(-1);
+    data.set_marked(ModelRc::new(VecModel::from(vec![false; rows])));
+    data.set_marked_names(Default::default());
+    data.set_marked_size(Default::default());
+}
+
+fn saved_label(entry: &storage::SavedReport) -> SharedString {
+    let name = crate::Core::spacemap::safe_display(&leaf_name(&entry.path));
+    format!("{}  ·  {name}", crate::Core::format_bytes(entry.bytes)).into()
 }
 
 pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
@@ -445,28 +453,69 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
     data.on_filter(move |query| {
         let Some(w) = weak.upgrade() else { return };
         w.global::<ReportsData>().set_query(query);
-        viewer.borrow().show_rows(&w);
+        viewer.borrow_mut().show_rows(&w);
     });
     let weak = w.as_weak();
     let viewer = state.clone();
     data.on_clear_baseline(move || {
         let Some(w) = weak.upgrade() else { return };
         let mut viewer = viewer.borrow_mut();
-        viewer.baseline = None;
-        viewer.tab = viewer
-            .report
-            .as_deref()
-            .map(Tab::initial)
-            .unwrap_or_default();
-        viewer.compare(&w);
+        if !w.global::<ReportsData>().get_working() {
+            viewer.clear_baseline(&w);
+        }
+    });
+    let weak = w.as_weak();
+    let viewer = state.clone();
+    data.on_show_saved(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let data = w.global::<ReportsData>();
+        if !data.get_working() && !data.get_show_history() && !data.get_show_details() {
+            clear_marks(&data, viewer.borrow().history.len());
+            data.set_show_history(true);
+        }
+    });
+    let weak = w.as_weak();
+    let viewer = state.clone();
+    data.on_toggle_report(move |index| {
+        let Some(w) = weak.upgrade() else { return };
+        let data = w.global::<ReportsData>();
+        let viewer = viewer.borrow();
+        if !data.get_show_history()
+            || data.get_working()
+            || data.get_confirm_marked()
+            || data.get_removal_index() != -1
+            || !viewer
+                .history
+                .get(index as usize)
+                .is_some_and(storage::SavedReport::removable)
+        {
+            return;
+        }
+        let marks = data.get_marked();
+        if marks.row_count() != viewer.history.len() {
+            return;
+        }
+        let Some(marked) = marks.row_data(index as usize) else {
+            return;
+        };
+        marks.set_row_data(index as usize, !marked);
+        let mut names = Vec::new();
+        let mut bytes = 0u128;
+        for i in removal_indices(-1, true, &marks) {
+            let entry = &viewer.history[i];
+            bytes += u128::from(entry.bytes);
+            names.push(saved_label(entry));
+        }
+        data.set_marked_names(ModelRc::new(VecModel::from(names)));
+        data.set_marked_size(table::total_bytes(bytes).into());
     });
     let weak = w.as_weak();
     let viewer = state.clone();
     data.on_open_history(move |index| {
         let Some(w) = weak.upgrade() else { return };
         let mut viewer = viewer.borrow_mut();
-        if let Some(path) = viewer.history.get(index as usize).cloned() {
-            viewer.open_file(&w, path, false);
+        if let Some(entry) = viewer.history.get(index as usize).cloned() {
+            viewer.open_file(&w, entry.path, false);
         }
     });
     let weak = w.as_weak();
@@ -483,19 +532,15 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
         if !data.get_dialogs() || data.get_show_history() || data.get_show_details() {
             return;
         }
-        let viewer = viewer.borrow();
-        let result = if let Some(report) = &viewer.report {
-            document::export_text(report)
-        } else if let Some(doc) = &viewer.other {
-            document::export_other(doc)
-        } else {
-            return;
-        };
-        match result {
-            Ok(path) => super::report_saved(&w, &path),
-            Err(err) => {
-                w.set_notice(format!("{} {err}", t("Could not save text document.")).into())
-            }
+        let mut viewer = viewer.borrow_mut();
+        if let Some(report) = viewer.report.clone() {
+            viewer.start(&w, Request::Text, move || {
+                document::export_text(&report).map(Output::Saved)
+            });
+        } else if let Some(doc) = viewer.other.clone() {
+            viewer.start(&w, Request::Text, move || {
+                document::export_other(&doc).map(Output::Saved)
+            });
         }
     });
     #[cfg(windows)]
@@ -528,18 +573,66 @@ fn bind_dialogs(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
         }
     });
     let weak = w.as_weak();
+    let viewer = state.clone();
     data.on_export_report(move || {
         let Some(w) = weak.upgrade() else { return };
-        if !w.global::<ReportsData>().get_dialogs() {
+        let data = w.global::<ReportsData>();
+        if !data.get_dialogs() || data.get_show_history() || data.get_show_details() {
             return;
         }
-        let Some(report) = state.borrow().report.clone() else {
+        let mut viewer = viewer.borrow_mut();
+        let Some(report) = viewer.report.clone() else {
             return;
         };
-        match storage::export_report(&report) {
-            Ok(path) => super::report_saved(&w, &path),
-            Err(err) => w.set_notice(format!("{} {err}", t("Could not save scan report.")).into()),
+        viewer.start(&w, Request::Export, move || {
+            storage::export_report(&report).map(Output::Exported)
+        });
+    });
+    let weak = w.as_weak();
+    data.on_remove_report(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let data = w.global::<ReportsData>();
+        let mut viewer = state.borrow_mut();
+        if viewer.demo
+            || data.get_standalone()
+            || !data.get_show_history()
+            || data.get_working()
+            || w.get_page() != super::REPORTS
+        {
+            return;
         }
+        let batch = data.get_confirm_marked();
+        let indices = removal_indices(data.get_removal_index(), batch, &data.get_marked());
+        if indices.is_empty() || (batch && indices.len() != data.get_marked_names().row_count()) {
+            return;
+        }
+        // While the picker is open the list is frozen. Copy the exact stamps
+        // behind the visible names before closing it or scheduling any I/O.
+        let mut entries = Vec::with_capacity(indices.len());
+        for (position, index) in indices.into_iter().enumerate() {
+            let Some(entry) = viewer.history.get(index).filter(|e| e.removable()) else {
+                return;
+            };
+            let shown = if batch {
+                data.get_marked_names().row_data(position)
+            } else {
+                data.get_history().row_data(index)
+            };
+            if shown != Some(saved_label(entry)) {
+                return;
+            }
+            entries.push(entry.clone());
+        }
+        data.set_show_history(false);
+        clear_marks(&data, viewer.history.len());
+        viewer.start(&w, Request::Remove, move || {
+            let mut result = work::Removal::default();
+            for entry in entries {
+                let outcome = storage::remove_saved(&entry);
+                result.record(entry.path, outcome);
+            }
+            Ok(Output::Removed(result))
+        });
     });
 }
 
@@ -600,7 +693,18 @@ fn map_info(map: &SpaceMap) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slint::Model;
+
+    #[test]
+    fn batch_selection_never_includes_unmarked_or_unconfirmed_rows() {
+        let marks = ModelRc::new(VecModel::from(vec![true, false, true, false, true]));
+        assert_eq!(removal_indices(-1, true, &marks), vec![0, 2, 4]);
+        assert_eq!(removal_indices(1, false, &marks), vec![1]);
+        assert!(removal_indices(-1, false, &marks).is_empty());
+        assert!(removal_indices(0, true, &marks).is_empty());
+        marks.set_row_data(2, false);
+        assert_eq!(removal_indices(-1, true, &marks), vec![0, 4]);
+        assert!(removal_indices(-1, true, &ModelRc::default()).is_empty());
+    }
 
     #[test]
     fn only_tabs_with_a_corresponding_report_section_can_be_selected() {
@@ -654,7 +758,7 @@ mod tests {
         item.path = path.into();
         let model = table::rows(
             Arc::new(report),
-            Rc::default(),
+            Arc::default(),
             Tab::Candidates,
             "unknown.png",
         );
@@ -700,7 +804,7 @@ mod tests {
             map_counts(map),
             format!("{}  2  ·  {}  2", t("Folders"), t("Files"))
         );
-        let folders = table::rows(report.clone(), Rc::default(), Tab::Folders, "");
+        let folders = table::rows(report.clone(), Arc::default(), Tab::Folders, "");
         assert_eq!(folders.row_count(), 2);
         let top = folders.row_data(0).unwrap();
         assert_eq!(top.label.as_str(), "Measured");
@@ -709,11 +813,11 @@ mod tests {
         let child = folders.row_data(1).unwrap();
         assert_eq!(child.files.as_str(), "1");
         assert_eq!(child.size.as_str(), crate::Core::format_bytes(8192));
-        let files = table::rows(report.clone(), Rc::default(), Tab::Largest, "");
+        let files = table::rows(report.clone(), Arc::default(), Tab::Largest, "");
         assert_eq!(files.row_count(), 2);
         assert_eq!(files.row_data(0).unwrap().label.as_str(), "large.bin");
         assert_eq!(files.row_data(1).unwrap().label.as_str(), "small.bin");
-        let doc = reader::scan(report, Rc::default(), "", true);
+        let doc = reader::scan(report, Arc::default(), "", true);
         let (plain, _, _) = reader::plain_page(&doc, 0);
         assert!(plain.contains("large.bin") && plain.contains("small.bin"));
         assert!(plain.contains(&crate::Core::format_bytes(8229)));
@@ -722,7 +826,7 @@ mod tests {
     #[test]
     fn sample_models_keep_paths_when_switching_and_filtering_tabs() {
         let report = Arc::new(storage::sample_report().unwrap());
-        let model = |tab, query| table::rows(report.clone(), Rc::default(), tab, query);
+        let model = |tab, query| table::rows(report.clone(), Arc::default(), tab, query);
         let candidates = model(Tab::Candidates, "");
         assert_eq!(candidates.row_count(), 7);
         assert_eq!(
@@ -763,7 +867,7 @@ mod tests {
         let mut current = base.clone();
         base.space_map.as_mut().unwrap().folders[0].bytes += 1024;
         current.space_map.as_mut().unwrap().folders[1].bytes += 2048;
-        let changes = Rc::new(storage::compare(&base, &current));
+        let changes = Arc::new(storage::compare(&base, &current));
         let model = table::rows(Arc::new(current.clone()), changes, Tab::Changes, "");
         assert_eq!(model.row_data(0).unwrap().size.as_str(), "+2.0 KiB");
         assert_eq!(model.row_data(1).unwrap().size.as_str(), "−1.0 KiB");

@@ -3,7 +3,9 @@
 use super::{Document, Report, ReportRow, Tab, map_info, storage::Change, t, table};
 use crate::Core::spacemap::safe_display;
 use slint::{Model, ModelExt, ModelRc, SharedString};
-use std::{rc::Rc, sync::Arc};
+#[cfg(test)]
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// Render a selectable page of already decoded data. Direct indexing keeps
 /// the last page of a whole-drive report as cheap to open as the first one.
@@ -56,7 +58,7 @@ pub(in crate::ViewModels) fn plain_page(
     (text.into(), page, pages)
 }
 
-pub(super) fn other(doc: Rc<Document>) -> ModelRc<ReportRow> {
+pub(super) fn other(doc: Arc<Document>) -> ModelRc<ReportRow> {
     ModelRc::new(doc.rows.len().map(move |index| {
         let (label, value) = &doc.rows[index as usize];
         ReportRow {
@@ -84,7 +86,7 @@ struct Section {
 
 pub(in crate::ViewModels) fn scan(
     report: Arc<Report>,
-    changes: Rc<Vec<Change>>,
+    changes: Arc<Vec<Change>>,
     baseline: &str,
     compatible: bool,
 ) -> ModelRc<ReportRow> {
@@ -276,7 +278,7 @@ mod tests {
             crate::Core::format_bytes(candidate.bytes),
             format!("{}  {}", t("Files"), table::number(candidate.files.into())),
         ];
-        let model = scan(Arc::new(report), Rc::default(), "", true);
+        let model = scan(Arc::new(report), Arc::default(), "", true);
         let (body, page, pages) = plain_page(&model, 0);
         assert_eq!((page, pages), (0, 1));
         assert!(body.starts_with(&format!("{}  (7)", t("Cleanup candidates"))));
@@ -290,7 +292,7 @@ mod tests {
         else {
             panic!()
         };
-        let (body, _, _) = plain_page(&other(Rc::new(doc)), 0);
+        let (body, _, _) = plain_page(&other(Arc::new(doc)), 0);
         assert_eq!(
             body.as_str(),
             "Notes\n    Montréal\n    Québec\n\nRate\n    1.250"
@@ -302,7 +304,7 @@ mod tests {
         let mut report = crate::Core::storage::sample_report().unwrap();
         let path = format!(r"C:\{}\Archive.zip", "Some long folder\\".repeat(100));
         report.findings[0].path.clone_from(&path);
-        let model = scan(Arc::new(report), Rc::default(), "", true);
+        let model = scan(Arc::new(report), Arc::default(), "", true);
         let titles: Vec<_> = model
             .iter()
             .filter(|r| r.section)
@@ -335,7 +337,7 @@ mod tests {
         .unwrap() else {
             panic!("expected a generic document")
         };
-        let model = other(Rc::new(doc));
+        let model = other(Arc::new(doc));
         assert_eq!(model.row_count(), 1);
         let first = model.row_data(0).unwrap();
         assert_eq!(first.label.as_str(), "Project name");
@@ -349,7 +351,7 @@ mod tests {
         for report in [report, Report::new(&[], None)] {
             let exported = crate::Core::document::report_text(&report).unwrap();
             let expected_rows = report.findings.len() + 1;
-            let model = scan(Arc::new(report), Rc::default(), "", true);
+            let model = scan(Arc::new(report), Arc::default(), "", true);
             let (plain, _, _) = plain_page(&model, 0);
             for text in [plain.as_str(), exported.as_str()] {
                 assert!(text.contains(&t("Cleanup candidates")));
@@ -365,7 +367,7 @@ mod tests {
         let mut report = crate::Core::storage::sample_report().unwrap();
         report.findings.clear();
         let exported = crate::Core::document::report_text(&report).unwrap();
-        let model = scan(Arc::new(report), Rc::default(), "earlier.axn2", false);
+        let model = scan(Arc::new(report), Arc::default(), "earlier.axn2", false);
         let (plain, _, _) = plain_page(&model, 0);
         for text in [plain.as_str(), exported.as_str()] {
             assert!(text.contains(&t("Disk Atlas")));

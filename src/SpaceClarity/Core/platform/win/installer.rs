@@ -1,7 +1,9 @@
 //! Only an explicit file-picker selection can create a launchable installer.
 //! Report labels and display strings are never converted back into paths.
 use super::{Handle, checked_wide, elevation, ordinary_local_path, wide};
-use crate::Core::{engine::fs_guard::pin_directories, spacemap::verify_read_path};
+use crate::Core::{
+    activity::SetupOutcome, engine::fs_guard::pin_directories, spacemap::verify_read_path,
+};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -179,7 +181,7 @@ impl Installer {
         &self,
         cancelled: &AtomicBool,
         confirm_admin: impl FnOnce(&Path) -> bool,
-    ) -> io::Result<Option<u32>> {
+    ) -> io::Result<SetupOutcome> {
         let elevated = elevation()?;
         // The worker owns this STA. Use Windows' normal Open verb for both
         // formats, preserving security prompts and passing no arguments.
@@ -218,7 +220,12 @@ impl Installer {
         })?;
         // Release COM and all path pins before waiting for setup to exit.
         drop(apartment);
-        Ok(process.and_then(|root| observe(root, cancelled)))
+        Ok(match process {
+            None => SetupOutcome::NoProcess,
+            Some(root) => observe(root, cancelled)
+                .map(SetupOutcome::Exited)
+                .unwrap_or(SetupOutcome::Incomplete),
+        })
     }
 }
 

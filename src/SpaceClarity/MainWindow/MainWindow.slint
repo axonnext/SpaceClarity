@@ -44,6 +44,7 @@ component NavButton inherits Btn {
 // Keep focus inside this overlay, even if a text field was active before it.
 component ReportSaved inherits FocusScope {
     in property <string> path;
+    in property <string> detail;
     callback dismiss();
     init => { close-button.focus(); }
     changed path => { location.content-y = 0px; }
@@ -65,7 +66,7 @@ component ReportSaved inherits FocusScope {
         scroll-event(event) => { return accept; }
     }
     Card {
-        width: min(536px, root.width - 48px); height: 256px;
+        width: min(536px, root.width - 48px); height: 256px + explanation.height;
         Rectangle {
             x: 24px; y: 22px; width: 42px; height: 42px;
             background: Ui.soft; border-radius: 21px;
@@ -75,8 +76,13 @@ component ReportSaved inherits FocusScope {
             x: 80px; y: 21px; height: 44px; width: parent.width - 104px;
             text: Ui.tr("Report saved"); font-size: 23px; font-weight: 700;
         }
+        explanation := Text {
+            x: 24px; y: 78px; width: parent.width - 48px;
+            height: root.detail == "" ? 0px : min(144px, self.preferred-height + 12px);
+            text: root.detail; wrap: word-wrap; color: Ui.ink; font-size: 14px;
+        }
         Rectangle {
-            x: 24px; y: 82px; width: parent.width - 48px; height: 88px;
+            x: 24px; y: 82px + explanation.height; width: parent.width - 48px; height: 88px;
             background: Ui.bg; border-radius: 10px;
             location := ScrollView {
                 x: 14px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
@@ -91,7 +97,7 @@ component ReportSaved inherits FocusScope {
             }
         }
         close-button := Btn {
-            x: parent.width - self.width - 24px; y: 189px;
+            x: parent.width - self.width - 24px; y: parent.height - 67px;
             width: max(132px, self.preferred-width); primary: true;
             text: Ui.tr("Close"); clicked => { root.dismiss(); }
         }
@@ -111,6 +117,7 @@ export component MainWindow inherits Window {
     in-out property <bool> recycle-downloads;
     in-out property <string> notice;
     in-out property <string> saved-report-path;
+    in-out property <string> saved-report-detail;
     out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !CleanupData.confirming;
     changed saved-report-path => { if root.saved-report-path == "" { keys.focus(); } }
     in-out property <string> safe;
@@ -326,7 +333,7 @@ export component MainWindow inherits Window {
         if CleanupData.confirming : CleanupConfirm {}
         if root.save-popup-visible : ReportSaved {
             width: root.width; height: root.height;
-            path: root.saved-report-path;
+            path: root.saved-report-path; detail: root.saved-report-detail;
             dismiss => { root.saved-report-path = ""; }
         }
         // This keyboard target must never intercept the first pointer press

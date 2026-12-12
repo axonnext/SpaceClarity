@@ -1,6 +1,13 @@
-mod user_data;
+mod automatic;
 mod migration;
+mod user_data;
+pub(crate) use migration::installed_pending as data_migration_pending;
+pub(crate) use migration::pending as migration_pending;
 mod pretty;
+mod saved;
+#[cfg(windows)]
+pub(crate) use saved::remove_saved;
+pub(crate) use saved::{SavedReport, saved_reports};
 #[cfg(windows)]
 mod private;
 
@@ -82,6 +89,8 @@ fn privacy_review_is_limited_to_generated_names() {
         "settings.axn2",
         "installations.axn2",
         "history.axn2",
+        "Auto-Disk-Atlas-C-1042-Files-2026-12-06_13-04-36-0600.axn2",
+        "Auto-Cleanup-Scan-1-Finding-2026-12-06_13-04-36-0600.axn2",
         "Cleanup-Scan-2-Findings-2026-12-06_13-04-36-0600.axn2",
         "Disk-Atlas-D-8-Files-2026-12-06_13-04-36.005-0600-1.axn2",
     ] {
@@ -90,6 +99,8 @@ fn privacy_review_is_limited_to_generated_names() {
     for name in [
         SAMPLE_NAME,
         "custom.axn2",
+        "Auto-Auto-Disk-Atlas-C-1042-Files-2026-12-06_13-04-36-0600.axn2",
+        "Auto-Cleanup-Scan-1-Findings-2026-12-06_13-04-36-0600.axn2",
         "Cleanup-Scan-01-Finding-2026-12-06_13-04-36-0600.axn2",
         "Cleanup-Scan-1-Findings-2026-12-06_13-04-36-0600.axn2",
         "Disk-Atlas-Users-2-Files-2026-12-06_13-04-36-0600.axn2",
@@ -130,8 +141,9 @@ pub(crate) const REPORT_TYPE: &str = "spaceclarity/scan-report";
 const APP_FOLDER: &str = "User";
 // Reserve room for the indented field labels on top of the old 64 KiB.
 const SETTINGS_LIMIT: usize = 65 * 1024;
-// A Rust String cannot occupy more than isize::MAX bytes on this host.
-pub(crate) const REPORT_LIMIT: usize = isize::MAX as usize;
+// Allow full drive indexes, but reject oversized documents before allocating
+// their source string. The parser has separate per-batch limits below.
+pub(crate) const REPORT_LIMIT: usize = 512 * 1024 * 1024;
 #[cfg(any(windows, test))]
 const CRASH_LOG_LIMIT: u64 = 256 * 1024;
 const SCHEMA: u32 = 1;
@@ -151,6 +163,7 @@ pub struct Settings {
     pub include_readonly_caches: bool,
     pub interval_minutes: u32,
     pub threshold_gb: u64,
+    pub automatic_report_limit: u32,
     pub last_alert: u64,
     pub last_weekly: u64,
     pub next_weekly_retry: u64,
@@ -173,6 +186,7 @@ impl Default for Settings {
             include_readonly_caches: false,
             interval_minutes: 30,
             threshold_gb: 10,
+            automatic_report_limit: 50,
             last_alert: 0,
             last_weekly: 0,
             next_weekly_retry: 0,
@@ -187,6 +201,9 @@ impl Default for Settings {
 impl Settings {
     fn validate(&self) -> io::Result<()> {
         version(self.schema)?;
+        if !(1..=500).contains(&self.automatic_report_limit) {
+            return Err(invalid("Choose a report limit between 1 and 500."));
+        }
         if !matches!(self.theme.as_str(), "light" | "dark") {
             return Err(invalid("expected a light or dark theme"));
         }
@@ -374,19 +391,19 @@ pub(crate) fn read_source(path: &Path, limit: usize) -> io::Result<String> {
     Ok(text)
 }
 
-/// Bound bulk parser counters by the actual source, rather than a fixed
-/// document size or a fixed number of folders. Preserve nesting protection.
+/// The generated format parses 512 rows at a time. A generic document or
+/// nonstandard layout must fit one bounded parser invocation.
 pub(crate) fn report_options(bytes: usize) -> serde_axon::Options {
     let mut options = serde_axon::Options::default();
     options.allow_header_profiles = false;
     let l = &mut options.limits;
-    l.max_input = bytes;
-    l.max_values = bytes;
-    l.max_container = bytes;
-    l.max_string = bytes;
-    l.max_binary = bytes;
-    l.max_references = bytes;
-    l.max_anchors = bytes;
+    l.max_input = bytes.min(REPORT_LIMIT);
+    l.max_values = bytes.min(1024 * 1024);
+    l.max_container = bytes.min(512 * 1024);
+    l.max_string = bytes.min(4 * 1024 * 1024);
+    l.max_binary = bytes.min(4 * 1024 * 1024);
+    l.max_references = bytes.min(64 * 1024);
+    l.max_anchors = bytes.min(64 * 1024);
     options
 }
 
@@ -488,10 +505,6 @@ pub fn reports_dir() -> io::Result<PathBuf> {
     app_dir()
 }
 
-pub fn report_paths() -> io::Result<Vec<PathBuf>> {
-    in_user_scope(|| report_paths_from(&app_dir()?))
-}
-
 fn report_paths_from(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let guards = match hold_read_directories(&dir) {
         Ok(guards) => guards,
@@ -526,6 +539,7 @@ fn descriptive_stamp(stem: &str) -> Option<&str> {
         rest.strip_prefix(noun)?
             .strip_prefix(if n == 1 { "-" } else { "s-" })
     }
+    let stem = stem.strip_prefix("Auto-").unwrap_or(stem);
     if let Some(scan) = stem.strip_prefix("Cleanup-Scan-") {
         return count(scan, "Finding");
     }
@@ -667,8 +681,7 @@ fn settings_from(root: &Path) -> io::Result<Settings> {
 // A standalone viewer may read existing display preferences without
 // creating a data directory or probing write permissions.
 pub fn saved_display() -> (String, String) {
-    in_user_scope(user_data::saved_display)
-        .unwrap_or_else(|_| ("light".into(), "auto".into()))
+    in_user_scope(user_data::saved_display).unwrap_or_else(|_| ("light".into(), "auto".into()))
 }
 
 fn saved_display_in(dir: &Path) -> (String, String) {
@@ -822,18 +835,42 @@ pub(crate) fn write_text_copy(path: &Path, text: &str) -> io::Result<PathBuf> {
     })
 }
 
-pub fn write_cli_report(path: &Path, report: &Report) -> io::Result<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReportDetail {
+    Full,
+    AutomaticSummary,
+    SizeLimited,
+}
+
+#[derive(Debug)]
+pub(crate) struct ReportWrite {
+    pub path: PathBuf,
+    pub detail: ReportDetail,
+}
+
+pub(crate) fn write_cli_report(path: &Path, report: &Report) -> io::Result<ReportWrite> {
     in_user_scope(|| {
         version(report.schema)?;
         if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
         {
-            return write_text_copy(path, &crate::Core::document::report_text(report)?);
+            return Ok(ReportWrite {
+                path: write_text_copy(path, &crate::Core::document::report_text(report)?)?,
+                detail: ReportDetail::Full,
+            });
         }
         let dest = user_data::destination(&app_dir()?, path)?;
-        atomic_write(&dest, &encode_report(report)?, false)?;
-        Ok(dest)
+        if dest
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("Auto-"))
+            && report_sort_key(&dest).is_some()
+        {
+            return Err(invalid("Choose a new .axn2 report name."));
+        }
+        let (encoded, detail) = pretty::encode_snapshot(report, false, REPORT_LIMIT)?;
+        atomic_write(&dest, &encoded, false)?;
+        Ok(ReportWrite { path: dest, detail })
     })
 }
 
@@ -846,8 +883,29 @@ pub fn write_report(path: &Path, report: &Report) -> io::Result<()> {
 // Bound the temporary serde_axon tree to one batch.
 const RUN: usize = 512;
 
+#[cfg(test)]
 fn encode_report(report: &Report) -> io::Result<String> {
-    pretty::report(report)
+    let text = pretty::report(report)?;
+    check_report_size(text.len())?;
+    Ok(text)
+}
+
+fn check_report_size(bytes: usize) -> io::Result<()> {
+    if bytes > REPORT_LIMIT {
+        return Err(invalid("AXON document exceeds the supported file size"));
+    }
+    Ok(())
+}
+
+#[test]
+fn report_limits_allow_large_drive_maps_but_bound_each_parser_call() {
+    assert!(check_report_size(128 * 1024 * 1024).is_ok());
+    assert!(check_report_size(REPORT_LIMIT + 1).is_err());
+    let options = report_options(usize::MAX);
+    assert_eq!(options.limits.max_input, REPORT_LIMIT);
+    assert!(options.limits.max_container < options.limits.max_values);
+    assert!(options.limits.max_values < REPORT_LIMIT);
+    assert!(options.limits.max_string < REPORT_LIMIT);
 }
 
 pub(crate) fn has_report_header(text: &str) -> bool {
@@ -855,6 +913,7 @@ pub(crate) fn has_report_header(text: &str) -> bool {
 }
 
 pub(crate) fn decode_report(text: &str) -> io::Result<Report> {
+    check_report_size(text.len())?;
     if has_report_header(text)
         && let Ok(report) = pretty::read(text)
     {
@@ -932,26 +991,38 @@ pub(crate) fn export_stem(report: &Report, at: SystemTime) -> String {
     )
 }
 
-/// Automatic saves never replace an existing report, even across simultaneous launches.
+/// Keep automatic snapshots distinct from explicit exports.
 pub fn save_report(report: &Report) -> io::Result<PathBuf> {
+    save_snapshot(report).map(|saved| saved.path)
+}
+
+pub(crate) fn save_snapshot(report: &Report) -> io::Result<ReportWrite> {
     in_user_scope(|| {
         version(report.schema)?;
         let dir = reports_dir()?;
-        let stem = format!("{}-{}", report_label(report), report.filename_date());
-        publish_report(&dir, &stem, report)
+        let stem = format!("Auto-{}-{}", report_label(report), report.filename_date());
+        let (encoded, detail) = pretty::encode_snapshot(report, true, REPORT_LIMIT)?;
+        let path = automatic::publish(&dir, &stem, &encoded)?;
+        Ok(ReportWrite { path, detail })
     })
 }
 
-pub(crate) fn export_report(report: &Report) -> io::Result<PathBuf> {
+pub(crate) fn export_report(report: &Report) -> io::Result<ReportWrite> {
     in_user_scope(|| {
         version(report.schema)?;
         let stem = export_stem(report, SystemTime::now());
-        publish_report(&app_dir()?, &stem, report)
+        let (encoded, detail) = pretty::encode_snapshot(report, false, REPORT_LIMIT)?;
+        let path = publish_encoded(&app_dir()?, &stem, &encoded)?;
+        Ok(ReportWrite { path, detail })
     })
 }
 
+#[cfg(test)]
 fn publish_report(dir: &Path, stem: &str, report: &Report) -> io::Result<PathBuf> {
-    let encoded = encode_report(report)?;
+    publish_encoded(dir, stem, &encode_report(report)?)
+}
+
+fn publish_encoded(dir: &Path, stem: &str, encoded: &str) -> io::Result<PathBuf> {
     for suffix in 0u64.. {
         let name = if suffix == 0 {
             format!("{stem}.axn2")
@@ -959,7 +1030,7 @@ fn publish_report(dir: &Path, stem: &str, report: &Report) -> io::Result<PathBuf
             format!("{stem}-{suffix}.axn2")
         };
         let path = dir.join(name);
-        match atomic_write(&path, &encoded, false) {
+        match atomic_write(&path, encoded, false) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -1056,6 +1127,21 @@ pub(crate) fn atomic_write(path: &Path, text: &str, replace: bool) -> io::Result
 }
 
 pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    publish_bytes(path, bytes, replace, true)
+}
+
+// Only the public, bundled icon inherits the export folder's permissions.
+// This path never accepts user data or overwrites an existing file.
+pub(crate) fn export_bundled_icon(path: &Path) -> io::Result<()> {
+    publish_bytes(
+        path,
+        include_bytes!("../../../../assets/spaceclarity.ico"),
+        false,
+        false,
+    )
+}
+
+fn publish_bytes(path: &Path, bytes: &[u8], replace: bool, private_file: bool) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| invalid("file has no parent directory"))?;
@@ -1069,7 +1155,16 @@ pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8], replace: bool) -> io::Resu
             revalidate_read_directories(&guards)?;
             #[cfg(windows)]
             {
-                private::create(&candidate)
+                if private_file {
+                    private::create(&candidate)
+                } else {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .share_mode(0)
+                        .open(&candidate)
+                }
             }
             #[cfg(not(windows))]
             {
@@ -1078,7 +1173,7 @@ pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8], replace: bool) -> io::Resu
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
+                    options.mode(if private_file { 0o600 } else { 0o666 });
                 }
                 options.open(&candidate)
             }
@@ -1492,7 +1587,10 @@ mod tests {
         let path = child.join("settings.axn2");
         let before = fs::read(&path).unwrap();
         assert_eq!(saved_display_in(&child).0, "light");
-        assert!(matches!(load_from_directory(Ok(child)), SettingsLoad::Unreadable(_)));
+        assert!(matches!(
+            load_from_directory(Ok(child)),
+            SettingsLoad::Unreadable(_)
+        ));
         assert_eq!(fs::read(path).unwrap(), before);
     }
 
@@ -1680,6 +1778,15 @@ mod tests {
             #[cfg(windows)]
             private::check_acl(&path);
         }
+    }
+
+    #[test]
+    fn crash_log_keeps_the_source_location_and_panic_reason() {
+        let tmp = Fixture::new();
+        let entry = "panicked at src/SpaceClarity/main.rs:187:5:\nmissing measurement";
+        append_crash_log(&tmp.0, entry).unwrap();
+        let log = fs::read_to_string(tmp.0.join("crash.log")).unwrap();
+        assert!(log.contains(entry));
     }
 
     #[test]

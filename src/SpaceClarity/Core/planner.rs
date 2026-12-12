@@ -81,7 +81,7 @@ pub(crate) fn candidates(
         }
         let bytes = finding.allocated_bytes().unwrap_or(0);
         let exclusion = if !r.action.removes_files()
-            || r.action == Action::Leftover
+            || matches!(r.action, Action::Leftover | Action::LauncherProfile)
             || r.action.windows_cleanup()
             || finding.readonly_files() > 0
         {
@@ -326,6 +326,7 @@ mod tests {
             Action::RecycleBin,
             Action::InspectOnly,
             Action::Leftover,
+            Action::LauncherProfile,
             Action::SystemTree,
             Action::File,
         ] {
@@ -333,9 +334,7 @@ mod tests {
             row.rule.default_selected = true;
             let rows = candidates(std::slice::from_ref(&row), &drive, false, &BTreeSet::new());
             assert_eq!(rows.len(), 1);
-            if action.inspect_only() || action == Action::Leftover || action.windows_cleanup() {
-                assert_eq!(rows[0].exclusion, Some(Exclusion::ReviewOnly));
-            }
+            assert_eq!(rows[0].exclusion, Some(Exclusion::ReviewOnly));
             assert!(!rows[0].automatic);
             assert!(suggest(&rows, 1).is_empty());
         }

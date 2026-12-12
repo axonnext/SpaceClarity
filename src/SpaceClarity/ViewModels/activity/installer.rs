@@ -1,6 +1,8 @@
 //! Only a selection returned by the native picker can supply a live launch target.
 //! Never read it back from a label, history entry, report or text field.
 use super::{ActivityData, ActivityState, INSTALL, MainWindow, Session, Tracker, t};
+use crate::Core::activity::SetupOutcome;
+use crate::Core::localise::diagnostic;
 use slint::ComponentHandle;
 use std::{io, path::Path, sync::mpsc, thread};
 
@@ -82,12 +84,18 @@ impl InstallerState {
             }
             #[cfg(windows)]
             {
-                let file = rfd::FileDialog::new()
-                    .set_directory(
-                        std::env::current_exe()?
-                            .parent()
-                            .ok_or_else(|| io::Error::other("Missing executable folder"))?,
-                    )
+                use crate::Core::catalog;
+                use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
+                let mut picker = rfd::FileDialog::new();
+                // Follow a redirected local Downloads folder. Let the native
+                // picker choose its default when the folder is unavailable.
+                if let Ok(Some(downloads)) = catalog::with_user_access(|| {
+                    catalog::system::folder(&FOLDERID_Downloads)
+                        .filter(|path| catalog::local_volume(path) && path.is_dir())
+                }) {
+                    picker = picker.set_directory(downloads);
+                }
+                let file = picker
                     .set_title(t("Choose installer"))
                     .add_filter("Windows", &["exe", "msi"])
                     .pick_file();
@@ -115,11 +123,11 @@ impl InstallerState {
             Choice::Sample if demo => {
                 for _ in 0..30 {
                     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                        return Ok(None);
+                        return Err(io::ErrorKind::Interrupted.into());
                     }
                     thread::sleep(std::time::Duration::from_millis(50));
                 }
-                Ok(Some(0))
+                Ok(SetupOutcome::Exited(0))
             }
             #[cfg(windows)]
             Choice::Local(file) if !demo => {
@@ -181,7 +189,9 @@ impl InstallerState {
         if let Err(e) = self.apply_pick(outcome, |state, next| {
             state.suggest_name(&w.global::<ActivityData>(), next)
         }) {
-            w.set_notice(format!("{} {e}", t("Could not open the installer.")).into());
+            w.set_notice(
+                format!("{} {}", t("Could not open the installer."), diagnostic(e)).into(),
+            );
         }
         true
     }

@@ -16,7 +16,9 @@ export global SettingsData {
     in-out property <string> startup-note;
     in-out property <bool> low-space;
     in-out property <bool> weekly;
+    in-out property <bool> weekly-delayed;
     in-out property <int> threshold;
+    in-out property <int> report-limit;
     in-out property <int> interval;
     in-out property <bool> paused;
     in-out property <int> language;
@@ -283,7 +285,8 @@ component BackgroundSettings inherits Card {
         width: parent.width - 28px;
         y: details.y + details.height + root.gap;
         height: max(root.row-size, self.title-height + 2px);
-        title: Ui.tr("Check caches weekly while the computer is idle");
+        title: SettingsData.weekly-delayed ? Ui.tr("Weekly cache review delayed. Will retry when idle.")
+            : Ui.tr("Check caches weekly while the computer is idle");
         setting: "weekly";
         checked: SettingsData.weekly;
     }
@@ -389,8 +392,42 @@ export component SettingsPage inherits Rectangle {
         text: Ui.tr("Settings");
         font-size: root.height < 580px ? 26px : 30px; font-weight: 700;
     }
+    if root.confirmation == "" : Btn {
+        x: parent.width - self.width - (SettingsData.failure-details == "" ? 0px : self.width + 8px);
+        y: 4px; width: min(270px, (parent.width - 206px) / 2);
+        text: Ui.tr("Automatic reports"); compact: true;
+        clicked => { root.confirmation = "reports"; }
+    }
+    if root.confirmation == "reports" : Card {
+        x: (parent.width - self.width) / 2; y: max(55px, (parent.height - self.height) / 2);
+        width: min(600px, parent.width); height: 288px;
+        SectionTitle { width: parent.width - 44px; text: Ui.tr("Automatic reports"); }
+        LabelText {
+            x: 22px; y: 54px; height: 50px; width: parent.width - 200px;
+            text: Ui.tr("Maximum number of reports"); wrap: word-wrap;
+        }
+        limit := SpinBox {
+            x: parent.width - 160px; y: 62px; width: 138px; height: 34px;
+            minimum: 1; maximum: 500; value: SettingsData.report-limit;
+            accessible-label: Ui.tr("Maximum number of reports");
+        }
+        Text {
+            x: 22px; y: 110px; width: parent.width - 44px; height: 103px;
+            text: Ui.tr("Automatic saving pauses at this limit or 1 GiB. Existing reports stay in place. You can still save a report manually.");
+            wrap: word-wrap; color: Ui.muted; font-size: 15px;
+        }
+        Btn {
+            x: parent.width - 370px; y: 226px; width: 158px; text: Ui.tr("Cancel");
+            clicked => { root.confirmation = ""; }
+        }
+        Btn {
+            x: parent.width - 200px; y: 226px; width: 178px; primary: true;
+            text: Ui.tr("Confirm");
+            clicked => { SettingsData.change("report-limit", limit.value); root.confirmation = ""; }
+        }
+    }
     if root.confirmation == "" && SettingsData.failure-details != "" : Btn {
-        x: parent.width - self.width; y: 4px; width: min(290px, parent.width / 2);
+        x: parent.width - self.width; y: 4px; width: min(270px, (parent.width - 206px) / 2);
         text: Ui.tr("Review Skipped Files"); compact: true;
         clicked => { root.confirmation = "skipped"; }
     }
@@ -455,7 +492,7 @@ export component SettingsPage inherits Rectangle {
                 height: parent.height;
                 color: Ui.dark ? Ui.amber : #7b4908;
                 font-size: 14px;
-                text: SettingsData.folder-blocked ? Ui.tr("Changes last until you exit. Check that you can write to your account folder inside SpaceClarity’s Data folder.")
+                text: SettingsData.folder-blocked ? Ui.tr("Changes last until you exit. Check that you can write to the SpaceClarity folder in %LOCALAPPDATA%.")
                     : root.unreadable ? Ui.tr("Your settings file could not be read. You can replace it with the preferences shown here.")
                     : Ui.tr("Folder privacy could not be verified. Other users may be able to read or change your saved files.");
                 wrap: word-wrap; vertical-alignment: center;
@@ -496,7 +533,7 @@ export component SettingsPage inherits Rectangle {
             }
         }
     }
-    if root.confirmation != "" && !root.reading-details : Card {
+    if root.confirmation != "" && root.confirmation != "reports" && !root.reading-details : Card {
         property <bool> protecting: root.confirmation == "privacy";
         property <bool> replacing: root.confirmation == "replace";
         x: (parent.width - self.width) / 2;

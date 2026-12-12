@@ -155,7 +155,7 @@ fn read(path: &Path) -> Option<Value> {
     if !trusted(path) {
         return None;
     }
-    let _parents = hold(path.parent()?)?;
+    let parents = hold(path.parent()?)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -169,6 +169,8 @@ fn read(path: &Path) -> Option<Value> {
             .share_mode(FILE_SHARE_READ);
     }
     let file = options.open(path).ok()?;
+    #[cfg(windows)]
+    crate::Core::spacemap::verify_read_path(&file, path).ok()?;
     let metadata = file.metadata().ok()?;
     if is_link(&metadata) || !metadata.is_file() || metadata.len() > MAX_DOC as u64 {
         return None;
@@ -177,6 +179,7 @@ fn read(path: &Path) -> Option<Value> {
     file.take((MAX_DOC + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
+    crate::Core::spacemap::revalidate_read_directories(&parents).ok()?;
     parse(&bytes)
 }
 

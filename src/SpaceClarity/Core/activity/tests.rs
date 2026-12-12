@@ -223,7 +223,7 @@ fn synthetic_workers_observe_one_automatic_session_and_monitor_cancellation() {
     let (tx, rx) = mpsc::channel();
     let mut tracker = Tracker::start(true, "  Test installation  ".into(), move |_| {
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        Ok(Some(0))
+        Ok(SetupOutcome::Exited(0))
     })
     .unwrap();
     assert!(matches!(wait_for(|| tracker.poll()), TrackEvent::Running));
@@ -278,10 +278,11 @@ fn axon_history_is_typed_bounded_and_preserves_unreadable_documents() {
 #[test]
 fn cancelled_failed_or_unobservable_installers_do_not_create_reports() {
     for outcome in [
-        Ok(None),
-        Ok(Some(1602)),
-        Ok(Some(1223)),
-        Ok(Some(1603)),
+        Ok(SetupOutcome::NoProcess),
+        Ok(SetupOutcome::Incomplete),
+        Ok(SetupOutcome::Exited(1602)),
+        Ok(SetupOutcome::Exited(1223)),
+        Ok(SetupOutcome::Exited(1603)),
         Err(io::Error::from_raw_os_error(1223)),
         Err(io::ErrorKind::PermissionDenied.into()),
     ] {
@@ -293,9 +294,28 @@ fn cancelled_failed_or_unobservable_installers_do_not_create_reports() {
 }
 
 #[test]
+fn incomplete_observation_does_not_report_a_missing_process() {
+    let message = |outcome| {
+        let (tx, _rx) = mpsc::channel();
+        track(true, "setup".into(), &AtomicBool::new(false), &tx, |_| {
+            Ok(outcome)
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    assert_ne!(
+        message(SetupOutcome::Incomplete),
+        message(SetupOutcome::NoProcess)
+    );
+}
+
+#[test]
 fn restart_exit_codes_flag_the_automatic_comparison() {
     for code in [1641, 3010] {
-        let mut tracker = Tracker::start(true, "reboot".into(), move |_| Ok(Some(code))).unwrap();
+        let mut tracker = Tracker::start(true, "reboot".into(), move |_| {
+            Ok(SetupOutcome::Exited(code))
+        })
+        .unwrap();
         assert!(matches!(wait_for(|| tracker.poll()), TrackEvent::Running));
         assert!(matches!(
             wait_for(|| tracker.poll()),
@@ -333,7 +353,7 @@ fn dropping_tracker_interrupts_wait_without_a_second_launch() {
             thread::sleep(Duration::from_millis(5));
         }
         done.send(stop.load(Ordering::Acquire)).unwrap();
-        Ok(None)
+        Ok(SetupOutcome::Incomplete)
     })
     .unwrap();
     assert!(matches!(wait_for(|| tracker.poll()), TrackEvent::Running));

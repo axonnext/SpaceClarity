@@ -101,7 +101,9 @@ impl Snapshot {
             _ if !self.allowed => {
                 t("Windows has disabled startup. Enable SpaceClarity in Settings → Apps → Startup.")
             }
-            Entry::Moved(_) => t("The startup entry points to an earlier location. Turn startup on to update it."),
+            Entry::Moved(_) => {
+                t("The startup entry points to an earlier location. Turn startup on to update it.")
+            }
             _ => t("Open SpaceClarity in the tray when I sign in."),
         }
     }

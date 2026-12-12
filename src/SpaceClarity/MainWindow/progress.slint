@@ -13,7 +13,8 @@ export global ProgressData {
     in-out property <bool> complete;
     in-out property <string> cleanup-title;
     in-out property <string> cleanup-note;
-    out property <string> completion-title: cleaning ? cleanup-title : Ui.tr("Scan complete");
+    in-out property <bool> partial-scan;
+    out property <string> completion-title: cleaning ? cleanup-title : partial-scan ? Ui.tr("Partial") : Ui.tr("Scan complete");
     in-out property <bool> stopping;
     in-out property <bool> saving;
     in-out property <bool> known;

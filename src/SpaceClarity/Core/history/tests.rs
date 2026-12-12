@@ -300,7 +300,7 @@ fn a_cached_history_path_cannot_redirect_later_writes() {
     let path = root.join("history.axn2");
     fs::write(&path, "sentinel").unwrap();
     h.file = Some(path.clone());
-    h.persist();
+    h.clear();
     assert!(!h.error.is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), "sentinel");
     fs::remove_file(path).unwrap();
@@ -349,4 +349,132 @@ fn regrowth_priority_uses_the_same_case_matching_as_the_history_view() {
     });
     h.record_scan(&report, None);
     assert_eq!(h.regrowth()[0].returned, 1);
+}
+
+#[test]
+fn stale_windows_commit_only_their_own_change_and_respect_current_history_options() {
+    // In unit tests app_dir resolves to a new, process-private installation.
+    let mut tray = History::open(false, false);
+    let mut admin = History::open(false, false);
+    let file = tray.file.clone().expect("writable test journal");
+    assert_eq!(admin.file.as_ref(), Some(&file));
+    assert!(!file.exists());
+
+    tray.set_periodic(true);
+    admin.update(|data| {
+        data.receipts.push(Recovery {
+            at: now(),
+            path: r"C:\Cache".into(),
+            label: "Cache".into(),
+            cleared: 64,
+            remaining: 10,
+        });
+        true
+    });
+    assert!(admin.periodic(), "{}", admin.error);
+    assert!(tray.data.receipts.is_empty());
+    tray.update(|data| {
+        data.readings.push(read(now(), r"C:\Cache", 15, false));
+        data.readings
+            .push(read(now() - 8 * DAY, r"C:\Old", 1, false));
+        true
+    });
+    assert_eq!(tray.data.receipts.len(), 1, "{}", tray.error);
+
+    // The older snapshot lacks both readings. Shortening retention must
+    // discard only the expired one and preserve the other writer's receipt.
+    admin.set_retention(7);
+    assert_eq!(admin.data.readings.len(), 1, "{}", admin.error);
+    assert_eq!(admin.data.readings[0].bytes, 15);
+    tray.set_periodic(false);
+    assert_eq!(tray.retention(), 7);
+    assert_eq!(tray.data.readings.len(), 1);
+    assert!(admin.periodic());
+
+    // A scheduled sample based on a stale option must not restart sampling.
+    admin.record_capacity(Some((100, 200)));
+    assert!(!admin.periodic());
+    assert!(admin.data.points.is_empty());
+    assert_eq!(admin.data.receipts.len(), 1);
+
+    admin.clear();
+    tray.set_periodic(true);
+    assert!(tray.data.readings.is_empty() && tray.data.receipts.is_empty());
+    assert_eq!(tray.retention(), 7);
+    assert!(tray.periodic());
+
+    admin.set_retention(0);
+    tray.record_cleanup(
+        &[Recovery {
+            at: now(),
+            path: r"C:\New".into(),
+            label: "Another cache".into(),
+            cleared: 10,
+            remaining: 0,
+        }],
+        None,
+    );
+    assert_eq!(tray.retention(), 0, "{}", tray.error);
+    let reopened = History::open(false, false);
+    assert!(reopened.error.is_empty(), "{}", reopened.error);
+    assert_eq!(reopened.retention(), 0);
+    assert!(!reopened.periodic());
+    assert!(reopened.data.points.is_empty());
+    assert!(reopened.data.readings.is_empty() && reopened.data.receipts.is_empty());
+    // Recording can resume from the other window without reopening this one.
+    admin.set_retention(30);
+    tray.record_map(&crate::Core::demo::map());
+    assert_eq!(tray.retention(), 30, "{}", tray.error);
+    assert!(!tray.data.readings.is_empty());
+    assert!(tray.data.receipts.is_empty());
+    storage::in_user_scope(|| fs::remove_file(&file)).unwrap();
+}
+
+#[test]
+fn invalid_journal_is_preserved_if_changed_between_load_and_save() {
+    let dir = std::env::temp_dir().join(format!(
+        "spaceclarity-history-invalid-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("history.axn2");
+    let before = Journal::transact(&dir, |_| false).unwrap();
+    assert_eq!(before.days, 90);
+    fs::write(&path, "unreadable").unwrap();
+    let result = Journal::transact(&dir, |_| panic!("invalid document must not be edited"));
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unreadable");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn simultaneous_history_changes_are_serialised_before_loading() {
+    let dir = std::env::temp_dir().join(format!(
+        "spaceclarity-history-concurrent-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for name in [r"C:\First", r"C:\Second"] {
+            let (start, dir) = (&start, &dir);
+            scope.spawn(move || {
+                start.wait();
+                Journal::transact(dir, |data| {
+                    data.readings.push(read(now(), name, 10, false));
+                    true
+                })
+                .unwrap();
+            });
+        }
+    });
+    let path = dir.join("history.axn2");
+    let saved = Journal::load(&path).unwrap();
+    assert_eq!(saved.readings.len(), 2);
+    assert!(saved.readings.iter().any(|r| r.path == r"C:\First"));
+    assert!(saved.readings.iter().any(|r| r.path == r"C:\Second"));
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

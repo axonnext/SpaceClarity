@@ -31,7 +31,9 @@ fn query() -> windows::core::Result<bool> {
     }
 }
 
-/// True if the update installer is busy or a restart is pending.
+/// True if the update installer is busy or a restart is pending. This API
+/// cannot establish download inactivity. Both update cache rules also require
+/// a full day since creation and modification, checked again at removal.
 /// An unknown state must never be treated as idle.
 pub fn update_state() -> io::Result<bool> {
     query().map_err(|error| io::Error::other(format!("Could not check Windows Update. {error}")))

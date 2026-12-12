@@ -397,6 +397,10 @@ pub(super) fn mark_running(rows: &mut [Rule]) {
     unsafe {
         CloseHandle(handle);
     }
+    mark_running_names(rows, &names);
+}
+
+fn mark_running_names(rows: &mut [Rule], names: &HashSet<String>) {
     for rule in rows {
         if !matches!(rule.group.as_str(), "Applications" | "Browsers") {
             continue;
@@ -426,15 +430,39 @@ pub(super) fn mark_running(rows: &mut [Rule]) {
             "GOG Galaxy" => "galaxyclient.exe",
             _ => continue,
         };
-        if names.contains(exe) {
-            rule.detail = "This application is running. Closing it first can release cached files that are in use.".into();
-        }
+        rule.running = names.contains(exe);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_process_snapshot_preserves_session_warnings() {
+        let mut rule = crate::Core::demo::findings()
+            .into_iter()
+            .find(|f| f.rule.group == "Applications")
+            .unwrap()
+            .rule;
+        rule.action = crate::Core::catalog::Action::LauncherProfile;
+        rule.detail = crate::Core::catalog::LAUNCHER_DETAIL.into();
+        for (label, exe) in [
+            ("Steam browser cache", "steam.exe"),
+            ("Epic Games Launcher", "epicgameslauncher.exe"),
+        ] {
+            rule.label = label.into();
+            mark_running_names(
+                std::slice::from_mut(&mut rule),
+                &HashSet::from([exe.to_owned()]),
+            );
+            assert!(rule.running && !rule.auto_selectable());
+            assert_eq!(rule.detail, crate::Core::catalog::LAUNCHER_DETAIL);
+            mark_running_names(std::slice::from_mut(&mut rule), &HashSet::new());
+            assert!(!rule.running);
+            assert_eq!(rule.detail, crate::Core::catalog::LAUNCHER_DETAIL);
+        }
+    }
 
     // Use read-only system keys. Tests never modify an uninstall record.
     #[test]

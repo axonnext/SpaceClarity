@@ -649,6 +649,15 @@ impl Drop for Monitor {
     }
 }
 
+/// A successful handoff may provide no process handle, or a process whose
+/// final state could not be verified. Neither allows an after-snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupOutcome {
+    NoProcess,
+    Incomplete,
+    Exited(u32),
+}
+
 pub struct Tracker {
     stop: Arc<AtomicBool>,
     events: Receiver<TrackEvent>,
@@ -672,7 +681,7 @@ impl Tracker {
     pub fn start(
         demo: bool,
         label: String,
-        setup: impl FnOnce(&AtomicBool) -> io::Result<Option<u32>> + Send + 'static,
+        setup: impl FnOnce(&AtomicBool) -> io::Result<SetupOutcome> + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -734,12 +743,12 @@ fn track(
     label: String,
     stop: &AtomicBool,
     tx: &Sender<TrackEvent>,
-    setup: impl FnOnce(&AtomicBool) -> io::Result<Option<u32>>,
+    setup: impl FnOnce(&AtomicBool) -> io::Result<SetupOutcome>,
 ) -> io::Result<InstallReport> {
     // One worker owns both snapshots and the single-use launch capability.
     // Navigating away or a delayed repaint cannot cause a repeated launch.
     let run = || -> io::Result<()> {
-        use crate::Core::localise::t;
+        use crate::Core::localise::{diagnostic, t};
         check(stop)?;
         tx.send(TrackEvent::Running).map_err(|_| interrupted())?;
         check(stop)?;
@@ -747,25 +756,34 @@ fn track(
             if e.raw_os_error() == Some(1223) {
                 io::Error::other(t("Setup was cancelled. No comparison was saved."))
             } else {
-                io::Error::other(format!("{} {e}", t("Could not open the installer.")))
+                io::Error::other(format!(
+                    "{} {}",
+                    t("Could not open the installer."),
+                    diagnostic(e)
+                ))
             }
         })?;
         check(stop)?;
         let restart = match exit {
-            Some(0) => false,
-            Some(1641 | 3010) => true,
-            Some(1602 | 1223) => {
+            SetupOutcome::Exited(0) => false,
+            SetupOutcome::Exited(1641 | 3010) => true,
+            SetupOutcome::Exited(1602 | 1223) => {
                 return Err(io::Error::other(t(
                     "Setup was cancelled. No comparison was saved.",
                 )));
             }
-            Some(code) => {
+            SetupOutcome::Exited(code) => {
                 return Err(io::Error::other(
                     t("Setup exited with code {}. No comparison was saved.")
                         .replace("{}", &code.to_string()),
                 ));
             }
-            None => {
+            SetupOutcome::Incomplete => {
+                return Err(io::Error::other(t(
+                    "Setup started, but tracking could not be completed. No comparison was saved.",
+                )));
+            }
+            SetupOutcome::NoProcess => {
                 return Err(io::Error::other(t(
                     "Windows did not return a setup process. No comparison was saved.",
                 )));

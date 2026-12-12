@@ -46,6 +46,7 @@ pub struct Group {
     pub name: String,
     pub locations: usize,
     pub finished: usize,
+    pub unavailable: u64,
     pub bytes: u64,
 }
 
@@ -60,8 +61,16 @@ pub struct Status {
     pub inspected: u64,
     pub ready: bool,
     pub saving: bool,
+    pub readonly_leftovers: bool,
+    pub excluded_drives: std::collections::BTreeSet<char>,
     /// A setup failure is distinct from a completed scan with no locations.
     pub error: Option<&'static str>,
+}
+
+impl Status {
+    pub fn unavailable(&self) -> u64 {
+        self.groups.iter().map(|g| g.unavailable).sum()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -102,6 +111,7 @@ impl Progress {
                     name: name.to_owned(),
                     locations: 1,
                     finished: 0,
+                    unavailable: 0,
                     bytes: 0,
                 });
             }
@@ -129,6 +139,30 @@ impl Progress {
         self.current_bytes.store(0, Ordering::Relaxed);
         state.location.clear();
         state.location.push_str(location);
+    }
+
+    pub fn account_unavailable(&self) {
+        let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = state.active {
+            state.groups[active].unavailable += 1;
+        }
+    }
+
+    pub(super) fn exclude_readonly_leftover(&self) {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .readonly_leftovers = true;
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn exclude_unindexed_drive(&self, drive: u8) {
+        if drive.is_ascii_alphabetic() {
+            let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .excluded_drives
+                .insert(char::from(drive.to_ascii_uppercase()));
+        }
     }
 
     pub fn measured(&self, current_bytes: u64) {
@@ -191,6 +225,24 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_exclusions_are_bounded_and_reset_without_claiming_account_failure() {
+        let p = Progress::default();
+        p.prepare([("Temporary", 1)]);
+        p.start("Temporary", "Cache");
+        p.exclude_unindexed_drive(b'e');
+        p.exclude_unindexed_drive(b'E');
+        p.exclude_unindexed_drive(b'1');
+        p.exclude_readonly_leftover();
+        let state = p.snapshot();
+        assert_eq!(state.excluded_drives.into_iter().collect::<String>(), "E");
+        assert!(state.readonly_leftovers);
+        assert_eq!(p.snapshot().unavailable(), 0);
+        p.prepare([]);
+        assert!(p.snapshot().excluded_drives.is_empty());
+        assert!(!p.snapshot().readonly_leftovers);
+    }
 
     #[test]
     fn cleanup_pacing_counts_elapsed_work_and_honours_stop() {

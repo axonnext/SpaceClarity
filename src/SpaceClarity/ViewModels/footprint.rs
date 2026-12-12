@@ -7,7 +7,6 @@ use crate::Core::{
 };
 use slint::{Color, ComponentHandle, VecModel};
 use std::{
-    io,
     rc::Rc,
     sync::{
         Arc,
@@ -18,7 +17,7 @@ use std::{
 
 struct Worker {
     stop: Arc<AtomicBool>,
-    task: JoinHandle<io::Result<Inventory>>,
+    task: JoinHandle<Result<Inventory, &'static str>>,
 }
 impl Drop for FootprintState {
     fn drop(&mut self) {
@@ -61,7 +60,14 @@ impl FootprintState {
                 if demo {
                     Ok(footprint::demo())
                 } else {
-                    footprint::scan(&flag)
+                    // Discovery and measurement share a plan that combines
+                    // application roots with per-account folders. Keep both
+                    // phases on this worker under the same verified identity.
+                    crate::Core::catalog::with_user_access(|| footprint::scan(&flag))
+                        .map_err(
+                            |_| "Reopen SpaceClarity as the signed-in user to scan app storage.",
+                        )?
+                        .map_err(|_| "App storage scan failed.")
                 }
             }) {
             Ok(task) => self.worker = Some(Worker { stop, task }),
@@ -76,15 +82,21 @@ impl FootprintState {
         let Some(worker) = self.worker.take() else {
             return;
         };
-        let result = worker.task.join();
+        let result = worker
+            .task
+            .join()
+            .unwrap_or(Err("App storage scan failed."));
         if worker.stop.load(Ordering::Relaxed) {
             self.status = Some("Scan cancelled.");
-        } else if let Ok(Ok(data)) = result {
-            self.snapshot = Some(data);
-            self.selected = 0;
-            w.global::<FootprintData>().set_query(Default::default());
         } else {
-            self.status = Some("App storage scan failed.");
+            match result {
+                Ok(data) => {
+                    self.snapshot = Some(data);
+                    self.selected = 0;
+                    w.global::<FootprintData>().set_query(Default::default());
+                }
+                Err(message) => self.status = Some(message),
+            }
         }
         self.refresh(w);
     }

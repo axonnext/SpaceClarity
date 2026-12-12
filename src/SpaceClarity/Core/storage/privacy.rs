@@ -2,15 +2,20 @@
 //! Only change permissions on a checked, user-owned, single-link document.
 use super::*;
 use std::{
+    ffi::OsString,
     mem::size_of,
     os::windows::{
+        ffi::OsStringExt,
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     ptr::null_mut,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_TOKEN, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, LocalFree},
+    Foundation::{
+        ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE,
+        LocalFree,
+    },
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -23,36 +28,125 @@ use windows_sys::Win32::{
         SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
         Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
     },
+    UI::Shell::GetUserProfileDirectoryW,
 };
 
 struct Descriptor(PSECURITY_DESCRIPTOR);
 impl Drop for Descriptor {
     fn drop(&mut self) {
-        // SAFETY: Both descriptor constructors below transfer a LocalAlloc allocation.
+        // SAFETY: Every descriptor constructor in this file transfers a LocalAlloc allocation.
         unsafe {
             LocalFree(self.0);
         }
     }
 }
 
+// Elevated windows enter the verified desktop user's scope before accessing
+// user data files. Use that effective identity.
+fn effective_token() -> io::Result<OwnedHandle> {
+    let mut token = null_mut();
+    // SAFETY: request a real query-only handle. The caller owns it afterwards.
+    unsafe {
+        if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_NO_TOKEN as i32) {
+                return Err(error);
+            }
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(OwnedHandle::from_raw_handle(token))
+    }
+}
+
+/// The effective account's local application data folder. Windows records
+/// each profile folder for the machine, so a launch without the loaded
+/// registry hive, such as runas /noprofile, finds the same folder.
+pub(super) fn local_app_data() -> io::Result<PathBuf> {
+    let token = effective_token()?;
+    let mut buffer = vec![0u16; 260];
+    loop {
+        let mut len = buffer.len() as u32;
+        // SAFETY: the buffer holds len UTF-16 units and the token stays open.
+        if unsafe { GetUserProfileDirectoryW(token.as_raw_handle(), buffer.as_mut_ptr(), &mut len) }
+            != 0
+        {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32)
+            || len as usize <= buffer.len()
+            || len > 32_768
+        {
+            return Err(error);
+        }
+        buffer.resize(len as usize, 0);
+    }
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .ok_or_else(|| invalid("Windows did not provide a usable local folder."))?;
+    let profile = PathBuf::from(OsString::from_wide(&buffer[..end]));
+    if !profile.is_absolute() {
+        return Err(invalid("Windows did not provide a usable local folder."));
+    }
+    final_directory(&profile.join("AppData").join("Local"))
+}
+
+// A profile can sit behind a junction, for example a Users folder moved to
+// another drive. Use the folder's real location, so the parent checks never
+// meet a link. Reject anything but a local drive path.
+fn final_directory(path: &Path) -> io::Result<PathBuf> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut buffer = vec![0u16; 512];
+    let len = loop {
+        // SAFETY: the buffer is writable for exactly the passed number of
+        // UTF-16 units and the File remains open throughout the call.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if len < buffer.len() {
+            break len;
+        }
+        if len > 32_768 {
+            return Err(invalid("Windows did not provide a usable local folder."));
+        }
+        buffer.resize(len + 1, 0);
+    };
+    let text = String::from_utf16(&buffer[..len]).map_err(invalid)?;
+    let local = text
+        .strip_prefix(r"\\?\")
+        .filter(|rest| {
+            let bytes = rest.as_bytes();
+            bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":\\"
+        })
+        .ok_or_else(|| invalid("Windows did not provide a usable local folder."))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() {
+        return Err(invalid("Windows did not provide a usable local folder."));
+    }
+    Ok(PathBuf::from(local))
+}
+
 struct User(Vec<usize>);
 impl User {
     fn current() -> io::Result<Self> {
-        let mut token = null_mut();
-        // SAFETY: request a real query-only handle and own it until the query ends.
+        let token = effective_token()?;
+        // SAFETY: query the owned token's user and keep the SID in an aligned buffer.
         unsafe {
-            // Elevated windows enter the verified desktop user's scope before
-            // accessing user data files. Inspect that effective identity.
-            if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_NO_TOKEN as i32) {
-                    return Err(error);
-                }
-                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            let token = OwnedHandle::from_raw_handle(token);
             let mut needed = 0;
             GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut needed);
             if !(size_of::<TOKEN_USER>()..=65536).contains(&(needed as usize)) {
@@ -218,9 +312,23 @@ pub(super) fn private_owner_acl(file: &File) -> io::Result<bool> {
     private_acl(file, &User::current()?, Scope::DataRoot)
 }
 
+pub(super) const ACCOUNT_FOLDER_RECOVERY: &str = "Rename the SpaceClarity folder in %LOCALAPPDATA%, reopen SpaceClarity and copy your files into the new folder. The old folder’s ownership and permissions were left unchanged.";
+
 /// The caller pins the parent chain and verifies the child again after
 /// pinning it. Never infer privacy from a successful create or a familiar name.
 pub(super) fn private_child(path: &Path, create: bool) -> io::Result<()> {
+    // A conflicting folder may deny the initial open, before we can inspect
+    // its owner. Give the same recovery advice without claiming to know why.
+    check_private_child(path, create).map_err(|e| {
+        if e.kind() == io::ErrorKind::PermissionDenied {
+            io::Error::new(e.kind(), ACCOUNT_FOLDER_RECOVERY)
+        } else {
+            e
+        }
+    })
+}
+
+fn check_private_child(path: &Path, create: bool) -> io::Result<()> {
     if create
         && let Err(error) = private::create_directory(path)
         && error.kind() != io::ErrorKind::AlreadyExists
@@ -405,6 +513,21 @@ mod tests {
     }
 
     #[test]
+    fn account_data_lives_in_the_effective_profile() {
+        let local = local_app_data().unwrap();
+        assert!(local.is_absolute() && local.is_dir());
+        let tail = local
+            .components()
+            .rev()
+            .take(2)
+            .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        assert_eq!(tail, ["local", "appdata"]);
+        // The resolved folder has no link left in its path.
+        storage_parents(&local).unwrap();
+    }
+
+    #[test]
     fn private_child_requires_an_ordinary_owner_only_folder_and_never_repairs_collisions() {
         if crate::Core::platform::standard_session_blocked() {
             return;
@@ -470,10 +593,9 @@ mod tests {
             assert_ne!(CreateDirectoryW(name.as_ptr(), &attributes), 0);
         }
         assert!(directory(&visible).unwrap());
-        assert_eq!(
-            private_child(&visible, true).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        let conflict = private_child(&visible, true).unwrap_err();
+        assert_eq!(conflict.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(conflict.to_string(), ACCOUNT_FOLDER_RECOVERY);
         assert_eq!(
             private_child(&visible, false).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied

@@ -95,10 +95,15 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     w.set_busy(true);
     w.set_page(PROGRESS);
     snap("02-scanning")?;
-    jobs::show_scan_summary(w);
+    jobs::show_scan_summary(w, false);
     w.set_busy(false);
     app.findings(w, crate::Core::demo::findings());
     snap("02b-scan-complete")?;
+    jobs::show_scan_summary(w, true);
+    w.set_notice(t("Some account folders could not be verified. Results are incomplete and were not saved. Reopen SpaceClarity and scan again.").into());
+    snap("02c-partial")?;
+    w.set_notice(Default::default());
+    jobs::show_scan_summary(w, false);
     app.event(w, Event::ViewResults)?;
     snap("03-results")?;
     let cleanup = w.global::<CleanupData>();
@@ -272,7 +277,9 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     map.set_show_coverage(false);
     report_saved(
         w,
-        Path::new(r"C:\Program Files\SpaceClarity\Data\S-1-5-21-100-200-300-1001\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2"),
+        Path::new(
+            r"C:\Users\Demo\AppData\Local\SpaceClarity\Auto-Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2",
+        ),
     );
     snap("05e-report-saved")?;
     w.set_saved_report_path(Default::default());
@@ -331,6 +338,7 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     app.page(w, REPORTS);
     w.global::<ReportsData>().invoke_select_tab(4);
     snap("09-scan-reports")?;
+    saved_reports_preview(w, &snap)?;
     app.page(w, SETTINGS);
     snap("10-settings")?;
     // Show the Windows privacy control, then a session-only warning.
@@ -341,6 +349,11 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     prefs.set_folder_blocked(true);
     snap("10b-settings-session")?;
     prefs.set_folder_blocked(false);
+    prefs.set_tray(true);
+    prefs.set_weekly(true);
+    prefs.set_weekly_delayed(true);
+    snap("10c-weekly-delayed")?;
+    app.prefs.borrow_mut().refresh(w);
     app.page(w, ABOUT);
     snap("11-about")?;
     w.global::<ReportsData>().set_standalone(true);
@@ -374,4 +387,42 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
         .load_document(w, doc, "settings.axn2".into());
     snap("09b-document")?;
     w.hide().map_err(|e| e.to_string())
+}
+
+// No filesystem access or removal stamps. The demo only renders the picker.
+fn saved_reports_preview(
+    w: &MainWindow,
+    snap: &impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use slint::{ModelRc, SharedString, VecModel};
+
+    let data = w.global::<ReportsData>();
+    let entries = [
+        "12.0 MiB  ·  Auto-Disk-Atlas-C-216475-Files-2026-12-11_08-55-03-0700.axn2",
+        "112.0 KiB  ·  Auto-Cleanup-Scan-28-Findings-2026-12-11_08-46-17-0700.axn2",
+        "36.0 MiB  ·  Disk-Atlas-D-185323-Files-2026-12-10_11-16-14.705-0700.axn2",
+        "72.0 MiB  ·  Disk-Atlas-C-358621-Files-2026-12-09_07-34-52.611-0700.axn2",
+        "96.0 KiB  ·  Auto-Cleanup-Scan-16-Findings-2026-12-09_07-30-28-0700.axn2",
+        "52.0 MiB  ·  Disk-Atlas-D-267418-Files-2026-12-08_09-18-42.701-0700.axn2",
+    ]
+    .map(SharedString::from);
+    let marked = vec![entries[3].clone(), entries[5].clone()];
+    data.set_history(ModelRc::new(VecModel::from(entries.to_vec())));
+    data.set_removable(ModelRc::new(VecModel::from(vec![true; entries.len()])));
+    data.set_saved_size("172.2 MiB".into());
+    data.set_marked(ModelRc::new(VecModel::from(vec![
+        false, false, false, true, false, true,
+    ])));
+    data.set_marked_names(ModelRc::new(VecModel::from(marked)));
+    data.set_marked_size("124.0 MiB".into());
+    data.set_show_history(true);
+    snap("09c-saved-reports")?;
+    data.set_show_history(false);
+    data.set_history(Default::default());
+    data.set_removable(Default::default());
+    data.set_saved_size(Default::default());
+    data.set_marked(Default::default());
+    data.set_marked_names(Default::default());
+    data.set_marked_size(Default::default());
+    Ok(())
 }

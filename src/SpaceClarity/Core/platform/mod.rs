@@ -243,28 +243,32 @@ fn checked_bin_delete<T>(
         .map(|(i, item)| (item.identity.as_slice(), i))
         .collect();
     let mut states = vec![BinStatus::Unverified; selected.len()];
+    let mut unrelated_change = false;
+    let mut seen = std::collections::HashSet::with_capacity(after.items.len());
     for (item, _) in &after.items {
+        if item.identity.is_empty() || !seen.insert(item.identity.as_slice()) {
+            return Err(changed());
+        }
         if let Some(i) = checked.remove(item.identity.as_slice()) {
             if item != &selected[i] {
                 return Err(changed());
             }
             states[i] = BinStatus::Retained;
         } else {
-            // New, duplicate or modified unrelated identities invalidate
-            // attribution, including the difference in aggregate sizes.
-            let (expected, _) = remaining
+            // Other programs can add or restore files during a Shell operation.
+            // Retain verified survivors, but do not credit an ambiguous removal
+            // or an aggregate change to this cleanup.
+            unrelated_change |= remaining
                 .remove(item.identity.as_slice())
-                .ok_or_else(changed)?;
-            if expected != item {
-                return Err(changed());
-            }
+                .is_none_or(|(expected, _)| expected != item);
         }
     }
-    if !remaining.is_empty() {
-        return Err(changed());
-    }
-    let bytes = if submitted && !checked.is_empty() {
-        let bytes = before.bytes.checked_sub(after.bytes).ok_or_else(changed)?;
+    let bytes = if submitted
+        && !checked.is_empty()
+        && !unrelated_change
+        && remaining.is_empty()
+        && let Some(bytes) = before.bytes.checked_sub(after.bytes)
+    {
         for &i in checked.values() {
             states[i] = BinStatus::Removed;
         }
@@ -390,8 +394,24 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_bin_changes_preserve_verified_survivors_without_crediting_bytes() {
+        for ids in [vec![1, 3, 4], vec![1], vec![1, 4]] {
+            let mut views = [snapshot(&[1, 2, 3]), snapshot(&ids)].into_iter();
+            let result = checked_bin_delete(
+                &[item(2), item(1)],
+                || Ok(views.next().unwrap()),
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(result.bytes, 0);
+            assert_eq!(result.states, [BinStatus::Unverified, BinStatus::Retained]);
+            assert_eq!(views.len(), 0);
+        }
+    }
+
+    #[test]
     fn bin_delete_verifies_identities_and_never_retries_a_failed_batch() {
-        for ids in [vec![1], vec![], vec![3], vec![2, 2], vec![1, 1, 2]] {
+        for ids in [vec![2, 2], vec![1, 1, 2]] {
             let mut views = [snapshot(&[1, 2]), snapshot(&ids)].into_iter();
             assert!(
                 checked_bin_delete(&[item(1)], || Ok(views.next().unwrap()), |_| Ok(())).is_err()

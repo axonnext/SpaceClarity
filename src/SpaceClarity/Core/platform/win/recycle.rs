@@ -37,6 +37,41 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::UI::Shell::COPYENGINE_E_RECYCLE_SIZE_TOO_BIG;
 
+thread_local! {
+    // Each cleanup runs on a dedicated worker. A worker without a UI caller
+    // (including the native recycling fixtures) has no default owner.
+    static OWNER: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Capture the active window on the UI thread. Never use the foreground
+/// window on the worker, which could belong to an unrelated application.
+pub(crate) fn capture_recycle_owner() -> impl FnOnce() + Send {
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentThreadId, UI::Input::KeyboardAndMouse::GetActiveWindow,
+    };
+    // SAFETY: neither query takes arguments or transfers ownership.
+    let (window, thread) = unsafe { (GetActiveWindow() as usize, GetCurrentThreadId()) };
+    move || OWNER.set((window != 0).then_some((window, thread)))
+}
+
+pub(crate) fn recycle_owner() -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentProcessId,
+        UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible},
+    };
+    let (window, thread) = OWNER.get()?;
+    let window = window as windows_sys::Win32::Foundation::HWND;
+    let mut process = 0;
+    // SAFETY: Windows checks the borrowed handle. A closed, hidden or
+    // reassigned window cannot serve as the owner for a new operation.
+    unsafe {
+        (GetWindowThreadProcessId(window, &mut process) == thread
+            && process == GetCurrentProcessId()
+            && IsWindowVisible(window) != 0)
+            .then_some(window)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Identity {
     folder: bool,
@@ -294,6 +329,12 @@ fn recycle_checked(
             CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).map_err(com_error)?;
         let item: IShellItem =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).map_err(com_error)?;
+        if let Some(owner) = recycle_owner() {
+            op.SetOwnerWindow(windows::Win32::Foundation::HWND(owner))
+                .map_err(com_error)?;
+        }
+        // Leave Shell confirmations enabled. A fallback permanent deletion
+        // still requires a verified oversize result and explicit consent.
         op.SetOperationFlags(
             FOFX_RECYCLEONDELETE
                 | FOFX_ADDUNDORECORD
@@ -333,6 +374,18 @@ fn recycle_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycling_has_no_implicit_or_foreign_window_owner() {
+        std::thread::spawn(|| {
+            assert!(recycle_owner().is_none());
+            OWNER.set(Some((0, 1)));
+            assert!(recycle_owner().is_none());
+        })
+        .join()
+        .unwrap();
+    }
+
     use std::{
         env, fs,
         time::{SystemTime, UNIX_EPOCH},

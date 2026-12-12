@@ -175,6 +175,35 @@ impl Journal {
         storage::atomic_write(path, &payload, true)
     }
 
+    // One writer may be the tray instance and another the elevated window.
+    // Apply only this operation to the latest committed state. Merging snapshots
+    // would bring back records another window has cleared or allowed to expire.
+    fn transact(dir: &Path, edit: impl FnOnce(&mut Self) -> bool) -> io::Result<Self> {
+        storage::settings_transaction(dir, || {
+            let path = dir.join("history.axn2");
+            let mut current = Self::load(&path)?;
+            // Opening the journal can itself expire data. Avoid creating an
+            // empty file or rewriting an unchanged journal just to read it.
+            let previous = current.prune_state();
+            let edited = edit(&mut current);
+            current.prune(now());
+            if edited || previous != current.prune_state() {
+                current.save(&path)?;
+            }
+            Ok(current)
+        })
+    }
+
+    fn prune_state(&self) -> (usize, usize, usize, usize, bool) {
+        (
+            self.points.len(),
+            self.readings.len(),
+            self.receipts.len(),
+            self.volumes.len(),
+            self.periodic,
+        )
+    }
+
     fn prune(&mut self, at: u64) {
         if self.days == 0 {
             *self = Self {
@@ -299,6 +328,13 @@ fn serial(_: &Path) -> Option<u32> {
     Some(0)
 }
 
+struct DriveSample {
+    drive: String,
+    serial: u32,
+    free: u64,
+    total: u64,
+}
+
 pub struct History {
     data: Journal,
     file: Option<PathBuf>,
@@ -332,31 +368,12 @@ impl History {
             let loaded = storage::in_user_scope(|| {
                 let dir = storage::app_dir()?;
                 let file = dir.join("history.axn2");
-                Journal::load(&file).map(|data| (file, data))
+                Journal::transact(&dir, |_| false).map(|data| (file, data))
             });
             match loaded {
                 Ok((file, data)) => {
                     history.file = Some(file);
                     history.data = data;
-                    let old = (
-                        history.data.points.len(),
-                        history.data.readings.len(),
-                        history.data.receipts.len(),
-                        history.data.volumes.len(),
-                        history.data.periodic,
-                    );
-                    history.data.prune(now());
-                    if old
-                        != (
-                            history.data.points.len(),
-                            history.data.readings.len(),
-                            history.data.receipts.len(),
-                            history.data.volumes.len(),
-                            history.data.periodic,
-                        )
-                    {
-                        history.persist();
-                    }
                 }
                 Err(e) => {
                     history.error =
@@ -399,10 +416,9 @@ impl History {
         }
     }
 
-    fn persist(&mut self) {
+    fn update(&mut self, edit: impl FnOnce(&mut Journal) -> bool) {
         if let Some(path) = &self.file {
-            // History may remain open for days. Validate the live privilege,
-            // ownership and ACL policy on each save, including periodic writes.
+            // Revalidate the account and cached path before every transaction.
             let saved = storage::in_user_scope(|| {
                 let dir = storage::app_dir()?;
                 if dir.join("history.axn2") != *path {
@@ -411,49 +427,65 @@ impl History {
                         "The history folder changed. Reopen SpaceClarity.",
                     ));
                 }
-                self.data.save(path)
+                Journal::transact(&dir, edit)
             });
-            self.error = match saved {
-                Ok(()) => String::new(),
-                Err(e) => format!("History changes could not be saved. {e}"),
-            };
+            match saved {
+                Ok(data) => {
+                    self.data = data;
+                    self.error.clear();
+                }
+                Err(e) => {
+                    self.error = format!("History changes could not be saved. {e}");
+                    return;
+                }
+            }
+        } else if self.demo {
+            edit(&mut self.data);
+            self.data.prune(now());
         }
-    }
-
-    fn finish(&mut self, at: u64) {
-        self.data.prune(at);
         if !self.drives().contains(&self.selected) {
             self.selected = self.system.clone();
         }
-        self.persist();
     }
 
     pub fn set_retention(&mut self, days: u32) {
         if self.writable() && PERIODS.contains(&days) {
-            self.data.days = days;
-            self.finish(now());
+            self.update(|data| {
+                // An extension must not resurrect readings that had already
+                // expired under the old period while both windows were open.
+                if days > data.days {
+                    data.prune(now());
+                }
+                data.days = days;
+                true
+            });
         }
     }
 
     pub fn set_periodic(&mut self, enabled: bool) {
-        if self.enabled() {
-            self.data.periodic = enabled;
-            self.finish(now());
+        if self.writable() {
+            self.update(|data| {
+                if data.days == 0 {
+                    return false;
+                }
+                data.periodic = enabled;
+                true
+            });
         }
     }
 
     pub fn clear(&mut self) {
-        if self.writable() {
-            self.data = Journal {
-                days: self.data.days,
-                periodic: self.data.periodic,
+        self.update(|data| {
+            *data = Journal {
+                days: data.days,
+                periodic: data.periodic,
                 ..Journal::default()
             };
-            self.finish(now());
-        }
+            true
+        });
     }
 
-    fn capture(&mut self, at: u64, system_reading: Option<(u64, u64)>) {
+    fn capture(&self, system_reading: Option<(u64, u64)>) -> Vec<DriveSample> {
         if self.demo {
             let (free, total) = system_reading
                 .or_else(|| {
@@ -465,10 +497,22 @@ impl History {
                         .map(|p| (p.free, p.total))
                 })
                 .unwrap_or((14 << 30, 256 << 30));
-            self.data.observe_drive(at, "C:", 1, free, total);
-            self.data.observe_drive(at, "D:", 2, 212 << 30, 960 << 30);
-            return;
+            return vec![
+                DriveSample {
+                    drive: "C:".into(),
+                    serial: 1,
+                    free,
+                    total,
+                },
+                DriveSample {
+                    drive: "D:".into(),
+                    serial: 2,
+                    free: 212 << 30,
+                    total: 960 << 30,
+                },
+            ];
         }
+        let mut samples = Vec::new();
         for root in platform::drives()
             .into_iter()
             .filter(|root| platform::local_capacity_drive(root))
@@ -480,63 +524,90 @@ impl History {
                 None
             }
             .or_else(|| platform::disk_space(&root).ok());
-            if let (Some((free, total)), Some(id)) = (reading, serial(&root)) {
-                self.data.observe_drive(at, &drive, id, free, total);
+            if let (Some((free, total)), Some(serial)) = (reading, serial(&root)) {
+                samples.push(DriveSample {
+                    drive,
+                    serial,
+                    free,
+                    total,
+                });
             }
         }
+        samples
+    }
+
+    fn recording_enabled(&mut self) -> bool {
+        // A peer may have re-enabled history since this window last recorded.
+        // Check before skipping the event, without probing drives while off.
+        if self.file.is_some() && self.retention() == 0 {
+            self.update(|_| false);
+        }
+        self.enabled()
+    }
+
+    fn record(
+        &mut self,
+        space: Option<(u64, u64)>,
+        periodic: bool,
+        append: impl FnOnce(&mut Journal, u64),
+    ) {
+        if !self.recording_enabled() {
+            return;
+        }
+        // Drive queries can block. Obtain readings before taking the account
+        // lock, then check the latest recording policy inside the transaction.
+        let at = now();
+        let samples = self.capture(space);
+        self.update(|data| {
+            if data.days == 0 || (periodic && !data.periodic) {
+                return false;
+            }
+            for sample in samples {
+                data.observe_drive(at, &sample.drive, sample.serial, sample.free, sample.total);
+            }
+            append(data, at);
+            true
+        });
     }
 
     pub fn record_capacity(&mut self, space: Option<(u64, u64)>) {
-        if !self.enabled() {
-            return;
-        }
-        let at = now();
-        self.capture(at, space);
-        self.finish(at);
+        self.record(space, !self.demo, |_, _| {});
     }
 
     pub fn record_scan(&mut self, report: &Report, space: Option<(u64, u64)>) {
-        if !self.enabled() {
-            return;
-        }
-        let at = now();
-        self.capture(at, space);
-        let mut rows: Vec<_> = report
-            .findings
-            .iter()
-            .filter(|item| bounded(&item.path, &item.label))
-            .collect();
-        // Prioritise recently cleared locations even if their new size is small.
-        let tracked: HashSet<_> = self
-            .data
-            .receipts
-            .iter()
-            .map(|r| r.path.to_lowercase())
-            .collect();
-        rows.sort_by_cached_key(|r| {
-            (
-                !tracked.contains(&r.path.to_lowercase()),
-                std::cmp::Reverse(r.bytes),
-            )
+        self.record(space, false, |data, at| {
+            let mut rows: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|item| bounded(&item.path, &item.label))
+                .collect();
+            // Prioritise recently cleared locations even if their new size is small.
+            let tracked: HashSet<_> = data
+                .receipts
+                .iter()
+                .map(|r| r.path.to_lowercase())
+                .collect();
+            rows.sort_by_cached_key(|r| {
+                (
+                    !tracked.contains(&r.path.to_lowercase()),
+                    std::cmp::Reverse(r.bytes),
+                )
+            });
+            data.readings
+                .extend(rows.into_iter().take(PER_SCAN).map(|r| Reading {
+                    at,
+                    path: r.path.clone(),
+                    label: r.label.clone(),
+                    bytes: r.bytes,
+                    mapped: false,
+                }));
         });
-        self.data
-            .readings
-            .extend(rows.into_iter().take(PER_SCAN).map(|r| Reading {
-                at,
-                path: r.path.clone(),
-                label: r.label.clone(),
-                bytes: r.bytes,
-                mapped: false,
-            }));
-        self.finish(at);
     }
 
     pub fn record_map(&mut self, map: &SpaceMap) {
-        if !self.enabled() || map.truncated {
+        if map.truncated || !self.recording_enabled() {
             return;
         }
-        let at = now();
-        self.capture(at, None);
         let root = map.root.trim_end_matches(['\\', '/']);
         let mut rows = BTreeMap::new();
         for folder in &map.folders {
@@ -555,32 +626,28 @@ impl History {
                 rows.pop_first();
             }
         }
-        self.data
-            .readings
-            .extend(rows.into_iter().map(|((bytes, path), label)| Reading {
-                at,
-                path: path.clone(),
-                label: label.to_owned(),
-                bytes,
-                mapped: true,
-            }));
-        self.finish(at);
+        self.record(None, false, |data, at| {
+            data.readings
+                .extend(rows.into_iter().map(|((bytes, path), label)| Reading {
+                    at,
+                    path: path.clone(),
+                    label: label.to_owned(),
+                    bytes,
+                    mapped: true,
+                }));
+        });
     }
 
     pub fn record_cleanup(&mut self, recovered: &[Recovery], space: Option<(u64, u64)>) {
-        if !self.enabled() {
-            return;
-        }
-        let at = now();
-        self.capture(at, space);
-        // The receipt is based on confirmed permanent removals only. Exclude the
-        // system-wide Recycle Bin because it cannot be attributed to one drive.
-        self.data.receipts.extend(
-            recovered
-                .iter()
-                .filter(|r| r.cleared > 0 && bounded(&r.path, &r.label))
-                .cloned(),
-        );
-        self.finish(at);
+        self.record(space, false, |data, _| {
+            // The receipt is based on confirmed permanent removals only. Exclude the
+            // system-wide Recycle Bin because it cannot be attributed to one drive.
+            data.receipts.extend(
+                recovered
+                    .iter()
+                    .filter(|r| r.cleared > 0 && bounded(&r.path, &r.label))
+                    .cloned(),
+            );
+        });
     }
 }

@@ -3,6 +3,7 @@
 mod chart;
 
 use super::{MainWindow, MapData, MapDetail, MapDrive, MapFile, MapFolder, ReportsData};
+use crate::Core::localise::diagnostic;
 use crate::Core::{
     format_bytes,
     localise::t,
@@ -72,7 +73,7 @@ pub(super) struct MapState {
     // reports drops this handle, so a late result cannot replace a newer view.
     listing: Option<Listing>,
     direct: Option<FileList>,
-    writer: Option<JoinHandle<io::Result<PathBuf>>>,
+    writer: Option<JoinHandle<io::Result<storage::ReportWrite>>>,
 }
 
 impl MapState {
@@ -256,14 +257,14 @@ impl MapState {
         ui.set_selected_file(0);
         ui.set_revision(ui.get_revision().wrapping_add(1));
         if self.live() {
-            self.write(w);
+            self.write(w, true);
         }
         self.refresh(w);
     }
 
     // Keep both directory enumeration and AXON serialization off the UI thread.
     // Start the automatic write only after the UI accepts an uncancelled result.
-    fn write(&mut self, w: &MainWindow) {
+    fn write(&mut self, w: &MainWindow, automatic: bool) {
         if !self.live() || self.writer.is_some() || self.scan.is_some() {
             return;
         }
@@ -272,8 +273,13 @@ impl MapState {
         };
         match thread::Builder::new()
             .name("map-report".into())
-            .spawn(move || storage::save_report(&report))
-        {
+            .spawn(move || {
+                if automatic {
+                    storage::save_snapshot(&report)
+                } else {
+                    storage::export_report(&report)
+                }
+            }) {
             Ok(task) => self.writer = Some(task),
             Err(e) => save_error(w, e),
         }
@@ -316,7 +322,7 @@ impl MapState {
                 Ok(IndexedMap::with_notes(map, notes))
             }) {
             Ok(task) => self.scan = Some(Scan { root, task, stop }),
-            Err(e) => w.set_notice(e.to_string().into()),
+            Err(e) => w.set_notice(diagnostic(e).into()),
         }
         self.toolbar(w);
     }
@@ -340,7 +346,7 @@ impl MapState {
             && let Some(writer) = self.writer.take()
         {
             match writer.join() {
-                Ok(Ok(p)) => super::report_saved(w, &p),
+                Ok(Ok(saved)) => report_written(w, saved),
                 Ok(Err(e)) => save_error(w, e),
                 Err(_) => worker_error(w),
             }
@@ -365,7 +371,7 @@ impl MapState {
                     }
                     return self.install(w, map, false);
                 }
-                Ok(Err(e)) => w.set_notice(e.to_string().into()),
+                Ok(Err(e)) => w.set_notice(diagnostic(e).into()),
                 Err(_) => worker_error(w),
             }
         }
@@ -479,6 +485,7 @@ impl MapState {
         ui.set_ready(self.report.is_some());
         ui.set_saved(self.saved);
         ui.set_live(self.live());
+        ui.set_writing(self.writer.is_some());
         let standalone = w.global::<ReportsData>().get_standalone();
         ui.set_standalone(standalone);
         ui.set_can_scan(
@@ -600,10 +607,16 @@ impl MapState {
     fn biggest(&mut self, w: &MainWindow) {
         self.reset_files(w, false);
         if let Some(report) = &self.report {
-            w.global::<MapData>().set_files(ModelRc::new(FileList::new(
+            let ui = w.global::<MapData>();
+            ui.set_files(ModelRc::new(FileList::new(
                 report.clone(),
                 self.index.max_file,
             )));
+            if self.saved
+                && let Some(map) = self.map().filter(|m| m.partial_index())
+            {
+                ui.set_file_status(map.report_summary().into());
+            }
         }
     }
 
@@ -722,7 +735,7 @@ impl MapState {
             if let Some(dir) = dir
                 && let Err(e) = platform::open_folder(Path::new(dir))
             {
-                w.set_notice(e.to_string().into());
+                w.set_notice(diagnostic(e).into());
             }
         }
     }
@@ -732,8 +745,22 @@ fn worker_error(w: &MainWindow) {
     w.set_notice(t("The worker stopped unexpectedly. Scan again.").into());
 }
 
+pub(super) fn report_written(w: &MainWindow, saved: storage::ReportWrite) {
+    super::report_saved(w, &saved.path);
+    let message = match saved.detail {
+        storage::ReportDetail::Full => return,
+        storage::ReportDetail::AutomaticSummary => t(
+            "Automatic reports include folder totals and up to 1,000 largest files. Choose Save report for the full list.",
+        ),
+        storage::ReportDetail::SizeLimited => {
+            t("The full list exceeds 512 MiB. Saved folder totals and up to 1,000 largest files.")
+        }
+    };
+    w.set_saved_report_detail(message.into());
+}
+
 fn save_error(w: &MainWindow, e: io::Error) {
-    w.set_notice(format!("{} {e}", t("Could not save scan report.")).into());
+    w.set_notice(format!("{} {}", t("Could not save scan report."), diagnostic(e)).into());
 }
 
 // Numeric filters index only the in-memory list. Paths from saved maps are
@@ -1382,6 +1409,15 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<MapState>>) {
         }
     });
     let (s, weak) = (state.clone(), w.as_weak());
+    ui.on_save_report(move || {
+        if let Some(w) = weak.upgrade()
+            && w.get_page() == super::MAP
+            && !w.global::<ReportsData>().get_standalone()
+        {
+            s.borrow_mut().write(&w, false);
+        }
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
     ui.on_cancel(move || {
         if let Some(w) = weak.upgrade() {
             let state = s.borrow();
@@ -1428,7 +1464,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<MapState>>) {
             return;
         };
         let when = report.display_date();
-        let rows = super::reports::reader::scan(report, Rc::default(), "", true);
+        let rows = super::reports::reader::scan(report, Arc::default(), "", true);
         let (body, page, count) = super::reports::reader::plain_page(&rows, requested);
         ui.set_plain_text(format!("{when}\n\n{body}").into());
         ui.set_text_page(page);

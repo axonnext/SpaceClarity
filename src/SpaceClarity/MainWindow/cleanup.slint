@@ -134,7 +134,7 @@ component CleanupEntry inherits Rectangle {
             x: name.x; width: name.width;
             y: 30px; height: 21px;
             text: root.entry.detail;
-            font-size: 12px; color: Ui.muted;
+            font-size: 12px; color: root.entry.bin-item && root.entry.caution ? Ui.amber : Ui.muted;
         }
         if row-touch.has-hover && description.preferred-width > description.width : Rectangle {
             x: name.x; width: name.width; height: parent.height - 6px;

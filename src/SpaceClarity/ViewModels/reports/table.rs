@@ -1,7 +1,7 @@
 use super::{Report, ReportRow, Tab, t};
 use crate::Core::{format_bytes, storage::Change};
 use slint::{ModelExt, ModelRc, VecModel};
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 pub(super) fn number(value: u128) -> String {
     let digits = value.to_string();
@@ -30,7 +30,7 @@ pub(super) fn leaf(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str) -> Vec<usize> {
+pub(super) fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
     let matches = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
     match tab {
@@ -91,11 +91,20 @@ fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str) -> Vec<us
 // so a whole-drive map does not need a second, fully formatted copy of every path.
 pub(super) fn rows(
     report: Arc<Report>,
-    changes: Rc<Vec<Change>>,
+    changes: Arc<Vec<Change>>,
     tab: Tab,
     query: &str,
 ) -> ModelRc<ReportRow> {
     let indices = ordered(&report, &changes, tab, query);
+    model(report, changes, tab, indices)
+}
+
+pub(super) fn model(
+    report: Arc<Report>,
+    changes: Arc<Vec<Change>>,
+    tab: Tab,
+    indices: Vec<usize>,
+) -> ModelRc<ReportRow> {
     ModelRc::new(VecModel::from(indices).map(move |index| entry(&report, &changes, tab, index)))
 }
 

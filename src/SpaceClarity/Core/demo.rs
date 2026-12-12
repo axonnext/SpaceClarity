@@ -78,10 +78,10 @@ pub fn findings() -> Vec<Finding> {
             "recycle",
             "Recycle Bin",
             "Recycle Bin",
-            "Uncheck anything you want to keep. Checked items are permanently deleted.",
+            "Only checked items will be permanently deleted.",
             r"",
             RecycleBin,
-            true,
+            false,
             3_720_000_000,
             117,
         ),
@@ -103,6 +103,7 @@ pub fn findings() -> Vec<Finding> {
             let f = Finding::demo(
                 Rule {
                     id: id.into(),
+                    running: false,
                     group: group.into(),
                     label: label.into(),
                     detail: detail.into(),
@@ -151,6 +152,7 @@ fn demo_windows() -> impl Iterator<Item = Finding> {
         Finding::demo(
             Rule {
                 id: format!("windows:{path}"),
+                running: false,
                 group: "Windows leftovers".into(),
                 label: label.into(),
                 detail: detail.into(),
@@ -186,6 +188,7 @@ fn demo_installers() -> impl Iterator<Item = Finding> {
         Finding::demo(
             Rule {
                 id: format!("download:{name}"),
+                running: false,
                 group: "Old installers".into(),
                 label: name.into(),
                 detail: format!("Downloaded {days} days ago."),
@@ -238,6 +241,7 @@ fn demo_personal() -> impl Iterator<Item = Finding> {
         Finding::demo(
             Rule {
                 id: format!("{group}:{path}"),
+                running: false,
                 group: group.into(),
                 label: name.into(),
                 detail: detail.into(),

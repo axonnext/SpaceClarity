@@ -1,5 +1,6 @@
 //! Only the backend reads live counters and files. Displayed paths never authorize actions.
 use super::{ActivityData, ActivityIssue, ActivityRow, MainWindow, Shared};
+use crate::Core::localise::diagnostic;
 use crate::Core::{
     activity::{
         self, InstallReport, LocationChange, Monitor, Observation, Snapshot, TrackEvent, Tracker,
@@ -68,7 +69,7 @@ impl ActivityState {
                     let _ = tx.send(activity::load_history());
                 }) {
                 Ok(_) => self.loading = Some(rx),
-                Err(e) => w.set_notice(e.to_string().into()),
+                Err(e) => w.set_notice(diagnostic(e).into()),
             }
         }
         self.present(w);
@@ -98,7 +99,7 @@ impl ActivityState {
                     self.loading = None;
                     match result {
                         Ok(Ok(history)) => self.history = history,
-                        Ok(Err(e)) => w.set_notice(e.to_string().into()),
+                        Ok(Err(e)) => w.set_notice(diagnostic(e).into()),
                         Err(_) => w.set_notice(t("Could not read installation history.").into()),
                     }
                     changed = true;
@@ -144,13 +145,18 @@ impl ActivityState {
                     w.global::<ActivityData>().set_label(Default::default());
                     if let Some(e) = error {
                         w.set_notice(
-                            format!("{} {e}", t("Could not save installation history.")).into(),
+                            format!(
+                                "{} {}",
+                                t("Could not save installation history."),
+                                diagnostic(e)
+                            )
+                            .into(),
                         );
                     }
                 }
                 TrackEvent::Failed(error) => {
                     self.installer.clear(&w.global::<ActivityData>());
-                    w.set_notice(error.into());
+                    w.set_notice(diagnostic(error).into());
                 }
             }
             changed = true;
@@ -617,7 +623,7 @@ pub(super) fn bind(w: &MainWindow, state: Shared<ActivityState>) {
         let Some(w) = weak.upgrade() else { return };
         let mut state = s.borrow_mut();
         if let Err(e) = state.installer_action(&w, action.as_str()) {
-            w.set_notice(e.to_string().into());
+            w.set_notice(diagnostic(e).into());
         }
         state.present(&w);
     });
@@ -626,7 +632,7 @@ pub(super) fn bind(w: &MainWindow, state: Shared<ActivityState>) {
         let Some(w) = weak.upgrade() else { return };
         let mut state = s.borrow_mut();
         if let Err(e) = state.primary(&w, section) {
-            w.set_notice(e.to_string().into());
+            w.set_notice(diagnostic(e).into());
         }
         state.present(&w);
     });

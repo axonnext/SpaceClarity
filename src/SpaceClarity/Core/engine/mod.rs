@@ -12,7 +12,9 @@ use crate::Core::platform;
 use crate::Core::spacemap::{
     Entry as ScanEntry, Frame, hold_read_directories, revalidate_read_directories,
 };
-use fs_guard::{Access, Identity, Stamp, open, pin_directories, regular_absolute};
+#[cfg(all(windows, test))]
+use fs_guard::pin_directories;
+use fs_guard::{Access, CleanupPins, Identity, Stamp, open, regular_absolute};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -324,6 +326,17 @@ fn is_runtime(path: &Path) -> bool {
 }
 
 fn eligible_file(stamp: &Stamp, rule: &Rule, include_readonly_caches: bool) -> bool {
+    // Windows copies and extracted archives can retain an old last-write
+    // time. Require a known, old creation time too, both at scan and removal.
+    #[cfg(windows)]
+    if rule.min_age_days > 0
+        && matches!(rule.action, Action::Tree | Action::SystemTree)
+        && stamp
+            .created
+            .is_none_or(|created| !old_enough(created, rule.min_age_days))
+    {
+        return false;
+    }
     !stamp.directory
         && stamp.cleanup_allowed()
         && (!stamp.readonly
@@ -372,7 +385,11 @@ fn protected_directories() -> io::Result<ProtectedDirectories> {
 
 /// A leftover is offered as a single folder. A missing entry, recent change
 /// or excluded subtree makes the inventory incomplete, so reject the folder.
-fn walk_entry(next: ScanEntry, mode: &Walk<'_>) -> Option<(Entry, fs::File, Option<Frame>)> {
+fn walk_entry(
+    next: ScanEntry,
+    mode: &Walk<'_>,
+    progress: Option<&Progress>,
+) -> Option<(Entry, fs::File, Option<Frame>)> {
     let (path, child) = match &next {
         ScanEntry::Skipped => return None,
         ScanEntry::Directory(path, expected) => {
@@ -390,7 +407,13 @@ fn walk_entry(next: ScanEntry, mode: &Walk<'_>) -> Option<(Entry, fs::File, Opti
     };
     let (handle, stamp) = if let Walk::Leftover(_, age) = mode {
         let (handle, stamp, _) = fs_guard::open_enumerated(&next).ok()?;
-        if stamp.readonly || !old_enough(stamp.modified, *age) {
+        if stamp.readonly {
+            if let Some(p) = progress {
+                p.exclude_readonly_leftover();
+            }
+            return None;
+        }
+        if !old_enough(stamp.modified, *age) {
             return None;
         }
         (handle, stamp)
@@ -437,7 +460,7 @@ fn walk(
         if let Some(p) = progress {
             p.examine(1);
         }
-        let Some((entry, handle, child)) = walk_entry(next, &mode) else {
+        let Some((entry, handle, child)) = walk_entry(next, &mode, progress) else {
             if matches!(mode, Walk::Leftover(..)) {
                 return None;
             }
@@ -498,11 +521,23 @@ fn inventory_outside_protected_directories(
     if let Some(p) = progress {
         p.examine(1);
     }
+    #[cfg(windows)]
+    if let Some(drive) = parents.first().and_then(|guard| guard.unindexed_drive()) {
+        if let Some(p) = progress {
+            p.exclude_unindexed_drive(drive);
+        }
+        return None;
+    }
+    if rule.action == Action::Leftover && root.readonly {
+        if let Some(p) = progress {
+            p.exclude_readonly_leftover();
+        }
+        return None;
+    }
     if root.directory != tree
         || (tree && is_runtime(&rule.path))
         || !root.cleanup_allowed()
-        || (rule.action == Action::Leftover
-            && (root.readonly || !old_enough(root.modified, rule.min_age_days)))
+        || (rule.action == Action::Leftover && !old_enough(root.modified, rule.min_age_days))
         || protected.contains(&root.id)
     {
         return None;
@@ -608,7 +643,7 @@ fn managed_size(
         let size = match open(path, Access::Inventory) {
             Ok((_handle, stamp)) if !stamp.directory => stamp.bytes,
             // Windows can deny opening hiberfil.sys even for attributes.
-            // Preserve its metadata-only estimate under strict parent pins.
+            // The caller already holds and revalidates all parent pins.
             Err(e)
                 if path
                     .file_name()
@@ -616,7 +651,6 @@ fn managed_size(
                     && (e.kind() == io::ErrorKind::PermissionDenied
                         || e.raw_os_error() == Some(32)) =>
             {
-                let _strict = pin_directories(path.parent()?).ok()?;
                 let current = fs::symlink_metadata(path).ok()?;
                 if !current.is_file() || current.is_symlink() {
                     return None;
@@ -753,11 +787,15 @@ fn scan_mode(
                     review: Arc::new(Review::System),
                 }),
         });
-        let Ok(row) = row else {
-            if let Some(p) = progress {
-                p.fail("Could not find the Windows cleanup locations. Scan again.");
+        let row = match row {
+            Ok(row) => row,
+            Err(_) => {
+                // Never fall back to elevated access. The interactive review
+                // can disclose an incomplete scan, unlike unattended reports.
+                let Some(p) = progress else { return Vec::new() };
+                p.account_unavailable();
+                None
             }
-            return Vec::new();
         };
         if let (Some(p), Some(clock)) = (progress, &pace) {
             // All inventory handles have been released. Keep the active row and
@@ -803,6 +841,18 @@ fn inspect_live(
     recycle: bool,
     include_readonly_caches: bool,
 ) -> io::Result<()> {
+    // A separate attempt after a consent prompt must reacquire all pins.
+    let pins = CleanupPins::new(entry.path.parent().ok_or_else(changed)?)?;
+    inspect_pinned(root, entry, &pins, recycle, include_readonly_caches)
+}
+
+fn inspect_pinned(
+    root: &Rule,
+    entry: &Entry,
+    pins: &CleanupPins<'_>,
+    recycle: bool,
+    include_readonly_caches: bool,
+) -> io::Result<()> {
     if !root.action.removes_files()
         || (recycle && !root.action.is_download())
         || (root.action == Action::Leftover && !root.leftover_target())
@@ -818,7 +868,7 @@ fn inspect_live(
     {
         return Err(changed());
     }
-    let _parents = pin_directories(entry.path.parent().ok_or_else(changed)?)?;
+    let _parents = pins.below(entry.path.parent().ok_or_else(changed)?)?;
     let mode = if root.action.windows_cleanup() {
         Access::DeleteWindows
     } else if entry.stamp.readonly {
@@ -953,7 +1003,7 @@ fn clean_files(
         out.skip_row(row, GUARD);
         return;
     };
-    let _parents = match pin_directories(parent) {
+    let mut pins = match CleanupPins::new(parent) {
         Ok(parents) => parents,
         Err(e) => {
             out.skip_row(row, cleanup_failure(rule, &e));
@@ -1002,12 +1052,12 @@ fn clean_files(
             }
         }
     }
-    let root_mode = if rule.action.directory() {
-        Access::GuardAncestor
+    let root_check = if rule.action.directory() {
+        pins.include_root(&rule.path)
     } else {
-        Access::Inventory
+        open(&rule.path, Access::Inventory).map(|(_, stamp)| stamp)
     };
-    let (root_handle, root_stamp) = match open(&rule.path, root_mode) {
+    let root_stamp = match root_check {
         Ok(opened) => opened,
         Err(e) => {
             out.skip_row(row, cleanup_failure(rule, &e));
@@ -1025,7 +1075,6 @@ fn clean_files(
     }
     // Tree roots stay pinned during all file operations. An individual file
     // will be reopened using its actual requested access then checked again.
-    let tree_handle = rule.action.directory().then_some(root_handle);
     let recycle = recycle_downloads && rule.action.is_download();
     let mut recycled = 0u64;
     let before = out.removed;
@@ -1060,12 +1109,12 @@ fn clean_files(
                 rule,
                 entry,
                 cancel,
-                || inspect_live(rule, entry, true, false),
+                || inspect_pinned(rule, entry, &pins, true, false),
                 |error| confirm_oversized(feedback, error, &entry.path, entry.stamp.bytes, false),
             )
             .map(|destination| destination == Destination::Recycled)
         } else {
-            inspect_live(rule, entry, false, include_readonly_caches).map(|()| false)
+            inspect_pinned(rule, entry, &pins, false, include_readonly_caches).map(|()| false)
         };
         match result {
             Ok(was_recycled) => {
@@ -1101,19 +1150,34 @@ fn clean_files(
             t("{} file(s) moved to the Recycle Bin.").replacen("{}", &recycled.to_string(), 1)
         ));
     }
+    let mut kept_readonly = false;
     for entry in dirs.iter().filter(|d| d.path != rule.path) {
         if stopped(cancel) {
             return;
         }
         // Directories which still contain new, locked or excluded files stay.
-        if touched_dirs.remove(entry.path.as_path())
-            && inspect_live(rule, entry, false, false).is_ok()
+        if !touched_dirs.remove(entry.path.as_path()) {
+            continue;
+        }
+        // Explorer may use this marker for folder customisation. Do not
+        // silently discard it or treat a folder as a read-only cache file.
+        if entry.stamp.readonly {
+            if !kept_readonly {
+                out.messages.push(format!(
+                    "{}: {}",
+                    t(&rule.label),
+                    t("Read-only folders were kept.")
+                ));
+                kept_readonly = true;
+            }
+            continue;
+        }
+        if inspect_pinned(rule, entry, &pins, false, false).is_ok()
             && let Some(parent) = entry.path.parent()
         {
             touched_dirs.insert(parent);
         }
     }
-    drop(tree_handle);
     // Release the root pin only after processing the reviewed descendants.
     // Reopen that exact directory for non-recursive, empty-only disposition.
     // A partial run, replacement or new arrival must leave the folder in place.
@@ -1121,12 +1185,13 @@ fn clean_files(
         && !stopped(cancel)
         && out.removed - before == entries.len() as u64
         && touched_dirs.contains(rule.path.as_path())
+        && pins.release_root(&rule.path).is_ok()
     {
         let root = Entry {
             path: rule.path.clone(),
             stamp: root_stamp,
         };
-        let _ = inspect_live(rule, &root, false, false);
+        let _ = inspect_pinned(rule, &root, &pins, false, false);
     }
 }
 
@@ -1290,10 +1355,12 @@ pub fn clean_with_progress(
             })
             .is_err()
             {
-                out.skip_row(row, CHANGED);
-                out.messages.push(t(
-                    "Could not find the Windows cleanup locations. Scan again.",
-                ));
+                out.skip_row(row, GUARD);
+                let notice =
+                    t("Could not verify your Windows account. Reopen SpaceClarity and scan again.");
+                if !out.messages.contains(&notice) {
+                    out.messages.push(notice);
+                }
             }
         },
     )
@@ -1331,6 +1398,7 @@ fn clean_selection(
             };
             // Never infer which items survived from an aggregate count.
             let before_skips = out.skipped;
+            let mut unverified = false;
             match result {
                 Ok(details)
                     if details.states.len() == row.bin_items().len()
@@ -1344,6 +1412,7 @@ fn clean_selection(
                                 out.skip(bin_display(item), RETAINED_BIN)
                             }
                             platform::BinStatus::Unverified => {
+                                unverified = true;
                                 out.skip(bin_display(item), UNKNOWN_BIN)
                             }
                         }
@@ -1353,14 +1422,19 @@ fn clean_selection(
                         out.bytes = out.bytes.saturating_add(details.bytes);
                     }
                 }
-                _ => out.skip_row(row, UNKNOWN_BIN),
+                _ => {
+                    unverified = true;
+                    out.skip_row(row, UNKNOWN_BIN);
+                }
             }
             let skipped = out.skipped - before_skips;
-            out.messages.push(t(if skipped == 0 {
-                "Selected Recycle Bin items removed."
+            out.messages.push(if unverified {
+                format!("{} {}", t(UNKNOWN_BIN.0), t(CHECK_BIN))
+            } else if skipped == 0 {
+                t("Selected Recycle Bin items removed.")
             } else {
-                "Some Recycle Bin items could not be removed. Scan again."
-            }));
+                t("Some Recycle Bin items could not be removed. Scan again.")
+            });
         } else {
             clean_other(row, &mut out);
             // Bin totals span drives and are not a path-specific regrowth baseline.
@@ -1577,7 +1651,7 @@ mod tests {
             );
             assert_eq!(
                 out.messages[0],
-                t("Some Recycle Bin items could not be removed. Scan again.")
+                format!("{} {}", t(UNKNOWN_BIN.0), t(CHECK_BIN))
             );
             assert_eq!(
                 (out.skipped, out.bytes, out.removed, out.recycled_files),
@@ -1626,6 +1700,7 @@ mod tests {
         fn rule(&self) -> Rule {
             Rule {
                 id: "fixture".into(),
+                running: false,
                 label: "Cache".into(),
                 group: "Temporary".into(),
                 detail: String::new(),
@@ -1904,7 +1979,8 @@ mod tests {
             fs::create_dir_all(neighbour.parent().unwrap()).unwrap();
             fs::write(&neighbour, b"save").unwrap();
             let mut rule = fixture.rule();
-            rule.action = Action::Cache;
+            rule.action = Action::LauncherProfile;
+            rule.default_selected = false;
             rule.path = root.clone();
             let row = inventory(rule.clone(), &cancel, &mut HashSet::new(), None, false).unwrap();
             let count = reviewed.len() as u64;
@@ -1987,6 +2063,7 @@ mod tests {
                 path.to_string_lossy().to_lowercase()
             ),
             group: "Leftover app folders".into(),
+            running: false,
             label: "OldEditor".into(),
             action: Action::Leftover,
             path,
@@ -2016,7 +2093,18 @@ mod tests {
         let mut protected = permissions.clone();
         protected.set_readonly(true);
         fs::set_permissions(&file, protected).unwrap();
-        assert!(scan().is_none());
+        let progress = Progress::default();
+        assert!(
+            inventory(
+                rule.clone(),
+                &stop,
+                &mut HashSet::new(),
+                Some(&progress),
+                true
+            )
+            .is_none()
+        );
+        assert!(progress.snapshot().readonly_leftovers);
         fs::set_permissions(&file, permissions).unwrap();
         fs::hard_link(&file, fixture.0.join("alias")).unwrap();
         assert!(scan().is_none());
@@ -2327,6 +2415,7 @@ mod tests {
                 path.to_string_lossy().to_lowercase()
             ),
             group: "Windows leftovers".into(),
+            running: false,
             path,
             label: label.into(),
             action,
@@ -2334,6 +2423,101 @@ mod tests {
             default_selected: false,
             min_age_days: age,
             min_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn cleanup_only_opens_descendants_below_the_pinned_location() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("cache");
+        let sub = root.join("one/two");
+        fs::create_dir_all(&sub).unwrap();
+        let mut pins = CleanupPins::new(&fixture.0).unwrap();
+        assert!(pins.include_root(&sub).is_err());
+        pins.include_root(&root).unwrap();
+        assert!(pins.below(&root).unwrap().is_empty());
+        assert_eq!(pins.below(&sub).unwrap().len(), 2);
+        assert!(pins.below(&fixture.0).is_err());
+        assert!(pins.below(&root.join("one/../two")).is_err());
+        assert!(pins.release_root(&sub).is_err());
+        pins.release_root(&root).unwrap();
+        assert_eq!(pins.below(&sub).unwrap().len(), 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_pins_allow_ordinary_file_saves_but_block_directory_replacement() {
+        let fixture = Fixture::new();
+        let profile = fixture.0.join("profile");
+        let root = profile.join("Temp");
+        let sub = root.join("nested");
+        fs::create_dir_all(&sub).unwrap();
+        let mut pins = CleanupPins::new(&profile).unwrap();
+        pins.include_root(&root).unwrap();
+        let nested = pins.below(&sub).unwrap();
+        for folder in [&profile, &root, &sub] {
+            let saved = folder.join("saved");
+            let staged = folder.join("saved.tmp");
+            fs::write(&saved, b"original").unwrap();
+            fs::write(&staged, b"updated").unwrap();
+            fs::rename(staged, &saved).unwrap();
+            assert_eq!(fs::read(saved).unwrap(), b"updated");
+            assert!(fs::rename(folder, folder.with_extension("moved")).is_err());
+        }
+        drop((nested, pins));
+        fs::rename(&profile, fixture.0.join("moved")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn temp_cleanup_requires_both_creation_and_modification_to_be_old() {
+        use std::os::windows::fs::FileTimesExt;
+        let stop = Arc::new(AtomicBool::new(false));
+        for system in [false, true] {
+            let fixture = Fixture::new();
+            let rule = if system {
+                windows_rule(&fixture, WindowsTarget::Temp)
+            } else {
+                let mut user = fixture.rule();
+                user.min_age_days = 1;
+                user
+            };
+            let old = SystemTime::now() - Duration::from_secs(3 * 86_400);
+            let now = SystemTime::now();
+            for (name, created, modified) in [
+                ("new-extraction", now, old),
+                ("new-write", old, now),
+                ("old", old, old),
+            ] {
+                let file = fs::File::create(rule.path.join(name)).unwrap();
+                file.set_len(8).unwrap();
+                file.set_times(
+                    fs::FileTimes::new()
+                        .set_created(created)
+                        .set_modified(modified),
+                )
+                .unwrap();
+            }
+            let row = inventory(rule.clone(), &stop, &mut HashSet::new(), None, false).unwrap();
+            assert_eq!((row.files, row.bytes), (1, 8));
+            // Even if it was old at review time, a fresh creation timestamp
+            // on the same path must prevent removal.
+            let path = rule.path.join("old");
+            let mut stamp = open(&path, Access::Inventory).unwrap().1;
+            stamp.created = None;
+            assert!(!eligible_file(&stamp, &rule, false));
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_created(now))
+                .unwrap();
+            let mut out = Outcome::default();
+            clean_files(&row, &rule, false, &stop, &mut out, None, false);
+            assert_eq!((out.removed, out.skipped), (0, 1));
+            for name in ["new-extraction", "new-write", "old"] {
+                assert_eq!(fs::metadata(rule.path.join(name)).unwrap().len(), 8);
+            }
         }
     }
 
@@ -2358,14 +2542,26 @@ mod tests {
                 fs::write(path, b"keep").unwrap();
             }
             fs::write(&candidate, b"only this").unwrap();
-            assert_eq!(rule.min_age_days, u64::from(target == WindowsTarget::Temp));
-            if target == WindowsTarget::Temp {
-                let old = SystemTime::now() - Duration::from_secs(172800);
+            assert_eq!(
+                rule.min_age_days,
+                u64::from(matches!(
+                    target,
+                    WindowsTarget::Temp | WindowsTarget::Updates | WindowsTarget::Delivery
+                ))
+            );
+            if rule.min_age_days > 0 {
+                let old = SystemTime::now() - Duration::from_secs((rule.min_age_days + 1) * 86_400);
+                let times = fs::FileTimes::new().set_modified(old);
+                #[cfg(windows)]
+                let times = {
+                    use std::os::windows::fs::FileTimesExt;
+                    times.set_created(old)
+                };
                 fs::File::options()
                     .write(true)
                     .open(&candidate)
                     .unwrap()
-                    .set_modified(old)
+                    .set_times(times)
                     .unwrap();
             }
             let row = inventory(rule.clone(), &stop, &mut HashSet::new(), None, true).unwrap();
@@ -2651,7 +2847,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_read_scan_allows_a_directory_writer_but_cleanup_stays_strict() {
+    fn windows_read_scan_accepts_a_directory_writer_but_cleanup_checks_the_target() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::*;
         let fixture = Fixture::new();
@@ -2710,6 +2906,9 @@ mod tests {
         );
         drop(pin_directories(&child).expect("accept the direct child path"));
         assert!(pin_directories(&linked_child).is_err());
+        assert!(CleanupPins::new(&linked_child).is_err());
+        let pins = CleanupPins::new(&fixture.0).unwrap();
+        assert!(pins.below(&linked_child).is_err());
         fs::remove_dir(junction).unwrap();
     }
 

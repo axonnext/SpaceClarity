@@ -20,6 +20,8 @@ export global MapData {
     pure callback segment-at([MapFolder], float, float) -> int;
     in-out property <bool> ready;
     in-out property <bool> live;
+    in-out property <bool> writing;
+    callback save-report();
     in-out property <bool> saved;
     in-out property <bool> at-root;
     in-out property <bool> can-scan;
@@ -632,8 +634,13 @@ export component MapPage inherits Rectangle {
         font-size: 28px; font-weight: 700;
     }
     controls := HorizontalLayout {
-        width: min(parent.width * 0.56, self.preferred-width);
+        width: min(parent.width * (MapData.live ? 0.74 : 0.56), self.preferred-width);
         x: parent.width - self.width; y: 3px; height: 34px; spacing: 8px;
+        if MapData.live && !MapData.standalone : Btn {
+            compact: true; enabled: !MapData.busy && !MapData.writing;
+            text: MapData.writing ? Ui.tr("Saving report…") : Ui.tr("Save report");
+            clicked => { MapData.save-report(); }
+        }
         if MapData.ready && !MapData.show-coverage : Btn {
             compact: true; enabled: !MapData.busy;
             text: MapData.show-text ? Ui.tr("Back to map") : Ui.tr("View as text");

@@ -1,5 +1,10 @@
-//! Resolve the effective account's data folder below the installed executable.
+//! Resolve the effective account's data folder. Windows keeps it in the
+//! account's own profile, %LOCALAPPDATA%\SpaceClarity, where no other account
+//! can create, claim or hold it. Development builds keep it beside the executable.
 use super::*;
+
+#[cfg(windows)]
+mod recovery;
 
 pub(super) const EXAMPLE: &str = include_str!("../../../../demo-sample_report.axn2");
 pub(super) fn report_name(name: &OsStr) -> bool {
@@ -66,6 +71,7 @@ fn checked_destination(dir: &Path, path: &Path, text: bool) -> io::Result<PathBu
 
 // Pin the account directory and all its ancestors for the session.
 struct Location {
+    account: String,
     dir: PathBuf,
     guards: Vec<DirGuard>,
 }
@@ -87,6 +93,30 @@ fn account_key() -> io::Result<String> {
 #[cfg(not(windows))]
 fn account_key() -> io::Result<String> {
     Ok("User".into())
+}
+
+// The folder that holds each account's data folder.
+#[cfg(all(windows, not(test)))]
+fn data_root() -> io::Result<PathBuf> {
+    privacy::local_app_data()
+}
+
+#[cfg(any(not(windows), test))]
+fn data_root() -> io::Result<PathBuf> {
+    install_dir()
+}
+
+#[cfg(windows)]
+const FOLDER: &str = "SpaceClarity";
+
+#[cfg(windows)]
+fn account_dir(root: &Path, _account: &str) -> PathBuf {
+    root.join(FOLDER)
+}
+
+#[cfg(not(windows))]
+fn account_dir(root: &Path, account: &str) -> PathBuf {
+    root.join("Data").join(account)
 }
 
 #[cfg(not(test))]
@@ -117,16 +147,10 @@ fn install_dir() -> io::Result<PathBuf> {
             Ok(()) => break path,
         }
     };
-    fs::create_dir(root.join("Data"))?;
     if let Err(unused) = FIXTURE.set(root) {
-        fs::remove_dir(unused.join("Data"))?;
         fs::remove_dir(unused)?;
     }
     Ok(FIXTURE.get().unwrap().clone())
-}
-
-fn account_dir(install: &Path) -> io::Result<PathBuf> {
-    Ok(install.join("Data").join(account_key()?))
 }
 
 #[cfg(not(windows))]
@@ -139,27 +163,35 @@ fn create_development_directory(path: &Path) -> io::Result<()> {
 }
 
 impl Location {
-    fn select(install: &Path, create: bool) -> io::Result<Self> {
-        let container = install.join("Data");
-        let mut guards = storage_parents(install)?;
-        // Windows Setup provisions this container. Non-Windows development
-        // builds have no installer and may create it below the executable.
-        #[cfg(not(windows))]
-        if create {
-            revalidate_read_directories(&guards)?;
-            create_development_directory(&container)?;
-        }
-        guards.push(DirGuard::open_read(&container)?);
-        let dir = account_dir(install)?;
+    fn select(root: &Path, create: bool) -> io::Result<Self> {
+        let account = account_key()?;
+        let mut guards = storage_parents(root)?;
+        let dir = account_dir(root, &account);
         revalidate_read_directories(&guards)?;
+        // Only this account can create a folder in its own profile. Never
+        // adopt or repair an existing folder that is not private.
         #[cfg(windows)]
         privacy::private_child(&dir, create)?;
+        // Development builds have no installer and keep the files below the
+        // executable.
         #[cfg(not(windows))]
-        if create {
-            create_development_directory(&dir)?;
+        {
+            let container = root.join("Data");
+            if create {
+                create_development_directory(&container)?;
+            }
+            guards.push(DirGuard::open_read(&container)?);
+            revalidate_read_directories(&guards)?;
+            if create {
+                create_development_directory(&dir)?;
+            }
         }
         guards.push(DirGuard::open_read(&dir)?);
-        let selected = Self { dir, guards };
+        let selected = Self {
+            account,
+            dir,
+            guards,
+        };
         selected.validate()?;
         #[cfg(windows)]
         if create {
@@ -176,17 +208,29 @@ impl Location {
     }
 }
 
+// Folders that 0.14.6 to 0.14.8 kept under the installation's Data folder.
+#[cfg(all(windows, not(test)))]
+fn legacy_folders(account: &str) -> io::Result<Vec<PathBuf>> {
+    Ok(recovery::legacy(&install_dir()?.join("Data"), account))
+}
+
 pub(super) fn resolve() -> io::Result<PathBuf> {
-    let install = install_dir()?;
+    let root = data_root()?;
     if LOCATION.get().is_none() {
-        let location = Location::select(&install, true)?;
+        let location = Location::select(&root, true)?;
+        // Move files from the old shared folder first. They can include the
+        // marker that records a finished Desktop import from 0.14.5.
+        #[cfg(all(windows, not(test)))]
+        if let Ok(folders) = legacy_folders(&location.account) {
+            migration::import_installed(&folders, &location.dir);
+        }
         migration::import_previous(&location.dir)?;
         let _ = LOCATION.set(location);
     }
     let location = LOCATION
         .get()
         .ok_or_else(|| invalid("Missing installed data folder."))?;
-    if location.dir != account_dir(&install)? {
+    if location.account != account_key()? || location.dir != account_dir(&root, &location.account) {
         return Err(invalid("The current account changed. Reopen SpaceClarity."));
     }
     location.validate()?;
@@ -194,10 +238,21 @@ pub(super) fn resolve() -> io::Result<PathBuf> {
 }
 
 pub(super) fn saved_display() -> io::Result<(String, String)> {
-    let location = Location::select(&install_dir()?, false)?;
-    let display = saved_display_in(&location.dir);
-    location.validate()?;
-    Ok(display)
+    match Location::select(&data_root()?, false) {
+        Ok(location) => {
+            let display = saved_display_in(&location.dir);
+            location.validate()?;
+            Ok(display)
+        }
+        // A report opened before the first full launch can still use the
+        // display preferences kept in the old folder, without moving them.
+        #[cfg(all(windows, not(test)))]
+        Err(e) if e.kind() == io::ErrorKind::NotFound => legacy_folders(&account_key()?)?
+            .first()
+            .map(|dir| saved_display_in(dir))
+            .ok_or(e),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -205,39 +260,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installed_data_reopens_the_same_account_directory() {
-        let install = super::super::tests::Fixture::new();
-        fs::create_dir(install.0.join("Data")).unwrap();
-        let selected = Location::select(&install.0, true).unwrap();
-        assert_eq!(
-            selected.dir,
-            install.0.join("Data").join(account_key().unwrap())
-        );
+    fn account_data_reopens_the_same_account_directory() {
+        let root = super::super::tests::Fixture::new();
+        let account = account_key().unwrap();
+        assert!(Location::select(&root.0, false).is_err());
+        let selected = Location::select(&root.0, true).unwrap();
+        assert_eq!(selected.dir, account_dir(&root.0, &account));
+        #[cfg(windows)]
+        assert_eq!(selected.dir, root.0.join("SpaceClarity"));
         let settings = Settings {
             threshold_gb: 37,
             ..Settings::default()
         };
         write_settings_in(&selected.dir, &settings).unwrap();
         drop(selected);
-        let reopened = Location::select(&install.0, false).unwrap();
+        let reopened = Location::select(&root.0, false).unwrap();
         assert_eq!(settings_from(&reopened.dir).unwrap(), settings);
-        assert_eq!(fs::read_dir(&install.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
     }
 
     #[test]
-    fn installed_data_rejects_collisions_and_unprovisioned_roots() {
-        let install = super::super::tests::Fixture::new();
-        let container = install.0.join("Data");
-        assert!(Location::select(&install.0, false).is_err());
-        #[cfg(windows)]
-        assert!(Location::select(&install.0, true).is_err());
-        assert!(!container.exists());
-        fs::create_dir(&container).unwrap();
-        let dir = account_dir(&install.0).unwrap();
-        assert!(Location::select(&install.0, false).is_err());
-        assert!(!dir.exists());
+    fn account_data_never_replaces_or_adopts_an_existing_entry() {
+        let root = super::super::tests::Fixture::new();
+        let dir = account_dir(&root.0, &account_key().unwrap());
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
         fs::write(&dir, b"keep").unwrap();
-        assert!(Location::select(&install.0, true).is_err());
+        assert!(Location::select(&root.0, true).is_err());
         assert_eq!(fs::read(&dir).unwrap(), b"keep");
+        // A folder with inherited permissions is not private to the account.
+        #[cfg(windows)]
+        {
+            fs::remove_file(&dir).unwrap();
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("keep.txt"), b"keep").unwrap();
+            assert!(Location::select(&root.0, true).is_err());
+            assert_eq!(fs::read(dir.join("keep.txt")).unwrap(), b"keep");
+        }
     }
 }

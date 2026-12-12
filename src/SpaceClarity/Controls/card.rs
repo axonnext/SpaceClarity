@@ -15,6 +15,7 @@ const BEFORE: Rgba<u8> = Rgba([100, 129, 123, 255]);
 
 // The exported icon is the same multi-size resource embedded by winresource.
 // Slint and the share card use its 256 px PNG frame.
+#[cfg(test)]
 const APP_ICON: &[u8] = include_bytes!("../../../assets/spaceclarity.ico");
 const LOGO: &[u8] = include_bytes!("../../../assets/logo.png");
 
@@ -48,7 +49,7 @@ fn export_icon(path: &Path) -> io::Result<()> {
         ));
     }
     // Publish a complete file without following or replacing an existing name.
-    crate::Core::storage::atomic_bytes(&dest, APP_ICON, false).map_err(|e| {
+    crate::Core::storage::export_bundled_icon(&dest).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             io::Error::new(e.kind(), "The icon destination already exists.")
         } else {

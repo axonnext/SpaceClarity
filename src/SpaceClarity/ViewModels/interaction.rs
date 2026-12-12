@@ -42,6 +42,11 @@ fn check_fresh_settings(w: &MainWindow, app: &App) {
     assert!(!data.get_readonly_caches() && !data.get_startup() && !data.get_tray());
     assert!(!data.get_low_space() && !data.get_weekly() && !data.get_paused());
     assert_eq!((data.get_threshold(), data.get_interval()), (10, 30));
+    assert_eq!(data.get_report_limit(), 50);
+    data.invoke_change("report-limit".into(), 17);
+    assert_eq!(app.prefs.borrow().settings.automatic_report_limit, 17);
+    assert_eq!(data.get_report_limit(), 17);
+    data.invoke_change("report-limit".into(), 50);
     assert_eq!(ui.get_theme(), 0);
     assert!(!ui.get_dark());
     assert_eq!(app.prefs.borrow().settings.theme, "light");
@@ -71,6 +76,18 @@ fn check_fresh_settings(w: &MainWindow, app: &App) {
     assert!(!data.get_low_space() && !data.get_tray());
     assert!(data.get_recycle() && w.get_recycle_downloads());
     app.page(w, HOME);
+}
+
+fn wait_for_report(app: &App, w: &MainWindow) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while w.global::<ReportsData>().get_working() || w.global::<ReportsData>().get_filtering() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "report worker did not finish"
+        );
+        app.reports.borrow_mut().tick(w);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
 }
 
 fn check() {
@@ -594,21 +611,28 @@ fn check() {
     }
     w.set_notice(Default::default());
     let c = w.global::<CleanupData>();
-    let original = c.get_selected_count() - 1; // Other default categories.
+    let original = c.get_selected_count();
     assert!(original > 0);
     let bin = c
         .get_rows()
         .iter()
         .find(|row| row.title == "Recycle Bin")
         .unwrap();
-    assert!(!bin.inspect_only && bin.checked && bin.caution);
+    assert!(!bin.inspect_only && !bin.checked && !bin.partial && bin.caution);
     let headers = c.get_rows().row_count();
     let group = bin.group_id as usize;
     click(180., 209. + bin.group_id as f32 * 66.);
     assert_eq!(c.get_rows().row_count(), headers + 117);
     let child = c.get_rows().row_data(group + 1).unwrap();
-    assert!(child.bin_item && child.checked && !child.inspect_only && !child.browse);
+    assert!(child.bin_item && !child.checked && !child.inspect_only && !child.browse);
     assert_eq!(child.detail.as_str(), r"C:\Users\Demo\Videos");
+    assert_eq!(c.get_selected_count(), original);
+    c.invoke_review_selection();
+    assert!(c.get_bin_count().is_empty());
+    assert!(!c.get_review().iter().any(|r| r.title == "Recycle Bin"));
+    c.invoke_dismiss();
+    c.invoke_toggle(bin.group_id, -1);
+    assert!(c.get_rows().row_data(group + 1).unwrap().checked);
     assert_eq!(c.get_selected_count(), original + 1);
     render();
     let top = 209. + bin.group_id as f32 * 66. + c.get_offset();
@@ -819,6 +843,7 @@ fn check() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(storage::SAMPLE_NAME),
         false,
     );
+    wait_for_report(&app, &w);
     r.set_dialogs(false);
     assert_eq!(
         r.get_source().as_str(),
@@ -879,6 +904,7 @@ fn check() {
     let original = std::fs::read(&path).unwrap();
     r.set_dialogs(true);
     app.reports.borrow_mut().open_file(&w, path.clone(), true);
+    wait_for_report(&app, &w);
     assert!(!r.get_baseline().is_empty());
     // Replacing an open report must release its map and comparison, even
     // without clicking Close Report. A baseline alone keeps the current map.
@@ -886,6 +912,7 @@ fn check() {
     r.invoke_select_tab(0);
     r.set_selected(r.get_rows().row_data(0).unwrap());
     app.reports.borrow_mut().open_file(&w, path.clone(), false);
+    wait_for_report(&app, &w);
     assert!(!w.global::<MapData>().get_ready());
     assert!(r.get_loaded() && r.get_has_map());
     assert!(r.get_baseline().is_empty() && r.get_selected().path.is_empty());
@@ -896,6 +923,7 @@ fn check() {
     dispatch(&mut app);
     r.set_dialogs(true);
     app.reports.borrow_mut().open_file(&w, path.clone(), true);
+    wait_for_report(&app, &w);
     r.invoke_select_tab(0);
     r.invoke_filter("Edge".into());
     r.set_selected(r.get_rows().row_data(0).unwrap());
@@ -915,6 +943,53 @@ fn check() {
     assert!(!w.global::<MapData>().get_saved() && !w.global::<MapData>().get_ready());
     assert_eq!(w.get_page(), REPORTS);
     render();
+    // Superseded report filters cannot overwrite a more recent search.
+    let mut many = storage::sample_report().unwrap();
+    many.findings = vec![many.findings[0].clone(); 4100];
+    many.findings[4000].path = "only-this-result".into();
+    app.reports.borrow_mut().load(&w, many, String::new());
+    r.invoke_select_tab(0);
+    r.invoke_filter("obsolete-query".into());
+    r.invoke_filter("only-this-result".into());
+    wait_for_report(&app, &w);
+    assert_eq!(r.get_rows().row_count(), 1);
+    assert_eq!(r.get_rows().row_data(0).unwrap().path, "only-this-result");
+    r.invoke_close_report();
+    // Even a completed read must not restore a session closed by the user.
+    app.reports.borrow_mut().open_file(&w, path.clone(), false);
+    assert!(r.get_working());
+    app.reports.borrow_mut().close(&w);
+    wait_for_report(&app, &w);
+    assert!(!r.get_loaded());
+    // The picker and its confirmation can be rendered with synthetic labels.
+    r.set_history(slint::ModelRc::new(VecModel::from(vec![
+        slint::SharedString::from(
+            "64 MiB  ·  Disk-Atlas-C-1000-Files-2026-10-10_10-10-10-0600.axn2",
+        ),
+    ])));
+    r.set_removable(slint::ModelRc::new(VecModel::from(vec![true])));
+    r.set_show_history(true);
+    render();
+    r.set_removal_index(0);
+    render();
+    // The demo has no authority to remove any file.
+    r.invoke_remove_report();
+    assert!(!r.get_working());
+    r.set_removal_index(-1);
+    r.set_marked(slint::ModelRc::new(VecModel::from(vec![true])));
+    r.set_marked_names(r.get_history());
+    r.set_marked_size("64 MiB".into());
+    r.set_confirm_marked(true);
+    render();
+    r.invoke_remove_report();
+    assert!(!r.get_working());
+    r.set_show_history(false);
+    // Reopening the picker never inherits an earlier selection or consent.
+    r.invoke_show_saved();
+    assert!(!r.get_confirm_marked() && r.get_marked_names().row_count() == 0);
+    r.set_show_history(false);
+    r.set_history(Default::default());
+    r.set_removable(Default::default());
     // A reopened report must start fresh. Closing it must not remove a
     // separately scanned map.
     app.map.borrow_mut().demo_map(&w);
@@ -983,8 +1058,9 @@ fn check() {
     assert!(!map.get_show_coverage());
     // A save confirmation neither hides a persistent error permanently nor
     // lets navigation clicks leak through the overlay.
-    let saved =
-        std::path::Path::new(r"D:\Program Files\SpaceClarity\Data\S-1-5-21-100-200-300-1001\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2");
+    let saved = std::path::Path::new(
+        r"D:\Users\Demo\AppData\Local\SpaceClarity\Disk-Atlas-C-36420-Files-2026-12-06_18-45-03-0700.axn2",
+    );
     report_saved(&w, saved);
     assert!(w.get_save_popup_visible() && w.get_notice().is_empty());
     assert_eq!(w.get_saved_report_path().as_str(), saved.to_str().unwrap());
@@ -996,7 +1072,24 @@ fn check() {
     click(768., 483.);
     assert!(!w.get_save_popup_visible() && w.get_saved_report_path().is_empty());
     w.set_notice("Other warning".into());
+    for detail in [
+        crate::Core::storage::ReportDetail::AutomaticSummary,
+        crate::Core::storage::ReportDetail::SizeLimited,
+    ] {
+        super::map::report_written(
+            &w,
+            crate::Core::storage::ReportWrite {
+                path: saved.to_path_buf(),
+                detail,
+            },
+        );
+        assert!(!w.get_saved_report_detail().is_empty());
+        assert!(w.get_saved_report_detail().contains("1,000"));
+        assert_eq!(w.get_saved_report_path().as_str(), saved.to_str().unwrap());
+        render();
+    }
     report_saved(&w, saved);
+    assert!(w.get_saved_report_detail().is_empty());
     render();
     w.window().dispatch_event(WindowEvent::KeyPressed {
         text: slint::platform::Key::Escape.into(),
@@ -1058,6 +1151,7 @@ fn check() {
     // fixture again, as in the initial report test.
     r.set_dialogs(true);
     app.reports.borrow_mut().open_file(&w, path.clone(), false);
+    wait_for_report(&app, &w);
     assert!(r.get_loaded() && r.get_baseline().is_empty());
     assert_eq!(r.get_rows().row_count(), count);
     r.invoke_close_report();
@@ -1079,6 +1173,7 @@ fn check() {
                 .reports
                 .borrow_mut()
                 .open_file(&viewer, path.clone(), false);
+            wait_for_report(&isolated, &viewer);
             assert!(data.get_loaded() && data.get_standalone());
             assert!(data.get_document_view() && !data.get_other_document());
             assert!(
@@ -1133,11 +1228,16 @@ fn check() {
         .into_iter()
         .find(|f| f.rule.group == "Applications")
         .unwrap();
+    launcher.rule.action = crate::Core::catalog::Action::LauncherProfile;
+    launcher.rule.running = true;
+    launcher.rule.default_selected = false;
     launcher.rule.detail = crate::Core::catalog::LAUNCHER_DETAIL.into();
     launcher.rule.label = "Steam browser cache".into();
     launcher.rule.path = PathBuf::from(r"C:\Users\Demo\AppData\Local\Steam\htmlcache");
     app.findings(&w, vec![launcher]);
     app.view_results(&w);
+    assert_eq!(c.get_selected_count(), 0);
+    c.invoke_toggle(0, -1);
     assert_eq!(c.get_selected_count(), 1);
     assert_eq!(
         c.get_rows().row_data(0).unwrap().detail,
@@ -1147,6 +1247,11 @@ fn check() {
     render();
     assert!(c.get_confirming() && c.get_launcher_selected());
     let reviewed = c.get_review().row_data(0).unwrap();
+    assert!(
+        reviewed
+            .title
+            .contains(t("This application is running. Close it before cleanup.").as_str())
+    );
     assert!(
         reviewed
             .detail

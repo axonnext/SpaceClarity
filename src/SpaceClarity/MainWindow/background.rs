@@ -15,6 +15,9 @@ use std::{
 const DAY: u64 = 86_400;
 const WEEK: u64 = 7 * DAY;
 const GIB: u64 = 1 << 30;
+const REVIEW_BUDGET: Duration = Duration::from_secs(30 * 60);
+const RETRY_WHEN_IDLE: u64 = 30 * 60;
+const FAILURE_DELAYS: [u64; 4] = [2 * 3600, 8 * 3600, DAY, WEEK];
 
 fn ready(last: u64, interval: u64, time: u64) -> bool {
     last == 0 || time.saturating_sub(last) >= interval
@@ -30,11 +33,13 @@ fn approaching(free: u64, threshold: u64, daily: Option<u64>) -> bool {
 struct Job {
     stop: Arc<AtomicBool>,
     started: Instant,
+    timed_out: bool,
     result: mpsc::Receiver<u64>,
 }
 
 pub struct Background {
     worker: Option<Job>,
+    weekly_failures: usize,
     next_space: Option<Instant>,
     space_policy: Option<(u64, u32)>,
     last_poll: Option<Instant>,
@@ -44,6 +49,7 @@ impl Background {
     pub fn new() -> Self {
         Self {
             worker: None,
+            weekly_failures: 0,
             next_space: None,
             space_policy: None,
             last_poll: None,
@@ -58,6 +64,19 @@ impl Background {
         if let Some(job) = &self.worker {
             job.stop.store(true, Ordering::Release);
         }
+    }
+
+    // Preserve the next deadline in Settings. Consecutive unsuccessful
+    // attempts fall back to the ordinary weekly cadence within this session.
+    fn defer_weekly(&mut self, settings: &mut Settings, time: u64, failed: bool) {
+        let delay = if failed {
+            let delay = FAILURE_DELAYS[self.weekly_failures];
+            self.weekly_failures = (self.weekly_failures + 1).min(FAILURE_DELAYS.len() - 1);
+            delay
+        } else {
+            RETRY_WHEN_IDLE
+        };
+        settings.next_weekly_retry = time.saturating_add(delay);
     }
 
     fn update_space_policy(&mut self, settings: &Settings) {
@@ -77,6 +96,9 @@ impl Background {
         history: &crate::Core::history::History,
     ) -> bool {
         self.update_space_policy(settings);
+        if !settings.weekly {
+            self.weekly_failures = 0;
+        }
         let time = now();
         if (!settings.weekly && !settings.low_space) || tray.is_none() {
             self.cancel();
@@ -98,15 +120,17 @@ impl Background {
             && platform::idle_seconds() >= 300
             && platform::on_ac_power();
 
-        if let Some(job) = &self.worker {
-            if !can_scan || job.started.elapsed() >= Duration::from_secs(300) {
+        if let Some(job) = &mut self.worker {
+            if !can_scan {
                 job.stop.store(true, Ordering::Release);
             }
             match job.result.try_recv() {
                 Ok(bytes) => {
                     if job.stop.load(Ordering::Acquire) {
-                        settings.next_weekly_retry = time.saturating_add(1800);
+                        let timed_out = job.timed_out;
+                        self.defer_weekly(settings, time, timed_out);
                     } else {
+                        self.weekly_failures = 0;
                         settings.last_weekly = time;
                         settings.next_weekly_retry = 0;
                         if bytes >= GIB && can_notify {
@@ -127,10 +151,16 @@ impl Background {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.worker = None;
-                    settings.next_weekly_retry = time.saturating_add(1800);
+                    self.defer_weekly(settings, time, true);
                     changed = true;
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Empty) => {
+                    if job.started.elapsed() >= REVIEW_BUDGET
+                        && !job.stop.swap(true, Ordering::AcqRel)
+                    {
+                        job.timed_out = true;
+                    }
+                }
             }
         }
 
@@ -187,18 +217,30 @@ impl Background {
             let started = thread::Builder::new()
                 .name("Weekly cache review".into())
                 .spawn(move || {
+                    #[cfg(windows)]
+                    {
+                        use windows_sys::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+                        };
+                        // SAFETY: the pseudo-handle belongs to this dedicated worker.
+                        // Its background scheduling mode ends with the thread.
+                        unsafe {
+                            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)
+                        };
+                    }
                     let bytes = engine::scan_weekly(&token)
                         .iter()
                         .fold(0u64, |n, f| n.saturating_add(f.bytes));
                     let _ = send.send(bytes);
                 });
             if started.is_err() {
-                settings.next_weekly_retry = time.saturating_add(1800);
+                self.defer_weekly(settings, time, true);
                 return true;
             }
             self.worker = Some(Job {
                 stop,
                 started: Instant::now(),
+                timed_out: false,
                 result,
             });
         }
@@ -215,6 +257,24 @@ impl Drop for Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_timeouts_back_off_without_penalising_user_activity() {
+        let mut bg = Background::new();
+        let mut s = Settings::default();
+        let mut now = 100;
+        for delay in [7200, 28800, DAY, WEEK, WEEK] {
+            bg.defer_weekly(&mut s, now, false);
+            assert_eq!(s.next_weekly_retry, now + 1800);
+            now = s.next_weekly_retry;
+            bg.defer_weekly(&mut s, now, true);
+            assert_eq!(s.next_weekly_retry, now + delay);
+            assert_eq!(s.last_weekly, 0);
+            now = s.next_weekly_retry;
+        }
+        bg.defer_weekly(&mut s, u64::MAX, true);
+        assert_eq!(s.next_weekly_retry, u64::MAX);
+    }
+
     #[test]
     fn low_space_changes_invalidate_only_the_previous_deadline() {
         let mut bg = Background::new();

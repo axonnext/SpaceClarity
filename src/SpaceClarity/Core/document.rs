@@ -351,6 +351,9 @@ pub(crate) fn report_text(report: &Report) -> io::Result<String> {
             t("Unreadable entries"),
             map.skipped
         );
+        if map.partial_index() {
+            let _ = writeln!(out, "{}", map.report_summary());
+        }
         if map.truncated {
             let _ = writeln!(
                 out,

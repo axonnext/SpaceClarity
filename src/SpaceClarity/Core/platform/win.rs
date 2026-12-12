@@ -129,6 +129,9 @@ mod recycle;
 mod updates;
 pub use bin_view::{bin_items, delete_bin_items};
 pub use installer::Installer;
+pub(crate) use recycle::capture_recycle_owner;
+#[cfg(not(test))]
+pub(crate) use recycle::recycle_owner;
 pub use recycle::{recycle_file_checked, recycle_folder_checked};
 pub use updates::update_state;
 

@@ -1,4 +1,5 @@
 //! Slint owns the view. Only a live, reviewed selection can enter the cleanup worker.
+use crate::Core::localise::diagnostic;
 use crate::MainWindow::{
     bindings::*,
     tray::{Tray, TrayEvent},
@@ -59,6 +60,7 @@ fn shared<T>(value: T) -> Shared<T> {
 // Report paths are informational. Keep them out of the global warning
 // channel so dismissing the popup cannot erase an unrelated failure.
 fn report_saved(w: &MainWindow, path: &std::path::Path) {
+    w.set_saved_report_detail(Default::default());
     w.set_saved_report_path(path.to_string_lossy().as_ref().into());
 }
 
@@ -293,7 +295,7 @@ impl App {
         if !self.demo
             && let Err(error) = platform::elevation()
         {
-            w.set_notice(error.to_string().into());
+            w.set_notice(diagnostic(error).into());
             return;
         }
         self.scan_return = (w.get_page() == INSIGHTS && matches!(w.get_section(), GOAL | SIMULATE))
@@ -327,11 +329,17 @@ impl App {
                     path = file.to_string_lossy().into_owned();
                     report_saved(w, &file);
                 }
-                Err(e) => w.set_notice(format!("{} {e}", t("Could not save scan report.")).into()),
+                Err(e) => w.set_notice(
+                    format!("{} {}", t("Could not save scan report."), diagnostic(e)).into(),
+                ),
             }
         }
         self.history.borrow_mut().record_scan(&report, self.space());
         self.reports.borrow_mut().load(w, report, path);
+        self.load_review(w, items);
+    }
+
+    fn load_review(&mut self, w: &MainWindow, items: Vec<Finding>) {
         let mut c = self.cleanup.borrow_mut();
         c.load(w, items);
         let (safe, review) = c.totals();
@@ -374,7 +382,12 @@ impl App {
                             p.save(w);
                         } else {
                             w.set_notice(
-                                format!("{} {e}", t("Could not update the lifetime total.")).into(),
+                                format!(
+                                    "{} {}",
+                                    t("Could not update the lifetime total."),
+                                    diagnostic(e)
+                                )
+                                .into(),
                             );
                         }
                     }
@@ -521,14 +534,23 @@ impl App {
         }
     }
     fn ready_to_exit(&self) -> bool {
-        self.exit_requested && self.job.is_none() && !self.prefs.borrow().save_pending()
+        self.exit_requested
+            && self.job.is_none()
+            && !self.prefs.borrow().save_pending()
+            && !self.reports.borrow().writing()
     }
     fn tick(&mut self, w: &MainWindow) {
+        self.reports.borrow_mut().tick(w);
         if let Some(outcome) = self.job.as_mut().and_then(|j| j.tick(w)) {
             self.job = None;
             w.set_busy(false);
             match outcome {
                 Ok(jobs::Work::Scanned(scan)) => self.accept_scan(w, *scan),
+                Ok(jobs::Work::Partial(items)) => {
+                    self.scan_return = None;
+                    self.load_review(w, items);
+                    w.set_notice(t("Some account folders could not be verified. Results are incomplete and were not saved. Reopen SpaceClarity and scan again.").into());
+                }
                 Ok(jobs::Work::Cleaned(result)) => {
                     self.finish(w, result);
                 }
@@ -542,7 +564,7 @@ impl App {
                 }
                 Err(e) => {
                     self.page(w, HOME);
-                    w.set_notice(e.into());
+                    w.set_notice(diagnostic(e).into());
                 }
             }
         }
@@ -551,7 +573,7 @@ impl App {
             if self.ready_to_exit() {
                 if let Err(e) = slint::quit_event_loop() {
                     self.exit_requested = false;
-                    w.set_notice(e.to_string().into());
+                    w.set_notice(diagnostic(e).into());
                 }
             }
             return;
@@ -719,7 +741,7 @@ impl App {
                 if let Err(e) =
                     arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string()))
                 {
-                    w.set_notice(e.to_string().into())
+                    w.set_notice(diagnostic(e).into())
                 }
                 #[cfg(not(windows))]
                 {
@@ -791,14 +813,26 @@ fn launch(
             return t("Only Windows locations are available. Reopen as the signed-in user to scan personal files.");
         }
         if session_only {
-            format!("{} {e}", t(settings::SESSION_NOTICE))
+            format!("{} {}", t(settings::SESSION_NOTICE), diagnostic(e))
         } else {
-            format!("{} {e}", t("Could not read settings."))
+            format!("{} {}", t("Could not read settings."), diagnostic(e))
         }
     });
+    if !isolated && notice.is_empty() && storage::migration_pending() {
+        notice = t(
+            "Some documents remain in the old Desktop folder. Check for conflicting or unreadable files.",
+        );
+    }
+    if !isolated && notice.is_empty() && storage::data_migration_pending() {
+        notice = t(
+            "Some documents remain in your old folder inside SpaceClarity’s Data folder. Check for conflicting or unreadable files.",
+        );
+    }
     let tray = if !isolated && s.tray {
         settings::initial_tray(background, Tray::new, std::thread::sleep)
-            .map_err(|e| notice = format!("{} {e}", t("Could not start the tray icon.")))
+            .map_err(|e| {
+                notice = format!("{} {}", t("Could not start the tray icon."), diagnostic(e))
+            })
             .ok()
     } else {
         None
@@ -836,7 +870,7 @@ fn launch(
     crate::MainWindow::run_event_loop(&w, hidden, move |w| {
         for event in rx.try_iter() {
             if let Err(e) = app.event(w, event) {
-                w.set_notice(e.into());
+                w.set_notice(diagnostic(e).into());
             }
         }
         app.tick(w);
