@@ -1,9 +1,12 @@
 # Run from the project root in a fresh PowerShell process. Only test data is used.
 $ErrorActionPreference = 'Stop'
 $check = (Resolve-Path .github/workflows/check-bindings.ps1).Path
-$direct = @('spaceclarity v0.7.0','windows v0.62.2','windows-core v0.62.2','windows-sys v0.61.2')
+# Use the current package version with synthetic dependency rows. No network access.
+$version = (Select-String -LiteralPath Cargo.toml -Pattern '^version = "([0-9.]+)"').Matches[0].Groups[1].Value
+if (!$version) { throw 'Expected the application version in Cargo.toml.' }
+$direct = @("spaceclarity v$version",'windows v0.62.2','windows-core v0.62.2','windows-sys v0.61.2')
 $targetRows = $direct + @('hashbrown v0.16.1','hashbrown v0.17.2','miniz_oxide v0.8.9',
-    'miniz_oxide v0.9.1','smol_str v0.2.2','windows-sys v0.52.0','serde v1.0.228')
+    'miniz_oxide v0.9.1','smol_str v0.2.2','windows-sys v0.52.0','serde v1.0.229')
 $fullRows = $targetRows + @('hashbrown v0.14.5','smol_str v0.3.7','syn v2.0.119','syn v3.0.10')
 $orphan = ''
 $extra = @()
