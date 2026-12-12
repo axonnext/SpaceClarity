@@ -162,6 +162,10 @@ axondoc{
     view_results: "Xem kết quả"
     we_found: "Đã tìm thấy"
     your_call: "Tuỳ bạn chọn"
+    partial_account: "Không xác minh được một số thư mục tài khoản. Kết quả chưa đầy đủ nên chưa được lưu. Hãy mở lại SpaceClarity và quét lại."
+    account_unavailable: "Không xác minh được tài khoản Windows. Hãy mở lại SpaceClarity và quét lại."
+    read_only_excluded: "Đã bỏ qua thư mục còn sót lại có mục chỉ đọc."
+    unsupported_drives: "Việc dọn dẹp cần mã định danh tệp ổn định. Ổ đĩa đã bỏ qua: {}"
   }
 
   cleanup: {
@@ -213,6 +217,8 @@ axondoc{
     this_cannot_be_undone: "Thao tác này không thể hoàn tác."
     review_system_action: "Xem lại thao tác này trong ứng dụng hoặc trong phần Cài đặt của Windows."
     rescan_ineligible: "{} không còn đủ điều kiện để dọn dẹp. Vui lòng quét lại."
+    app_running: "Ứng dụng đang chạy. Hãy đóng trước khi dọn dẹp."
+    read_only_kept: "Đã giữ lại các thư mục chỉ đọc."
   }
 
   results: {
@@ -268,6 +274,8 @@ axondoc{
     uncheck_to_keep: "Bỏ chọn những mục bạn muốn giữ lại. Các mục đã chọn sẽ bị xoá vĩnh viễn."
     kept_downloads: "Các mục không chọn và tệp tải xuống vừa chuyển vào Thùng rác sẽ được giữ lại."
     kept_files: "Các mục không được chọn và tệp vừa chuyển vào Thùng rác sẽ được giữ lại trong đó."
+    checked_only: "Chỉ các mục được chọn mới bị xoá vĩnh viễn."
+    added_since_scan: "Đã thêm sau khi quét"
   }
 
   categories: {
@@ -522,6 +530,19 @@ axondoc{
     view_as_text: "Xem dạng văn bản"
     view_reports: "Xem báo cáo"
     choose_scan_report: "Hãy chọn báo cáo quét AXON Next đã được SpaceClarity lưu."
+    delete_report: "Xoá báo cáo"
+    confirm_delete: "Xoá vĩnh viễn báo cáo đã lưu này?"
+    delete_failed: "Không thể xoá báo cáo đã lưu."
+    report_deleted: "Đã xoá báo cáo."
+    delete_selected: "Xoá báo cáo đã chọn"
+    confirm_selected: "Xoá vĩnh viễn các báo cáo đã chọn?"
+    removed_count: "Số báo cáo đã xoá"
+    kept_count: "Số báo cáo chưa xoá"
+    large_total: "Báo cáo đã lưu chiếm ít nhất 1 GiB. Hãy xem lại để giải phóng dung lượng."
+    changed_before_removal: "Báo cáo đã lưu đã thay đổi. Hãy kiểm tra lại."
+    auto_index: "Báo cáo tự động gồm tổng số theo thư mục và tối đa 1.000 tệp lớn nhất. Chọn Lưu báo cáo để lấy toàn bộ danh sách."
+    summary_saved: "Danh sách đầy đủ vượt quá 512 MiB. Đã lưu tổng số theo thư mục và tối đa 1.000 tệp lớn nhất."
+    auto_capacity: "Đã đạt giới hạn báo cáo tự động. Hãy xoá các báo cáo tự động cũ hoặc lưu thủ công."
   }
 
   rewind: {
@@ -674,6 +695,7 @@ axondoc{
     registry_list_error: "Không thể đọc danh sách ứng dụng đã cài đặt trong sổ đăng ký."
     unverified_app_folders: "Thư mục ứng dụng chưa xác minh"
     user_data: "Dữ liệu người dùng"
+    footprint_user_unavailable: "Mở lại SpaceClarity bằng tài khoản đang đăng nhập để quét dung lượng ứng dụng."
   }
 
   installs: {
@@ -725,6 +747,7 @@ axondoc{
     restart_requested: "Windows yêu cầu khởi động lại. Kết quả so sánh chỉ bao gồm các thay đổi tính đến lúc này."
     wait_for_setup: "Làm theo hướng dẫn của bộ cài. SpaceClarity sẽ chờ bộ cài đóng."
     start_tracking: "Bắt đầu theo dõi"
+    setup_unobserved: "Đã bắt đầu cài đặt nhưng không thể hoàn tất theo dõi. Chưa lưu bản so sánh nào."
   }
 
   live_activity: {
@@ -805,7 +828,7 @@ axondoc{
   settings: {
     application: "Ứng dụng"
     background_checks: "Kiểm tra trong nền"
-    session_only: "Các thay đổi chỉ có hiệu lực cho đến khi bạn thoát. Hãy kiểm tra quyền ghi vào thư mục tài khoản của bạn bên trong thư mục Data của SpaceClarity."
+    session_only: "Các thay đổi chỉ có hiệu lực cho đến khi bạn thoát. Hãy kiểm tra quyền ghi vào thư mục SpaceClarity trong %LOCALAPPDATA%."
     weekly_idle_check: "Kiểm tra bộ nhớ đệm hằng tuần khi máy tính không hoạt động"
     check_every: "Khoảng cách giữa các lần kiểm tra"
     protect_error: "Không thể bảo vệ tệp."
@@ -841,6 +864,11 @@ axondoc{
     light: "Sáng"
     dark: "Tối"
     windows_auto: "Windows (Tự động)"
+    weekly_review_delayed: "Đã hoãn kiểm tra bộ nhớ đệm hằng tuần. Sẽ thử lại khi máy rảnh."
+    auto_reports: "Báo cáo tự động"
+    auto_count: "Số báo cáo tối đa"
+    auto_explanation: "Tính năng tự động lưu sẽ tạm dừng khi đạt giới hạn này hoặc 1 GiB. Báo cáo hiện có được giữ lại. Bạn vẫn có thể lưu báo cáo thủ công."
+    invalid_auto_count: "Chọn giới hạn từ 1 đến 500 báo cáo."
   }
 
   startup: {
@@ -921,6 +949,48 @@ axondoc{
     missing_local_folder: "Windows không cung cấp thư mục cục bộ có thể sử dụng."
     windows_error: "Lỗi Windows"
     protected_location: "Windows bảo vệ vị trí này. Hãy giữ nguyên quyền truy cập."
+    incomplete_import: "Một số tài liệu vẫn ở thư mục cũ trên màn hình nền. Hãy kiểm tra tệp trùng tên hoặc không đọc được."
+    incomplete_data_import: "Một số tài liệu vẫn ở thư mục cũ của tài khoản bạn bên trong thư mục Data của SpaceClarity. Hãy kiểm tra tệp trùng tên hoặc không đọc được."
+    data_permissions: "Hãy đổi tên thư mục SpaceClarity trong %LOCALAPPDATA%, mở lại SpaceClarity rồi sao chép các tệp của bạn vào thư mục mới. Chủ sở hữu và quyền truy cập của thư mục cũ vẫn được giữ nguyên."
+    bin_refresh: "Thùng rác đã thay đổi. Hãy mở lại và kiểm tra lựa chọn."
+    bin_identify: "Windows không thể xác định một mục trong Thùng rác."
+    bin_incomplete: "Thùng rác đã thay đổi hoặc Windows không liệt kê được mọi mục. Hãy thu gọn rồi mở lại hàng để làm mới."
+    cleanup_stopped: "Windows đã dừng việc dọn dẹp. Một số mục có thể đã bị xoá. Hãy quét lại."
+    recycle_unconfirmed: "Windows chưa xác nhận việc chuyển mục này vào Thùng rác"
+    installer_local: "Chọn tệp cài đặt đã tải xuống không có liên kết."
+    installer_reselect: "Chọn lại trình cài đặt."
+    installer_changed: "Trình cài đặt đã thay đổi. Hãy chọn lại."
+    desktop_unavailable: "Không thể mở qua màn hình nền Windows thông thường. Hãy khởi động Explorer hoặc mở lại SpaceClarity mà không dùng quyền quản trị."
+    local_path: "Cần đường dẫn tuyệt đối trên máy"
+    path_invalid: "Thành phần đường dẫn không hợp lệ"
+    shell_handle: "Windows không trả về thẻ điều khiển tiến trình"
+    command_exit: "Lệnh Windows kết thúc với mã {}"
+    elevation_unverified: "Windows không thể xác minh SpaceClarity có đang chạy với quyền quản trị hay không. Hãy thử lại."
+    elevation_incomplete: "Windows trả về thông tin không đầy đủ về việc nâng quyền"
+    wrong_owner: "Người dùng hiện tại không sở hữu thư mục hoặc tệp này."
+    data_not_private: "Thư mục dữ liệu không dành riêng cho tài khoản của bạn. Quyền truy cập vẫn được giữ nguyên."
+    missing_policy: "Thiếu chính sách quyền riêng tư"
+    regular_file: "Cần một tệp thông thường"
+    linked_file: "Tệp có liên kết hoặc ngoại tuyến"
+    invalid_name: "Tên tệp không hợp lệ"
+    unverified_permissions: "Không thể xác minh quyền mới"
+    install_location_missing: "Không tìm thấy thư mục cài đặt."
+    data_location_missing: "Không tìm thấy thư mục dữ liệu của ứng dụng đã cài đặt."
+    account_changed: "Tài khoản hiện tại đã thay đổi. Hãy mở lại SpaceClarity."
+    document_changed: "Tài liệu đã thay đổi trong khi đọc"
+    document_conflict: "Đã có tài liệu khác"
+    old_data_changed: "Thư mục dữ liệu trước đó đã thay đổi"
+    document_too_large: "Tài liệu AXON vượt quá kích thước tệp được hỗ trợ"
+    invalid_scan_time: "Thời gian quét không hợp lệ"
+    report_structure: "Cấu trúc báo cáo quét không hợp lệ."
+    axon_header: "Cần tài liệu AXON Next bắt đầu bằng axondoc."
+    axon_name: "Tên trường phải là văn bản."
+    axon_date: "Ngày hoặc số không hợp lệ."
+    unstable_identity: "Hệ thống tệp không cung cấp mã định danh tệp ổn định"
+    observation_stopped: "Tiến trình theo dõi đã dừng đột ngột."
+    measurement_unavailable: "Không thể đo dung lượng của bất kỳ thư mục ứng dụng nào."
+    invalid_installs: "Lịch sử cài đặt không hợp lệ"
+    hibernation_stopped: "Lệnh ngủ đông đã dừng đột ngột"
   }
 
   labels: {

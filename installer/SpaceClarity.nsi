@@ -1,12 +1,14 @@
 ; SPDX-License-Identifier: GPL-3.0-only
 ; SpaceClarity Windows x64 installer, adapted from the PantryPoint ICS installer.
 ; Build the application, then run installer\build.ps1 from the source tree.
-Unicode true
-!ifdef NATIVE_SETUP
-  Target amd64-unicode
+!if ${NSIS_PACKEDVERSION} < 0x03012000
+  !error "SpaceClarity requires NSIS 3.12 or later."
 !endif
+Unicode true
+Target amd64-unicode
 AllowSkipFiles off
 ManifestDPIAware true
+ManifestSupportedOS all
 SetCompressor /SOLID lzma
 
 !include "MUI2.nsh"
@@ -15,6 +17,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"   ; ${GetSize}
 !include "LogicLib.nsh"   ; ${If}/${ElseIf}/${EndIf}
 !include "WinMessages.nsh"
+!include "WinVer.nsh"
 !include "WordFunc.nsh"
 
 ;--------------------------------
@@ -38,6 +41,9 @@ SetCompressor /SOLID lzma
 !ifndef APP_EXE
   !error "Pass the compiled x64 SpaceClarity executable via APP_EXE."
 !endif
+!ifndef SETUP_GUARD
+  !error "Pass the compiled x64 folder guard via SETUP_GUARD."
+!endif
 !ifndef OUTPUT_FILE
   !error "Pass the setup destination via OUTPUT_FILE."
 !endif
@@ -56,6 +62,7 @@ SetCompressor /SOLID lzma
 !define WELCOME_BITMAP "welcome.bmp"
 
 !insertmacro RequireBuildInput "${APP_EXE}"
+!insertmacro RequireBuildInput "${SETUP_GUARD}"
 !insertmacro RequireBuildInput "${RESOURCE_DIR}\LICENSE"
 !insertmacro RequireBuildInput "${INSTALLER_ICON}"
 !insertmacro RequireBuildInput "${HEADER_BITMAP}"
@@ -89,16 +96,28 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) 2026 ${PRODUCT_PUBLIS
 Page custom ShowUpdateDetectedPage LeaveUpdateDetectedPage
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageDuringUpdate
 !insertmacro MUI_PAGE_LICENSE "${RESOURCE_DIR}\LICENSE"
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageDuringUpdate
-!define MUI_DIRECTORYPAGE_TEXT_TOP "Choose a new program folder on a local fixed drive, or select the previous installation folder to reuse its Data directory. Upgrades use the registered installation folder."
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageForRegisteredCopy
+!define MUI_COMPONENTSPAGE_NODESC
+!insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPageForRegisteredCopy
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE VerifySelectedDirectory
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(ChooseFolder)"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(KeepReports)"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "French"
+!insertmacro MUI_LANGUAGE "PortugueseBR"
+!insertmacro MUI_LANGUAGE "Russian"
+!insertmacro MUI_LANGUAGE "Vietnamese"
+!insertmacro MUI_LANGUAGE "SimpChinese"
+Var DirDetail
+!include /CHARSET=UTF8 "setup-languages.nsh"
 
 ;--------------------------------
 ; Shared state
@@ -106,6 +125,7 @@ Var ExistingInstallLocation
 Var ExistingDisplayVersion
 Var SetupMode
 Var DirError
+Var GuardMode
 
 ;--------------------------------
 ; Helper functions
@@ -132,7 +152,7 @@ Function DetermineSetupMode
   ${EndIf}
 
   ${If} $ExistingDisplayVersion == ""
-    StrCpy $ExistingDisplayVersion "unknown"
+    StrCpy $ExistingDisplayVersion "?"
     StrCpy $SetupMode "update"
     Return
   ${EndIf}
@@ -143,7 +163,7 @@ Function DetermineSetupMode
   ${ElseIf} $0 == 0
     StrCpy $SetupMode "reinstall"
   ${Else}
-    MessageBox MB_ICONEXCLAMATION|MB_OK "A newer version of ${PRODUCT_NAME} is already installed.$\r$\n$\r$\nInstalled version: $ExistingDisplayVersion$\r$\nThis setup version: ${PRODUCT_DISPLAY_VERSION}$\r$\n$\r$\nSetup will now exit." /SD IDOK
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(NewerInstalled)$\r$\n$\r$\n$ExistingDisplayVersion > ${PRODUCT_DISPLAY_VERSION}" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
@@ -155,29 +175,35 @@ Function SkipPageDuringUpdate
   ${EndIf}
 FunctionEnd
 
+Function SkipPageForRegisteredCopy
+  ${If} $ExistingInstallLocation != ""
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Function ShowUpdateDetectedPage
   ${If} $SetupMode != "update"
     Abort
   ${EndIf}
 
-  !insertmacro MUI_HEADER_TEXT "Update ${PRODUCT_NAME}" "Setup found an older installed version."
+  !insertmacro MUI_HEADER_TEXT "$(UpdateTitle)" "$(UpdateSubtitle)"
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
     Abort
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 0 100% 86u "Setup found an existing ${PRODUCT_NAME} installation.$\r$\n$\r$\nInstalled version: $ExistingDisplayVersion$\r$\nSetup version: ${PRODUCT_DISPLAY_VERSION}$\r$\nInstall location: $INSTDIR$\r$\n$\r$\nYour settings and reports are stored in your account's folder under $INSTDIR\Data."
+  ${NSD_CreateLabel} 0 0 100% 86u "$(UpdateLocation)$\r$\n$\r$\n$ExistingDisplayVersion -> ${PRODUCT_DISPLAY_VERSION}$\r$\n$INSTDIR"
   Pop $0
 
   GetDlgItem $0 $HWNDPARENT 1
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:Update"
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(UpdateButton)"
   nsDialogs::Show
 FunctionEnd
 
 Function LeaveUpdateDetectedPage
   GetDlgItem $0 $HWNDPARENT 1
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:Next >"
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^NextBtn)"
 FunctionEnd
 
 ; Perform only inexpensive path checks while the directory chooser is open.
@@ -199,64 +225,176 @@ Function .onVerifyInstDir
   ${EndIf}
 FunctionEnd
 
-!macro CheckProgramFolder mode
+; The guard returns numeric reasons. Only the optional path or Windows
+; session number comes from the helper. All prose uses the Setup language.
+!macro FolderGuard prefix
+Function ${prefix}CheckProgramFolder
   InitPluginsDir
-  File "/oname=$PLUGINSDIR\prepare-install-dir.ps1" "prepare-install-dir.ps1"
+  File "/oname=$PLUGINSDIR\setup-guard.exe" "${SETUP_GUARD}"
   System::Call 'kernel32::SetEnvironmentVariableW(w "SPACECLARITY_SETUP_DEST", w "$INSTDIR") i.r0'
   ${If} $0 == 0
     SetErrorLevel 1
-    Abort "Could not verify the program folder."
+    Abort "$(FolderCheckFailed)"
   ${EndIf}
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\prepare-install-dir.ps1" -Mode ${mode}'
+  nsExec::ExecToStack '"$PLUGINSDIR\setup-guard.exe" $GuardMode'
   Pop $0
-  Pop $DirError
+  Pop $DirDetail
   System::Call 'kernel32::SetEnvironmentVariableW(w "SPACECLARITY_SETUP_DEST", p 0)'
-  ${If} $0 != 0
-    MessageBox MB_ICONSTOP|MB_OK "Could not use the selected program folder.$\r$\n$\r$\n$DirError" /SD IDOK
-    SetErrorLevel 1
-    Abort "$DirError"
+  ${If} $0 == "0"
+    Return
   ${EndIf}
-!macroend
-
-; Query running processes using the system copy of tasklist. The filtered CSV
-; format starts with a quoted image name for a match, or a message for no match.
-!macro CheckRunning prefix
-Function ${prefix}AbortIfSpaceClarityRunning
-  nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /NH /FO CSV /FI "IMAGENAME eq ${EXE_NAME}"'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Could not check whether ${PRODUCT_NAME} is running. Close the application and retry." /SD IDOK
-    SetErrorLevel 1
-    Abort
-  ${EndIf}
-  ; tasklist can prefix the first output row with a blank line.
-  StrCpy $2 0
-  ${Do}
-    StrCpy $3 $1 1 $2
-    ${If} $3 != "$\r"
-    ${AndIf} $3 != "$\n"
-    ${AndIf} $3 != " "
-    ${AndIf} $3 != "$\t"
-      ${ExitDo}
+  ; Match Reason in setup_guard.rs. On a launch failure, never proceed
+  ; without validating the target and never expose untranslated output.
+  ${Switch} $0
+    ${Case} 10
+      StrCpy $DirError "$(GuardFixedDrive)"
+      ${Break}
+    ${Case} 11
+      StrCpy $DirError "$(GuardFileSystem)"
+      ${Break}
+    ${Case} 12
+      StrCpy $DirError "$(GuardDesktop)"
+      ${Break}
+    ${Case} 13
+      StrCpy $DirError "$(GuardPlainPath)"
+      ${Break}
+    ${Case} 14
+      StrCpy $DirError "$(GuardAccess)"
+      ${Break}
+    ${Case} 15
+      StrCpy $DirError "$(GuardOwner)"
+      ${Break}
+    ${Case} 16
+      StrCpy $DirError "$(GuardRights)"
+      ${Break}
+    ${Case} 17
+      StrCpy $DirError "$(GuardOccupied)"
+      ${Break}
+    ${Case} 18
+      StrCpy $DirError "$(GuardRunning)"
+      ${Break}
+    ${Case} 19
+      StrCpy $DirError "$(GuardProcess)"
+      ${Break}
+    ${Case} 20
+      StrCpy $DirError "$(GuardUnexpected)"
+      ${Break}
+    ${Case} 22
+      StrCpy $DirError "$(GuardDataAcl)"
+      ${Break}
+    ${Case} 23
+      StrCpy $DirError "$(GuardMarker)"
+      ${Break}
+    ${Case} 24
+      StrCpy $DirError "$(GuardDictionary)"
+      ${Break}
+    ${Case} 25
+      StrCpy $DirError "$(GuardConflict)"
+      ${Break}
+    ${Case} 26
+      StrCpy $DirError "$(GuardCreate)"
+      ${Break}
+    ${Default}
+      StrCpy $DirError "$(FolderCheckFailed)"
+      ${If} $0 == "error"
+        ; nsExec could not start the helper.
+        StrCpy $DirError "$(HelperStart)"
+      ${ElseIf} $0 != "timeout"
+        ; Show the exit status in hexadecimal, never the helper's output.
+        ; Windows ends a helper that cannot load a DLL with 0xC0000135.
+        IntFmt $DirDetail "0x%08X" $0
+        ${If} $DirDetail == "0xC0000135"
+          StrCpy $DirError "$(HelperStart)"
+        ${EndIf}
+        StrCpy $DirError "$DirError$\r$\n$\r$\n$(ErrorCode)"
+      ${EndIf}
+      StrCpy $DirDetail ""
+  ${EndSwitch}
+  ; An update or removal cannot choose another folder. Say what changed in
+  ; the registered installation and that an administrator must undo it.
+  ${If} $GuardMode == "Repair"
+  ${OrIf} $GuardMode == "Remove"
+    ${Switch} $0
+      ${Case} 10
+        StrCpy $DirError "$(GuardRegisteredLocation)"
+        ${Break}
+      ${Case} 11
+        StrCpy $DirError "$(GuardRegisteredLocation)"
+        ${Break}
+      ${Case} 12
+        StrCpy $DirError "$(GuardRegisteredLocation)"
+        ${Break}
+      ${Case} 13
+        StrCpy $DirError "$(GuardInstalledPath)"
+        ${Break}
+      ${Case} 15
+        StrCpy $DirError "$(GuardInstalledOwner)"
+        ${Break}
+      ${Case} 16
+        StrCpy $DirError "$(GuardInstalledRights)"
+        ${Break}
+      ${Case} 17
+        StrCpy $DirError "$(GuardRegisteredLocation)"
+        ${Break}
+    ${EndSwitch}
+    ${If} $0 == 13
+    ${OrIf} $0 == 15
+    ${OrIf} $0 == 16
+      ${If} $GuardMode == "Remove"
+        StrCpy $DirError "$DirError$\r$\n$(RestoreBeforeRemoval)"
+      ${Else}
+        StrCpy $DirError "$DirError$\r$\n$(RestoreBeforeUpdate)"
+      ${EndIf}
     ${EndIf}
-    IntOp $2 $2 + 1
-  ${Loop}
-  ${If} $3 == '"'
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Close ${PRODUCT_NAME}, including its notification area icon, before continuing." /SD IDOK
-    SetErrorLevel 1
+  ${EndIf}
+  ${If} $DirDetail != ""
+  ${AndIf} $0 != 18
+    StrCpy $DirError "$DirError$\r$\n$\r$\n$DirDetail"
+  ${EndIf}
+  ${If} $GuardMode == "Remove"
+    MessageBox MB_ICONSTOP|MB_OK "$(RemoveCheckFailed)$\r$\n$\r$\n$DirError" /SD IDOK
+  ${Else}
+    MessageBox MB_ICONSTOP|MB_OK "$(CheckFailed)$\r$\n$\r$\n$DirError" /SD IDOK
+  ${EndIf}
+  ${If} $GuardMode == "Verify"
+    ; Return to the directory page. No directories have been created.
     Abort
   ${EndIf}
+  SetErrorLevel 1
+  Abort "$DirError"
 FunctionEnd
 !macroend
-!insertmacro CheckRunning ""
-!insertmacro CheckRunning "un."
+
+!insertmacro FolderGuard ""
+!insertmacro FolderGuard "un."
+
+!macro CheckProgramFolder mode
+  StrCpy $GuardMode "${mode}"
+  !if "${mode}" == "Remove"
+    Call un.CheckProgramFolder
+  !else
+    Call CheckProgramFolder
+  !endif
+!macroend
+
+Function VerifySelectedDirectory
+  !insertmacro CheckProgramFolder Verify
+FunctionEnd
+
+!macro RequireAdministrator
+  UserInfo::GetAccountType
+  Pop $0
+  ${If} $0 != "Admin"
+    MessageBox MB_ICONSTOP|MB_OK "$(NeedAdministrator)" /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
 
 Function CreateAppShortcuts
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
   CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
   CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
-  CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
 FunctionEnd
 
 Function WriteArpEntries
@@ -307,7 +445,7 @@ FunctionEnd
     ClearErrors
     Delete "$INSTDIR\${subdir}\${filename}"
     ${If} ${Errors}
-      MessageBox MB_OK|MB_ICONSTOP "Could not remove ${filename}. Close any program using the file and run the uninstaller again." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "$(CannotRemove)$\r$\n$\r$\n${filename}" /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
@@ -319,7 +457,8 @@ Function un.RemoveInstallArtifacts
   !insertmacro ResourceFiles RemoveResource
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR\Languages"
-  ; Leave Data and each account's private files in place for reinstallation.
+  ; Each account's files stay in its own profile. Leave a Data folder kept
+  ; from an earlier version, and any old account files in it, in place.
   RMDir "$INSTDIR"
 FunctionEnd
 
@@ -334,23 +473,25 @@ FunctionEnd
 ; Initialization
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONEXCLAMATION|MB_OK "SpaceClarity requires 64-bit Windows." /SD IDOK
+  ${OrIfNot} ${AtLeastWin10}
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(NeedWindows)" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
+  !insertmacro RequireAdministrator
   SetShellVarContext all
   !insertmacro SetNativeRegistryView
   Call ResolveInstallDir
   Call DetermineSetupMode
-  Call AbortIfSpaceClarityRunning
 FunctionEnd
 
 Function un.onInit
+  !insertmacro RequireAdministrator
   SetShellVarContext all
   !insertmacro SetNativeRegistryView
   ReadRegStr $ExistingInstallLocation HKLM "${UNINST_KEY}" "InstallLocation"
   ${If} $ExistingInstallLocation == ""
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Could not find the registered SpaceClarity installation." /SD IDOK
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(MissingRegistration)" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
@@ -358,10 +499,9 @@ Function un.onInit
   GetFullPathName $1 "$ExistingInstallLocation"
   ${If} $0 != $1
     SetErrorLevel 1
-    Abort "Use the registered SpaceClarity uninstaller."
+    Abort "$(RegisteredUninstaller)"
   ${EndIf}
   !insertmacro CheckProgramFolder Remove
-  Call un.AbortIfSpaceClarityRunning
 FunctionEnd
 
 ;--------------------------------
@@ -373,7 +513,7 @@ Section "SpaceClarity" SecApp
     GetFullPathName $1 "$ExistingInstallLocation"
     ${If} $0 != $1
       SetErrorLevel 1
-      Abort "Use the registered SpaceClarity installation folder."
+      Abort "$(RegisteredFolder)"
     ${EndIf}
     !insertmacro CheckProgramFolder Repair
   ${Else}
@@ -389,7 +529,7 @@ Section "SpaceClarity" SecApp
   WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   ${If} ${Errors}
     SetErrorLevel 1
-    Abort "Could not initialise the SpaceClarity installation."
+    Abort "$(InitFailed)"
   ${EndIf}
   SetOverwrite on
   File "/oname=${EXE_NAME}" "${APP_EXE}"
@@ -400,19 +540,59 @@ Section "SpaceClarity" SecApp
   Call WriteArpEntries
   ${If} ${Errors}
     SetErrorLevel 1
-    Abort "Could not register SpaceClarity. Rerun setup to repair the installation."
+    Abort "$(RegisterFailed)"
   ${EndIf}
 SectionEnd
+
+; A new installation offers the shared shortcut by default. An upgrade or
+; repair preserves a user's decision to remove or decline the shortcut.
+Section "$(DesktopOption)" SecDesktop
+  ${If} $ExistingInstallLocation == ""
+  ${OrIf} ${FileExists} "$DESKTOP\${PRODUCT_NAME}.lnk"
+    ClearErrors
+    CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+    ${If} ${Errors}
+      SetErrorLevel 1
+      Abort "$(ShortcutFailed)"
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+
+; Remove only commands pointing at this installation. Never load an offline
+; profile or edit the approval settings maintained by Windows Explorer.
+Function un.RemoveStartupEntries
+  StrCpy $0 0
+  ${Do}
+    EnumRegKey $1 HKU "" $0
+    ${If} $1 == ""
+      ${ExitDo}
+    ${EndIf}
+    IntOp $0 $0 + 1
+    StrCpy $2 $1 9
+    ${If} $2 != "S-1-5-21-"
+    ${AndIf} $2 != "S-1-12-1-"
+      ${Continue}
+    ${EndIf}
+    StrCpy $2 $1 8 -8
+    ${If} $2 == "_Classes"
+      ${Continue}
+    ${EndIf}
+    StrCpy $3 "$1\Software\Microsoft\Windows\CurrentVersion\Run"
+    ClearErrors
+    ReadRegStr $2 HKU "$3" "SpaceClarity"
+    ${IfNot} ${Errors}
+    ${AndIf} $2 == '"$INSTDIR\${EXE_NAME}" --background'
+      DeleteRegValue HKU "$3" "SpaceClarity"
+    ${EndIf}
+  ${Loop}
+FunctionEnd
 
 ;--------------------------------
 ; Uninstall
 Section "Uninstall"
   Call un.RemoveInstallArtifacts
   Call un.RemoveShortcuts
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SpaceClarity"
-  ${If} $0 == '"$INSTDIR\${EXE_NAME}" --background'
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SpaceClarity"
-  ${EndIf}
+  Call un.RemoveStartupEntries
   !insertmacro SetNativeRegistryView
   DeleteRegKey HKLM "${UNINST_KEY}"
 SectionEnd

@@ -160,6 +160,10 @@ axondoc{
     view_results: "View Results"
     we_found: "We Found"
     your_call: "Your Call"
+    partial_account: "Some account folders could not be verified. Results are incomplete and were not saved. Reopen SpaceClarity and scan again."
+    account_unavailable: "Could not verify your Windows account. Reopen SpaceClarity and scan again."
+    read_only_excluded: "Leftover folders containing read-only items were excluded."
+    unsupported_drives: "Cleanup requires stable file identifiers. Excluded drives: {}"
   }
 
   cleanup: {
@@ -211,6 +215,8 @@ axondoc{
     this_cannot_be_undone: "This cannot be undone."
     review_system_action: "Use the app or Windows settings to review this action."
     rescan_ineligible: "{} is no longer eligible. Run a fresh scan."
+    app_running: "This application is running. Close it before cleanup."
+    read_only_kept: "Read-only folders were kept."
   }
 
   results: {
@@ -266,6 +272,8 @@ axondoc{
     uncheck_to_keep: "Uncheck anything you want to keep. Checked items are permanently deleted."
     kept_downloads: "Unchecked items and newly recycled downloads will stay in the Recycle Bin."
     kept_files: "Unchecked items and newly recycled files will stay in the Recycle Bin."
+    checked_only: "Only checked items will be permanently deleted."
+    added_since_scan: "Added since the scan"
   }
 
   categories: {
@@ -520,6 +528,19 @@ axondoc{
     view_as_text: "View as Text"
     view_reports: "View Reports"
     choose_scan_report: "Choose an AXON Next scan report saved by SpaceClarity."
+    delete_report: "Delete Report"
+    confirm_delete: "Permanently delete this saved report?"
+    delete_failed: "Could not delete the saved report."
+    report_deleted: "Report deleted."
+    delete_selected: "Delete Selected Reports"
+    confirm_selected: "Permanently delete the selected reports?"
+    removed_count: "Reports deleted"
+    kept_count: "Reports not deleted"
+    large_total: "Saved reports use at least 1 GiB. Review them to free up space."
+    changed_before_removal: "The saved report changed. Review it again."
+    auto_index: "Automatic reports include folder totals and up to 1,000 largest files. Choose Save Report for the full list."
+    summary_saved: "The full list exceeds 512 MiB. Saved folder totals and up to 1,000 largest files."
+    auto_capacity: "Automatic report limit reached. Remove old automatic reports or save manually."
   }
 
   rewind: {
@@ -672,6 +693,7 @@ axondoc{
     registry_list_error: "The installed app registry list could not be read."
     unverified_app_folders: "Unverified App Folders"
     user_data: "User Data"
+    footprint_user_unavailable: "Reopen SpaceClarity as the signed-in user to scan app storage."
   }
 
   installs: {
@@ -723,6 +745,7 @@ axondoc{
     restart_requested: "Windows requested a restart. The comparison covers changes made so far."
     wait_for_setup: "Follow the installer prompts. SpaceClarity waits for setup to close."
     start_tracking: "Start Tracking"
+    setup_unobserved: "Setup started, but tracking could not be completed. No comparison was saved."
   }
 
   live_activity: {
@@ -803,7 +826,7 @@ axondoc{
   settings: {
     application: "Application"
     background_checks: "Background Checks"
-    session_only: "Changes last until you exit. Check that you can write to your account folder inside SpaceClarity’s Data folder."
+    session_only: "Changes last until you exit. Check that you can write to the SpaceClarity folder in %LOCALAPPDATA%."
     weekly_idle_check: "Check Caches Weekly While the Computer Is Idle"
     check_every: "Check Every"
     protect_error: "Could not protect files."
@@ -839,6 +862,11 @@ axondoc{
     light: "Light"
     dark: "Dark"
     windows_auto: "Windows (Auto)"
+    weekly_review_delayed: "Weekly cache review delayed. Will retry when idle."
+    auto_reports: "Automatic Reports"
+    auto_count: "Maximum number of reports"
+    auto_explanation: "Automatic saving pauses at this limit or 1 GiB. Existing reports stay in place. You can still save a report manually."
+    invalid_auto_count: "Choose a report limit between 1 and 500."
   }
 
   startup: {
@@ -919,6 +947,48 @@ axondoc{
     missing_local_folder: "Windows did not provide a usable local folder."
     windows_error: "Windows Error"
     protected_location: "Windows protects this location. Leave its permissions unchanged."
+    incomplete_import: "Some documents remain in the old Desktop folder. Check for conflicting or unreadable files."
+    incomplete_data_import: "Some documents remain in your old folder inside SpaceClarity’s Data folder. Check for conflicting or unreadable files."
+    data_permissions: "Rename the SpaceClarity folder in %LOCALAPPDATA%, reopen SpaceClarity and copy your files into the new folder. The old folder’s ownership and permissions were left unchanged."
+    bin_refresh: "The Recycle Bin changed. Reopen it and review your selection."
+    bin_identify: "Windows could not identify a Recycle Bin item."
+    bin_incomplete: "The Recycle Bin changed or Windows could not list every item. Close and reopen the row to refresh it."
+    cleanup_stopped: "Windows stopped the cleanup. Some items may have been deleted. Scan again."
+    recycle_unconfirmed: "Windows did not confirm that this item was recycled"
+    installer_local: "Choose a downloaded installer file without links."
+    installer_reselect: "Choose the installer again."
+    installer_changed: "The installer changed. Choose it again."
+    desktop_unavailable: "Could not open through the standard Windows desktop. Start Explorer or reopen SpaceClarity without administrator privileges."
+    local_path: "Expected a local absolute path"
+    path_invalid: "Unexpected path component"
+    shell_handle: "Windows returned no process handle"
+    command_exit: "Windows command exited with code {}"
+    elevation_unverified: "Windows could not verify whether SpaceClarity is running as an administrator. Try again."
+    elevation_incomplete: "Windows returned incomplete elevation information"
+    wrong_owner: "The current user does not own this folder or file."
+    data_not_private: "The data folder is not private to your account. Its permissions were left unchanged."
+    missing_policy: "Missing privacy policy"
+    regular_file: "Expected an ordinary file"
+    linked_file: "Linked or offline file"
+    invalid_name: "Invalid file name"
+    unverified_permissions: "Could not verify the new permissions"
+    install_location_missing: "Missing installation folder."
+    data_location_missing: "Missing installed data folder."
+    account_changed: "The current account changed. Reopen SpaceClarity."
+    document_changed: "Document changed while reading"
+    document_conflict: "Different document already exists"
+    old_data_changed: "Previous data directory changed"
+    document_too_large: "AXON document exceeds the supported file size"
+    invalid_scan_time: "Invalid scan time"
+    report_structure: "The scan report has an invalid structure."
+    axon_header: "Expected an AXON Next document beginning with axondoc."
+    axon_name: "Expected a text field name."
+    axon_date: "Invalid date or number."
+    unstable_identity: "Filesystem did not supply a stable file identifier"
+    observation_stopped: "The observation worker stopped unexpectedly."
+    measurement_unavailable: "No application locations could be measured."
+    invalid_installs: "Invalid installation history"
+    hibernation_stopped: "Hibernation command stopped unexpectedly"
   }
 
   labels: {

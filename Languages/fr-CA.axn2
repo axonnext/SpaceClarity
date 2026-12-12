@@ -171,6 +171,10 @@ axondoc{
     view_results: "Voir les résultats"
     we_found: "Nous avons trouvé"
     your_call: "À vous de choisir"
+    partial_account: "Impossible de vérifier certains dossiers du compte. Les résultats incomplets n’ont pas été enregistrés. Rouvrez SpaceClarity et relancez l’analyse."
+    account_unavailable: "Impossible de vérifier votre compte Windows. Rouvrez SpaceClarity et relancez l’analyse."
+    read_only_excluded: "Les dossiers résiduels contenant des éléments en lecture seule ont été exclus."
+    unsupported_drives: "Le nettoyage nécessite des identifiants de fichiers stables. Lecteurs exclus : {}"
   }
 
   cleanup: {
@@ -222,6 +226,8 @@ axondoc{
     this_cannot_be_undone: "Cette action est irréversible."
     review_system_action: "Vérifiez cette action dans l’application ou les paramètres de Windows."
     rescan_ineligible: "{} n’est plus admissible. Relancez l’analyse."
+    app_running: "Cette application est ouverte. Fermez-la avant le nettoyage."
+    read_only_kept: "Les dossiers en lecture seule ont été conservés."
   }
 
   results: {
@@ -277,6 +283,8 @@ axondoc{
     uncheck_to_keep: "Décochez les éléments à conserver. Les éléments cochés seront supprimés définitivement."
     kept_downloads: "Les éléments décochés et les téléchargements récemment mis à la Corbeille y resteront."
     kept_files: "Les éléments décochés et les fichiers récemment mis à la Corbeille y resteront."
+    checked_only: "Seuls les éléments cochés seront supprimés définitivement."
+    added_since_scan: "Ajouté depuis l’analyse"
   }
 
   categories: {
@@ -531,6 +539,19 @@ axondoc{
     view_as_text: "Voir en texte brut"
     view_reports: "Voir les rapports"
     choose_scan_report: "Choisissez un rapport d’analyse AXON Next enregistré par SpaceClarity."
+    delete_report: "Supprimer le rapport"
+    confirm_delete: "Supprimer définitivement ce rapport enregistré?"
+    delete_failed: "Impossible de supprimer le rapport enregistré."
+    report_deleted: "Rapport supprimé."
+    delete_selected: "Supprimer les rapports sélectionnés"
+    confirm_selected: "Supprimer définitivement les rapports sélectionnés?"
+    removed_count: "Rapports supprimés"
+    kept_count: "Rapports non supprimés"
+    large_total: "Les rapports enregistrés occupent au moins 1 Gio. Examinez-les pour libérer de l’espace."
+    changed_before_removal: "Le rapport enregistré a changé. Vérifiez-le de nouveau."
+    auto_index: "Les rapports automatiques incluent les totaux des dossiers et jusqu’à 1 000 des plus gros fichiers. Sélectionnez Enregistrer le rapport pour obtenir la liste complète."
+    summary_saved: "La liste complète dépasse 512 Mio. Les totaux des dossiers et jusqu’à 1 000 des plus gros fichiers ont été enregistrés."
+    auto_capacity: "Limite de rapports automatiques atteinte. Supprimez d’anciens rapports automatiques ou enregistrez le rapport manuellement."
   }
 
   rewind: {
@@ -683,6 +704,7 @@ axondoc{
     registry_list_error: "Impossible de lire la liste des applications installées dans le registre."
     unverified_app_folders: "Dossiers d’applications non vérifiés"
     user_data: "Données utilisateur"
+    footprint_user_unavailable: "Rouvrez SpaceClarity avec le compte connecté pour analyser l’espace utilisé par les applications."
   }
 
   installs: {
@@ -721,7 +743,7 @@ axondoc{
     setup_cancelled: "L’installation a été annulée. Aucune comparaison n’a été enregistrée."
     size_after: "Taille après"
     size_before: "Taille avant"
-    start_description: "« Démarrer le suivi » enregistre les mesures initiales, puis lance automatiquement le programme d’installation choisi."
+    start_description: "« Démarrer le suivi » enregistre les mesures initiales, puis lance automatiquement le programme d’installation choisi."
     history_limit: "Les 12 dernières comparaisons sont enregistrées localement dans installations.axn2."
     comparable_size_description: "La variation de taille tient compte des fichiers comparables. Les modifications peuvent laisser le total inchangé."
     changed_folder_limit: "Seuls les 160 premiers dossiers modifiés figurent dans le tableau."
@@ -734,6 +756,7 @@ axondoc{
     restart_requested: "Windows a demandé un redémarrage. La comparaison porte sur les changements effectués jusqu’ici."
     wait_for_setup: "Suivez les instructions du programme d’installation. SpaceClarity attend sa fermeture."
     start_tracking: "Démarrer le suivi"
+    setup_unobserved: "L’installation a démarré, mais le suivi a été interrompu. Aucune comparaison n’a été enregistrée."
   }
 
   live_activity: {
@@ -814,7 +837,7 @@ axondoc{
   settings: {
     application: "Application"
     background_checks: "Vérifications en arrière-plan"
-    session_only: "Les modifications sont perdues à la fermeture. Vérifiez que vous pouvez écrire dans le dossier de votre compte, dans le dossier Data de SpaceClarity."
+    session_only: "Les modifications sont perdues à la fermeture. Vérifiez que vous pouvez écrire dans le dossier SpaceClarity de %LOCALAPPDATA%."
     weekly_idle_check: "Vérifier les caches chaque semaine si le PC est inactif"
     check_every: "Fréquence"
     protect_error: "Impossible de protéger les fichiers."
@@ -850,6 +873,11 @@ axondoc{
     light: "Clair"
     dark: "Sombre"
     windows_auto: "Windows (auto)"
+    weekly_review_delayed: "Vérification hebdomadaire du cache reportée. Reprise lorsque le PC sera inactif."
+    auto_reports: "Rapports automatiques"
+    auto_count: "Nombre maximal de rapports"
+    auto_explanation: "L’enregistrement automatique s’interrompt dès que cette limite ou 1 Gio est atteint. Les rapports existants sont conservés. Vous pouvez toujours enregistrer un rapport manuellement."
+    invalid_auto_count: "Choisissez une limite de 1 à 500 rapports."
   }
 
   startup: {
@@ -930,6 +958,48 @@ axondoc{
     missing_local_folder: "Windows n’a fourni aucun dossier local utilisable."
     windows_error: "Erreur Windows"
     protected_location: "Windows protège cet emplacement. Laissez ses autorisations telles quelles."
+    incomplete_import: "Certains documents sont restés dans l’ancien dossier du Bureau. Vérifiez si des fichiers portent le même nom ou sont illisibles."
+    incomplete_data_import: "Certains documents sont restés dans l’ancien dossier de votre compte, dans le dossier Data de SpaceClarity. Vérifiez si des fichiers portent le même nom ou sont illisibles."
+    data_permissions: "Renommez le dossier SpaceClarity de %LOCALAPPDATA%, rouvrez SpaceClarity, puis copiez vos fichiers dans le nouveau dossier. Le propriétaire et les autorisations de l’ancien dossier n’ont pas changé."
+    bin_refresh: "La Corbeille a changé. Rouvrez-la et vérifiez votre sélection."
+    bin_identify: "Windows n’a pas pu identifier un élément de la Corbeille."
+    bin_incomplete: "La Corbeille a changé ou Windows n’a pas pu afficher tous les éléments. Refermez puis rouvrez la ligne pour l’actualiser."
+    cleanup_stopped: "Windows a arrêté le nettoyage. Des éléments ont peut-être été supprimés. Relancez l’analyse."
+    recycle_unconfirmed: "Windows n’a pas confirmé l’envoi de cet élément à la Corbeille"
+    installer_local: "Choisissez un programme d’installation téléchargé sans lien de fichier."
+    installer_reselect: "Sélectionnez de nouveau le programme d’installation."
+    installer_changed: "Le programme d’installation a changé. Sélectionnez-le de nouveau."
+    desktop_unavailable: "Impossible d’ouvrir l’élément depuis le bureau Windows standard. Démarrez l’Explorateur ou rouvrez SpaceClarity sans privilèges d’administrateur."
+    local_path: "Un chemin absolu local est requis"
+    path_invalid: "Élément de chemin inattendu"
+    shell_handle: "Windows n’a fourni aucun identificateur de processus utilisable"
+    command_exit: "La commande Windows s’est terminée avec le code {}"
+    elevation_unverified: "Windows n’a pas pu vérifier si SpaceClarity s’exécute en tant qu’administrateur. Réessayez."
+    elevation_incomplete: "Windows a fourni des renseignements incomplets sur l’élévation des privilèges"
+    wrong_owner: "Ce dossier ou fichier n’appartient pas à l’utilisateur actuel."
+    data_not_private: "L’accès au dossier de données n’est pas réservé à votre compte. Les autorisations sont demeurées inchangées."
+    missing_policy: "Règles de confidentialité manquantes"
+    regular_file: "Un fichier ordinaire est requis"
+    linked_file: "Fichier lié ou hors connexion"
+    invalid_name: "Nom de fichier non valide"
+    unverified_permissions: "Impossible de vérifier les nouvelles autorisations"
+    install_location_missing: "Dossier d’installation introuvable."
+    data_location_missing: "Le dossier de données de l’installation est introuvable."
+    account_changed: "Le compte actif a changé. Rouvrez SpaceClarity."
+    document_changed: "Le document a changé pendant la lecture"
+    document_conflict: "Un document différent existe déjà"
+    old_data_changed: "L’ancien dossier de données a changé"
+    document_too_large: "Le document AXON dépasse la taille de fichier acceptée"
+    invalid_scan_time: "Heure d’analyse non valide"
+    report_structure: "La structure du rapport d’analyse est incorrecte."
+    axon_header: "Un document AXON Next commençant par axondoc est requis."
+    axon_name: "Un nom de champ textuel est requis."
+    axon_date: "Date ou nombre non valide."
+    unstable_identity: "Le système de fichiers n’a pas fourni d’identifiant de fichier stable"
+    observation_stopped: "Le suivi s’est arrêté de façon inattendue."
+    measurement_unavailable: "Aucun dossier d’application n’a pu être mesuré."
+    invalid_installs: "Historique d’installation non valide"
+    hibernation_stopped: "La commande de mise en veille prolongée s’est arrêtée de façon inattendue"
   }
 
   labels: {

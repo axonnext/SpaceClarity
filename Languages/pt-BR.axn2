@@ -169,6 +169,10 @@ axondoc{
     view_results: "Ver resultados"
     we_found: "Encontramos"
     your_call: "Você decide"
+    partial_account: "Não foi possível verificar algumas pastas da conta. Os resultados incompletos não foram salvos. Reabra o SpaceClarity e repita a análise."
+    account_unavailable: "Não foi possível verificar sua conta do Windows. Reabra o SpaceClarity e repita a análise."
+    read_only_excluded: "Pastas residuais com itens somente leitura foram excluídas da análise."
+    unsupported_drives: "A limpeza exige identificadores de arquivo estáveis. Unidades excluídas da análise: {}"
   }
 
   cleanup: {
@@ -220,6 +224,8 @@ axondoc{
     this_cannot_be_undone: "Esta ação não pode ser desfeita."
     review_system_action: "Revise essa ação no aplicativo ou nas Configurações do Windows."
     rescan_ineligible: "{} já não atende aos critérios de limpeza. Faça uma nova verificação."
+    app_running: "Este aplicativo está em execução. Feche-o antes da limpeza."
+    read_only_kept: "As pastas somente leitura foram mantidas."
   }
 
   results: {
@@ -275,6 +281,8 @@ axondoc{
     uncheck_to_keep: "Desmarque o que deseja manter. Os itens marcados serão excluídos permanentemente."
     kept_downloads: "Os itens desmarcados e os downloads recém-enviados para a Lixeira ficarão nela."
     kept_files: "Os itens desmarcados e os arquivos recém-enviados para a Lixeira ficarão nela."
+    checked_only: "Apenas os itens marcados serão excluídos permanentemente."
+    added_since_scan: "Adicionado após a verificação"
   }
 
   categories: {
@@ -529,6 +537,19 @@ axondoc{
     view_as_text: "Ver como texto"
     view_reports: "Ver relatórios"
     choose_scan_report: "Escolha um relatório de verificação AXON Next salvo pelo SpaceClarity."
+    delete_report: "Excluir relatório"
+    confirm_delete: "Excluir permanentemente este relatório salvo?"
+    delete_failed: "Não foi possível excluir o relatório salvo."
+    report_deleted: "Relatório excluído."
+    delete_selected: "Excluir relatórios selecionados"
+    confirm_selected: "Excluir permanentemente os relatórios selecionados?"
+    removed_count: "Relatórios excluídos"
+    kept_count: "Relatórios não excluídos"
+    large_total: "Os relatórios salvos ocupam pelo menos 1 GiB. Revise-os para liberar espaço."
+    changed_before_removal: "O relatório salvo mudou. Revise-o novamente."
+    auto_index: "Os relatórios automáticos incluem os totais das pastas e até os 1.000 maiores arquivos. Escolha Salvar relatório para obter a lista completa."
+    summary_saved: "A lista completa excede 512 MiB. Foram salvos os totais das pastas e até os 1.000 maiores arquivos."
+    auto_capacity: "Limite de relatórios automáticos atingido. Remova relatórios automáticos antigos ou salve manualmente."
   }
 
   rewind: {
@@ -681,6 +702,7 @@ axondoc{
     registry_list_error: "Não foi possível ler a lista de aplicativos instalados no Registro."
     unverified_app_folders: "Pastas de aplicações não verificadas"
     user_data: "Dados do usuário"
+    footprint_user_unavailable: "Reabra o SpaceClarity com a conta conectada para analisar o espaço usado pelos aplicativos."
   }
 
   installs: {
@@ -732,6 +754,7 @@ axondoc{
     restart_requested: "O Windows solicitou uma reinicialização. A comparação inclui as alterações feitas até agora."
     wait_for_setup: "Siga as instruções do instalador. O SpaceClarity aguardará o fechamento do instalador."
     start_tracking: "Iniciar rastreamento"
+    setup_unobserved: "A instalação começou, mas o acompanhamento foi interrompido. Nenhuma comparação foi salva."
   }
 
   live_activity: {
@@ -812,7 +835,7 @@ axondoc{
   settings: {
     application: "Aplicativo"
     background_checks: "Verificações em segundo plano"
-    session_only: "As alterações valem até você sair. Verifique se você pode gravar na pasta da sua conta dentro da pasta Data do SpaceClarity."
+    session_only: "As alterações valem até você sair. Verifique se você pode gravar na pasta SpaceClarity em %LOCALAPPDATA%."
     weekly_idle_check: "Verificar os caches semanalmente quando o computador estiver ocioso"
     check_every: "Verificar a cada"
     protect_error: "Não foi possível proteger os arquivos."
@@ -848,6 +871,11 @@ axondoc{
     light: "Claro"
     dark: "Escuro"
     windows_auto: "Windows (Auto)"
+    weekly_review_delayed: "Revisão semanal de cache adiada. Nova tentativa quando o computador estiver ocioso."
+    auto_reports: "Relatórios automáticos"
+    auto_count: "Número máximo de relatórios"
+    auto_explanation: "O salvamento automático é pausado ao atingir este limite ou 1 GiB. Os relatórios existentes são mantidos. Você ainda pode salvar relatórios manualmente."
+    invalid_auto_count: "Escolha um limite de 1 a 500 relatórios."
   }
 
   startup: {
@@ -928,6 +956,48 @@ axondoc{
     missing_local_folder: "O Windows não forneceu uma pasta local utilizável."
     windows_error: "Erro do Windows"
     protected_location: "O Windows protege este local. Mantenha as permissões atuais."
+    incomplete_import: "Alguns documentos ficaram na pasta antiga da área de trabalho. Verifique se há arquivos com nomes conflitantes ou ilegíveis."
+    incomplete_data_import: "Alguns documentos ficaram na pasta antiga da sua conta, dentro da pasta Data do SpaceClarity. Verifique se há arquivos com nomes conflitantes ou ilegíveis."
+    data_permissions: "Renomeie a pasta SpaceClarity em %LOCALAPPDATA%, abra o SpaceClarity de novo e copie seus arquivos para a nova pasta. O proprietário e as permissões da pasta antiga não foram alterados."
+    bin_refresh: "A Lixeira mudou. Abra-a novamente e confira sua seleção."
+    bin_identify: "O Windows não conseguiu identificar um item da Lixeira."
+    bin_incomplete: "A Lixeira mudou ou o Windows não conseguiu listar todos os itens. Recolha e expanda a linha para atualizá-la."
+    cleanup_stopped: "O Windows interrompeu a limpeza. Alguns itens podem ter sido excluídos. Execute outra análise."
+    recycle_unconfirmed: "O Windows não confirmou o envio do item para a Lixeira"
+    installer_local: "Escolha um instalador baixado sem vínculos de arquivo."
+    installer_reselect: "Escolha o instalador novamente."
+    installer_changed: "O instalador mudou. Selecione-o novamente."
+    desktop_unavailable: "Não foi possível abrir pela área de trabalho padrão do Windows. Inicie o Explorador de Arquivos ou reabra o SpaceClarity sem privilégios de administrador."
+    local_path: "É necessário um caminho local absoluto"
+    path_invalid: "Componente de caminho inesperado"
+    shell_handle: "O Windows não retornou um identificador de processo utilizável"
+    command_exit: "O comando do Windows foi encerrado com o código {}"
+    elevation_unverified: "O Windows não conseguiu verificar se o SpaceClarity está sendo executado como administrador. Tente novamente."
+    elevation_incomplete: "O Windows retornou informações incompletas sobre elevação de privilégios"
+    wrong_owner: "A pasta ou o arquivo não pertence ao usuário atual."
+    data_not_private: "O acesso à pasta de dados não é exclusivo da sua conta. As permissões foram mantidas."
+    missing_policy: "Política de privacidade ausente"
+    regular_file: "É necessário um arquivo comum"
+    linked_file: "Arquivo vinculado ou offline"
+    invalid_name: "Nome de arquivo inválido"
+    unverified_permissions: "Não foi possível verificar as novas permissões"
+    install_location_missing: "Pasta de instalação não encontrada."
+    data_location_missing: "Pasta de dados da instalação não encontrada."
+    account_changed: "A conta atual mudou. Reabra o SpaceClarity."
+    document_changed: "O documento mudou durante a leitura"
+    document_conflict: "Já existe outro documento"
+    old_data_changed: "A pasta de dados anterior mudou"
+    document_too_large: "O documento AXON excede o tamanho de arquivo permitido"
+    invalid_scan_time: "Horário da análise inválido"
+    report_structure: "A estrutura do relatório de análise é inválida."
+    axon_header: "É necessário um documento AXON Next iniciado por axondoc."
+    axon_name: "É necessário um nome de campo em texto."
+    axon_date: "Data ou número inválido."
+    unstable_identity: "O sistema de arquivos não forneceu um identificador de arquivo estável"
+    observation_stopped: "O acompanhamento foi interrompido inesperadamente."
+    measurement_unavailable: "Não foi possível medir nenhum local de aplicativo."
+    invalid_installs: "Histórico de instalações inválido"
+    hibernation_stopped: "O comando de hibernação foi interrompido inesperadamente"
   }
 
   labels: {

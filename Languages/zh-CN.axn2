@@ -160,6 +160,10 @@ axondoc{
     view_results: "查看结果"
     we_found: "已找到"
     your_call: "由你决定"
+    partial_account: "部分账户文件夹无法验证。结果不完整，未保存。请重新打开 SpaceClarity 并再次扫描。"
+    account_unavailable: "无法验证你的 Windows 账户。请重新打开 SpaceClarity 并再次扫描。"
+    read_only_excluded: "已跳过含有只读项目的残留文件夹。"
+    unsupported_drives: "清理需要稳定的文件标识符。已跳过的驱动器：{}"
   }
 
   cleanup: {
@@ -211,6 +215,8 @@ axondoc{
     this_cannot_be_undone: "此操作无法撤销。"
     review_system_action: "请在应用或 Windows 设置中查看此操作。"
     rescan_ineligible: "{} 已不再符合清理条件，请重新扫描。"
+    app_running: "此应用正在运行。请先关闭它再清理。"
+    read_only_kept: "已保留只读文件夹。"
   }
 
   results: {
@@ -266,6 +272,8 @@ axondoc{
     uncheck_to_keep: "请取消勾选要保留的项目。勾选的项目将被永久删除。"
     kept_downloads: "未勾选的项目和新移入回收站的下载文件将保留在回收站中。"
     kept_files: "未勾选的项目和新移入回收站的文件将保留在回收站中。"
+    checked_only: "只有勾选的项目才会被永久删除。"
+    added_since_scan: "扫描后新增"
   }
 
   categories: {
@@ -520,6 +528,19 @@ axondoc{
     view_as_text: "以文本查看"
     view_reports: "查看报告"
     choose_scan_report: "请选择由 SpaceClarity 保存的 AXON Next 扫描报告。"
+    delete_report: "删除报告"
+    confirm_delete: "永久删除这份已保存的报告？"
+    delete_failed: "无法删除已保存的报告。"
+    report_deleted: "报告已删除。"
+    delete_selected: "删除所选报告"
+    confirm_selected: "要永久删除所选报告吗？"
+    removed_count: "已删除的报告"
+    kept_count: "未删除的报告"
+    large_total: "已保存的报告占用至少 1 GiB。请查看这些报告以释放空间。"
+    changed_before_removal: "已保存的报告已更改。请重新检查。"
+    auto_index: "自动报告包含文件夹汇总和最多 1,000 个最大的文件。选择“保存报告”可获取完整列表。"
+    summary_saved: "完整列表超过 512 MiB。已保存文件夹汇总和最多 1,000 个最大的文件。"
+    auto_capacity: "已达到自动报告上限。请删除旧的自动报告或手动保存。"
   }
 
   rewind: {
@@ -672,6 +693,7 @@ axondoc{
     registry_list_error: "无法读取注册表中的已安装应用列表。"
     unverified_app_folders: "未经验证的应用文件夹"
     user_data: "用户数据"
+    footprint_user_unavailable: "请以当前登录用户的身份重新打开 SpaceClarity，扫描应用占用的空间。"
   }
 
   installs: {
@@ -723,6 +745,7 @@ axondoc{
     restart_requested: "Windows 请求重启。比较结果仅包括目前为止的更改。"
     wait_for_setup: "请按照安装程序的提示操作。SpaceClarity 会等待安装程序关闭。"
     start_tracking: "开始跟踪"
+    setup_unobserved: "安装已开始，但未能完成跟踪。未保存比较结果。"
   }
 
   live_activity: {
@@ -803,7 +826,7 @@ axondoc{
   settings: {
     application: "应用程序"
     background_checks: "后台检查"
-    session_only: "更改仅在退出前有效。请确认你有权限写入 SpaceClarity 的 Data 文件夹中属于你的账户的子文件夹。"
+    session_only: "更改仅在退出前有效。请确认你有权限写入 %LOCALAPPDATA% 中的 SpaceClarity 文件夹。"
     weekly_idle_check: "每周在电脑空闲时检查缓存"
     check_every: "检查间隔"
     protect_error: "无法保护文件。"
@@ -839,6 +862,11 @@ axondoc{
     light: "浅色"
     dark: "深色"
     windows_auto: "Windows（自动）"
+    weekly_review_delayed: "每周缓存检查已推迟，将在电脑空闲时重试。"
+    auto_reports: "自动报告"
+    auto_count: "报告数量上限"
+    auto_explanation: "达到此数量上限或 1 GiB 时会暂停自动保存。现有报告不会被删除，您仍可手动保存报告。"
+    invalid_auto_count: "请选择 1 到 500 之间的报告上限。"
   }
 
   startup: {
@@ -919,6 +947,48 @@ axondoc{
     missing_local_folder: "Windows 未提供可用的本地文件夹。"
     windows_error: "Windows 错误"
     protected_location: "Windows 会保护此位置。请勿更改其权限。"
+    incomplete_import: "部分文档仍在桌面上的旧文件夹中。请检查是否存在同名或无法读取的文件。"
+    incomplete_data_import: "部分文档仍留在 SpaceClarity 的 Data 文件夹中你账户的旧文件夹里。请检查是否存在同名或无法读取的文件。"
+    data_permissions: "请重命名 %LOCALAPPDATA% 中的 SpaceClarity 文件夹，重新打开 SpaceClarity，然后将你的文件复制到新文件夹中。旧文件夹的所有者和权限未更改。"
+    bin_refresh: "回收站内容已更改。请重新打开并核对所选项。"
+    bin_identify: "Windows 无法识别回收站中的某个项目。"
+    bin_incomplete: "回收站已更改，或 Windows 未能列出所有项目。请收起后重新展开该行以刷新。"
+    cleanup_stopped: "Windows 已停止清理。某些项目可能已被删除。请重新扫描。"
+    recycle_unconfirmed: "Windows 未确认此项目已移入回收站"
+    installer_local: "请选择已下载且不含链接的安装程序文件。"
+    installer_reselect: "请重新选择安装程序。"
+    installer_changed: "安装程序已更改。请重新选择。"
+    desktop_unavailable: "无法通过普通 Windows 桌面打开。请启动资源管理器，或以非管理员身份重新打开 SpaceClarity。"
+    local_path: "需要本地绝对路径"
+    path_invalid: "路径中有意外的部分"
+    shell_handle: "Windows 未返回进程句柄"
+    command_exit: "Windows 命令退出，代码为 {}"
+    elevation_unverified: "Windows 无法确认 SpaceClarity 是否以管理员身份运行。请重试。"
+    elevation_incomplete: "Windows 返回的权限提升信息不完整"
+    wrong_owner: "当前用户不是此文件夹或文件的所有者。"
+    data_not_private: "数据文件夹并非仅供你的账户使用。权限保持不变。"
+    missing_policy: "缺少隐私策略"
+    regular_file: "需要普通文件"
+    linked_file: "文件存在链接或处于脱机状态"
+    invalid_name: "文件名无效"
+    unverified_permissions: "无法验证新权限"
+    install_location_missing: "找不到安装文件夹。"
+    data_location_missing: "找不到已安装程序的数据文件夹。"
+    account_changed: "当前账户已更改。请重新打开 SpaceClarity。"
+    document_changed: "文档在读取过程中已更改"
+    document_conflict: "已存在另一个文档"
+    old_data_changed: "原数据目录已更改"
+    document_too_large: "AXON 文档超出支持的文件大小"
+    invalid_scan_time: "扫描时间无效"
+    report_structure: "扫描报告结构无效。"
+    axon_header: "需要以 axondoc 开头的 AXON Next 文档。"
+    axon_name: "字段名必须为文本。"
+    axon_date: "日期或数字无效。"
+    unstable_identity: "文件系统未提供稳定的文件标识符"
+    observation_stopped: "跟踪进程意外停止。"
+    measurement_unavailable: "无法测量任何应用位置的大小。"
+    invalid_installs: "安装历史记录无效"
+    hibernation_stopped: "休眠命令意外停止"
   }
 
   labels: {
