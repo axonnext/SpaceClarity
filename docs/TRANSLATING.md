@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Language files](../Languages) · [Illustrated offline tutorial](../Languages/SpaceClarity-Translation-Guide.html)
 
-You can translate a single button and see the result on the next launch. The application reads the installed `Languages` folder, normally at `%ProgramFiles%\SpaceClarity\Languages`. Edit a working copy outside Program Files. Copy it into the installed Languages folder with administrator permission when you are ready to test. Keep your working copy as a backup for upgrades. If you built SpaceClarity from source, that folder is normally `target\release\Languages`. A change to the copy in the repository only appears after you copy the updated translation into the build’s `Languages` folder.
+You can translate a single button and see the result on the next launch. The application reads the installed `Languages` folder, normally at `%ProgramFiles%\SpaceClarity\Languages`. Edit a working copy outside Program Files. Copy it into the installed Languages folder with administrator permission when you are ready to test. Keep your working copy as a backup for upgrades. If you are building SpaceClarity from source, follow [Build from source](../README.md#build-from-source) and run Setup before testing translations on Windows. Cargo alone does not install the six dictionaries or prepare the private data folders. Copy your updated dictionary into the installed `Languages` folder, then fully exit and reopen the installed application.
 
 ## Try a German translation
 
@@ -53,6 +53,12 @@ For an unusable entry, SpaceClarity checks the editable English file and then it
 
 ## Including a language in a release
 
-A translator can test a new language locally without a rebuild. To ship it with the Windows installer, add it to the repository’s [Languages folder](../Languages) and to the language payload in the [installer sources](../installer). Update any corresponding file list and count used in the [Windows checks](../.github/workflows/windows.yml).
+A translator can test a new language locally without a rebuild. To ship it with the Windows installer, add it to the repository’s [Languages folder](../Languages) and to `ResourceFiles` in [SpaceClarity.nsi](../installer/SpaceClarity.nsi), the list that Setup installs and the uninstaller removes. Add the file name to these lists too:
+
+* `BUILT_IN` in [setup_guard.rs](../installer/setup_guard.rs), so that reinstalling never overwrites a user’s own file with that name;
+* `$languageFiles` in [windows.yml](../.github/workflows/windows.yml), [sign-windows.yml](../.github/workflows/sign-windows.yml), [extract-installer-payload.ps1](../.github/workflows/extract-installer-payload.ps1), [verify-release.ps1](../.github/workflows/verify-release.ps1) and [check-release-inputs.ps1](../tests/check-release-inputs.ps1);
+* `$assets` in [test-installer.ps1](../.github/workflows/test-installer.ps1).
+
+The Windows workflow compares every list with `ResourceFiles` and stops if one differs. Messages such as “Expected six language files and the translation guide” state the number of bundled languages. Update that number in `verify-release.ps1`, `sign-windows.yml` and `check-release-inputs.ps1`.
 
 For the illustrated walkthrough, open `Languages\SpaceClarity-Translation-Guide.html` in your browser after downloading the project. The page includes the German practice file and works offline.

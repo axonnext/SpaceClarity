@@ -18,6 +18,8 @@ Start a scan, watch the categories finish and review the totals before opening t
 | --- | --- |
 | [![Scan in progress with completed categories and the current check highlighted.](02-scanning.png)](02-scanning.png) | [![Scan Complete shows final totals and a View Results button.](02b-scan-complete.png)](02b-scan-complete.png) |
 
+[![A partial scan identifies unavailable locations. Its results are excluded from saved reports.](02c-partial.png)](02c-partial.png)
+
 [Back to top](#spaceclarity-screenshots)
 
 ## Cleanup
@@ -74,11 +76,13 @@ The bundled report contains fictional cleanup findings and a drive map. You can 
 
 | Saved report location | Standalone viewer |
 | --- | --- |
-| [![Report Saved shows a Disk Atlas report under the demo account’s SID in the installation’s Data folder.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
+| [![Report Saved shows a Disk Atlas report in the demo account’s AppData\Local\SpaceClarity folder.](05e-report-saved.png)](05e-report-saved.png) | [![View Reports showing the bundled scan in Plain Text in a separate window.](sample-report.png)](sample-report.png) |
 
 | Scan report | Settings document |
 | --- | --- |
 | [![View Reports showing the Document tab for a demo scan. The Open Report button is disabled in a demo session.](09-scan-reports.png)](09-scan-reports.png) | [![View Reports showing the contents of settings.axn2 without markup.](09b-document.png)](09b-document.png) |
+
+[![Saved Reports shows the space used by each report and the files selected for removal.](09c-saved-reports.png)](09c-saved-reports.png)
 
 [Back to top](#spaceclarity-screenshots)
 
@@ -132,10 +136,12 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | Protect existing files | Session-only settings |
 | --- | --- |
-| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to your account folder inside SpaceClarity’s Data folder.](10b-settings-session.png)](10b-settings-session.png) |
+| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to the SpaceClarity folder in %LOCALAPPDATA%.](10b-settings-session.png)](10b-settings-session.png) |
+
+[![Settings indicates that the weekly cache check will retry when the computer is idle.](10c-weekly-delayed.png)](10c-weekly-delayed.png)
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.14.6 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.14.6, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.14.9 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.14.9, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
