@@ -3,7 +3,9 @@
 mod bin;
 use super::{CleanupData, CleanupRow, ConfirmRow, MainWindow};
 use crate::Core::localise::diagnostic;
-use crate::Core::{catalog::Action, engine::Finding, format_bytes, localise::t, platform};
+use crate::Core::{
+    catalog::Action, engine::Finding, format_bytes, localise::t, platform, spacemap::safe_display,
+};
 use slint::{ComponentHandle, Image, Model, VecModel};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
 
@@ -148,7 +150,7 @@ fn clears_launcher_profile(f: &Finding) -> bool {
 }
 
 fn item_title(f: &Finding) -> slint::SharedString {
-    let name = t(&f.rule.label);
+    let name = f.rule.display_label();
     if f.rule.running {
         format!(
             "{name} · {}",
@@ -160,6 +162,11 @@ fn item_title(f: &Finding) -> slint::SharedString {
     }
 }
 
+// For display only. Every operation uses the finding's original path.
+fn display_path(f: &Finding) -> String {
+    safe_display(&f.rule.path.to_string_lossy())
+}
+
 fn detail(f: &Finding) -> slint::SharedString {
     if f.rule.action == Action::RecycleBin {
         format!("{} {} · {}", t("Items selected"), f.files, t("All drives")).into()
@@ -168,7 +175,7 @@ fn detail(f: &Finding) -> slint::SharedString {
             "{} · {} · {}",
             t("This folder may still be in use."),
             t(&f.rule.detail),
-            f.rule.path.display()
+            display_path(f)
         )
         .into()
     } else if f.rule.path.as_os_str().is_empty() {
@@ -179,9 +186,9 @@ fn detail(f: &Finding) -> slint::SharedString {
         || f.rule.action.windows_cleanup())
         && !matches!(f.rule.detail.as_str(), "" | "Permanently delete")
     {
-        format!("{} · {}", t(&f.rule.detail), f.rule.path.display()).into()
+        format!("{} · {}", t(&f.rule.detail), display_path(f)).into()
     } else {
-        f.rule.path.to_string_lossy().as_ref().into()
+        display_path(f).into()
     }
 }
 
@@ -433,6 +440,15 @@ impl CleanupState {
 
     fn bin_caption(&self, id: usize) -> slint::SharedString {
         let f = &self.findings[id];
+        // Not an empty bin. Opening the section lists it again.
+        if !f.bin_listed() {
+            return format!(
+                "{} {}",
+                t("Could not list the Recycle Bin."),
+                t("Open this section to try again.")
+            )
+            .into();
+        }
         let n = self.bin_choice.borrow().count;
         format!(
             "{} {}/{} · {}",
@@ -1061,6 +1077,65 @@ mod tests {
     }
 
     #[test]
+    fn found_names_are_shown_as_written_and_cleanup_keeps_the_real_paths() {
+        // Interface text that English already shows differently.
+        let key = "Scan my PC";
+        assert_ne!(t(key), key);
+        let findings = crate::Core::demo::findings();
+        let found = |pick: fn(Action) -> bool| {
+            findings
+                .iter()
+                .find(|f| pick(f.rule.action))
+                .unwrap()
+                .clone()
+        };
+        for pick in [
+            (|a| a == Action::Installer) as fn(Action) -> bool,
+            |a| a == Action::LargeDownload,
+            |a| a == Action::Leftover,
+            |a| matches!(a, Action::Steam(_)),
+        ] {
+            let mut f = found(pick);
+            f.rule.label = key.into();
+            assert_eq!(item_title(&f), key);
+        }
+        // Interface labels are still translated.
+        let mut cache = found(|a| a == Action::Cache);
+        cache.rule.label = key.into();
+        assert_eq!(item_title(&cache), t(key));
+        // Names that differ only in an invisible character look alike but
+        // stay separate, and each keeps its own path for the cleanup.
+        let mut rows = Vec::new();
+        for name in ["notes\u{200e}.zip", "notes\u{200f}.zip", "notes\u{202e}piz.exe"] {
+            let mut f = found(|a| a == Action::LargeDownload);
+            f.rule.label = name.into();
+            f.rule.path = format!(r"C:\Users\Demo\Downloads\{name}").into();
+            f.rule.id = format!("Large downloads/{}", f.rule.path.to_string_lossy());
+            rows.push(f);
+        }
+        assert_eq!(item_title(&rows[0]), "notes\u{fffd}.zip");
+        assert_eq!(item_title(&rows[0]), item_title(&rows[1]));
+        assert_eq!(item_title(&rows[2]), "notes\u{fffd}piz.exe");
+        for f in &rows {
+            let text = detail(f);
+            assert!(!text.contains(['\u{200e}', '\u{200f}', '\u{202e}']), "{text}");
+            assert!(text.ends_with(&safe_display(&f.rule.path.to_string_lossy())));
+        }
+        let mut state = CleanupState::new(false);
+        state.initialise_selection(rows.clone(), false);
+        assert_eq!((state.groups.len(), state.groups[0].ids.len()), (1, 3));
+        state.expanded = Some(0);
+        for id in 0..3 {
+            assert!(state.change(0, id));
+        }
+        let mut chosen: Vec<_> = state.selected().iter().map(|f| f.rule.path.clone()).collect();
+        chosen.sort();
+        let mut expected: Vec<_> = rows.iter().map(|f| f.rule.path.clone()).collect();
+        expected.sort();
+        assert_eq!(chosen, expected);
+    }
+
+    #[test]
     fn steam_review_shows_play_history_alongside_the_installation_path() {
         let mut f = crate::Core::demo::findings()
             .into_iter()
@@ -1082,7 +1157,7 @@ mod tests {
     fn personal_items_show_scan_age_and_path_in_review() {
         let findings = crate::Core::demo::findings();
         for (action, age) in [
-            (Action::Installer, "Downloaded 46 days ago."),
+            (Action::Installer, "Added or changed 46 days ago."),
             (Action::LargeDownload, "Untouched for 62 days."),
             (
                 Action::Leftover,

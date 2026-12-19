@@ -267,7 +267,7 @@ fn ratio(n: u64, d: u64) -> f32 {
     (n as f64 / d.max(1) as f64).min(1.0) as f32
 }
 fn files(n: u64) -> String {
-    format!("{} {}", n, t("files"))
+    crate::Core::localise::file_count(n)
 }
 
 pub(super) fn bind(w: &MainWindow, state: Shared<FootprintState>) {

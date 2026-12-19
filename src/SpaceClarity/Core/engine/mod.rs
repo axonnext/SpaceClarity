@@ -7,10 +7,10 @@ use progress::Progress;
 use recycling::Destination;
 
 use crate::Core::catalog::{self, Action, Rule, WindowsTarget};
-use crate::Core::localise::t;
+use crate::Core::localise::{diagnostic, t};
 use crate::Core::platform;
 use crate::Core::spacemap::{
-    Entry as ScanEntry, Frame, hold_read_directories, revalidate_read_directories,
+    Entry as ScanEntry, Frame, hold_read_directories, revalidate_read_directories, safe_display,
 };
 #[cfg(all(windows, test))]
 use fs_guard::pin_directories;
@@ -37,6 +37,9 @@ enum Review {
     System,
     Bin {
         live: bool,
+        /// False when Windows could not list the bin during the scan. That is
+        /// not an empty bin, and nothing can be selected until it is listed.
+        listed: bool,
         items: Vec<platform::BinItem>,
     },
     Files {
@@ -73,8 +76,32 @@ impl Finding {
             rule,
             bytes: bin_bytes(&items),
             files: items.len() as u64,
-            review: Arc::new(Review::Bin { live, items }),
+            review: Arc::new(Review::Bin {
+                live,
+                listed: true,
+                items,
+            }),
         }
+    }
+
+    /// A bin row whose listing failed or changed during the scan. Reopening
+    /// it lists the bin again. It never persists or selects an item.
+    pub(crate) fn unlisted_bin(rule: Rule) -> Self {
+        Self {
+            rule,
+            bytes: 0,
+            files: 0,
+            review: Arc::new(Review::Bin {
+                live: true,
+                listed: false,
+                items: Vec::new(),
+            }),
+        }
+    }
+
+    /// Whether the scan could list this Recycle Bin row. Other rows count as listed.
+    pub(crate) fn bin_listed(&self) -> bool {
+        !matches!(self.review.as_ref(), Review::Bin { listed: false, .. })
     }
 
     pub(crate) fn bin_items(&self) -> &[platform::BinItem] {
@@ -122,6 +149,8 @@ impl Finding {
 /// or Shell capability and no serialization into scan reports or shared cards.
 #[derive(Clone, Debug)]
 pub struct SkippedItem {
+    /// What the entry is headed with: a path's own name, or a whole label.
+    pub title: String,
     pub name: String,
     pub reason: &'static str,
     pub advice: &'static str,
@@ -191,19 +220,26 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn skip(&mut self, name: String, (reason, advice): Explanation) {
+    /// A path is headed by its own name, with the full path beside it.
+    fn skip(&mut self, name: String, explanation: Explanation) {
+        let title = name
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .unwrap_or(&name)
+            .to_owned();
+        self.record_skip(title, name, explanation);
+    }
+
+    /// A label is shown whole, even if a Steam game's name contains a slash.
+    fn skip_label(&mut self, label: String, explanation: Explanation) {
+        self.record_skip(label.clone(), label, explanation);
+    }
+
+    fn record_skip(&mut self, title: String, name: String, (reason, advice): Explanation) {
         // Untrusted file names must not inject extra rows or reorder the log.
-        let unsafe_text = |c: char| {
-            c.is_control()
-                || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        };
-        let name = if name.contains(unsafe_text) {
-            name.replace(unsafe_text, "�")
-        } else {
-            name
-        };
         self.skips.push(SkippedItem {
-            name,
+            title: safe_display(&title),
+            name: safe_display(&name),
             reason,
             advice,
         });
@@ -225,11 +261,12 @@ impl Outcome {
                 }
             }
             Review::Demo if row.rule.action.removes_files() && row.files > 1 => {
+                let label = row.rule.display_label();
                 for n in 1..=row.files {
-                    self.skip(format!("{} · {n}", t(&row.rule.label)), explanation);
+                    self.skip_label(format!("{label} · {n}"), explanation);
                 }
             }
-            _ => self.skip(t(&row.rule.label), explanation),
+            _ => self.skip_label(row.rule.display_label(), explanation),
         }
     }
 
@@ -732,24 +769,87 @@ fn with_action_access<T>(action: Action, run: impl FnOnce() -> T) -> io::Result<
     catalog::with_user_access(run)
 }
 
+/// How far a scan got. A failed, partial or stopped scan must never look like
+/// a complete one that found nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanStatus {
+    /// Every location was checked.
+    Complete,
+    /// Some locations could not be checked. The findings cover the rest.
+    Partial,
+    /// The cleanup locations could not be found or checked at all.
+    Failed,
+    /// Stopped before every location was checked.
+    Cancelled,
+}
+
+pub struct Scan {
+    pub findings: Vec<Finding>,
+    pub status: ScanStatus,
+}
+
+/// An empty bin has no row. A listing that failed or changed keeps the row,
+/// so the review can list the bin again instead of hiding it.
+fn bin_row(
+    rule: Rule,
+    listing: io::Result<(Vec<platform::BinItem>, (u64, u64))>,
+    stopped: bool,
+) -> Option<Finding> {
+    match listing {
+        Ok((items, (_, count))) if items.len() as u64 == count => {
+            (!items.is_empty()).then(|| Finding::from_bin_items(rule, items, true))
+        }
+        _ if stopped => None,
+        _ => Some(Finding::unlisted_bin(rule)),
+    }
+}
+
+/// Decide a scan's status from what happened to its locations.
+fn scan_status(
+    stopped: bool,
+    discovered: bool,
+    restricted: bool,
+    checked: usize,
+    unavailable: usize,
+) -> ScanStatus {
+    if stopped {
+        ScanStatus::Cancelled
+    } else if !discovered || (unavailable > 0 && checked == 0) {
+        ScanStatus::Failed
+    } else if restricted || unavailable > 0 {
+        ScanStatus::Partial
+    } else {
+        ScanStatus::Complete
+    }
+}
+
 fn scan_mode(
     cancel: &AtomicBool,
     weekly: bool,
     progress: Option<&Progress>,
     include_readonly_caches: bool,
-) -> Vec<Finding> {
+) -> Scan {
     let mut rows = Vec::new();
     let mut known = HashSet::new();
     // Only the interactive scanner supplies progress. CLI and weekly scans
     // run at full speed, as do cleanup and Disk Atlas.
     let pace = progress.map(|_| progress::ScanPace::begin());
-    let Some((rules, protected)) = scan_setup(
-        catalog::discover_for_scan(cancel, weekly),
-        progress,
-        protected_directories,
-    ) else {
-        return rows;
+    let discovered = catalog::discover_for_scan(cancel, weekly);
+    // An administrator window that couldn't use the account's own access
+    // found only the system locations.
+    let mut restricted = discovered.as_ref().is_some_and(|d| d.restricted);
+    let Some((rules, protected)) =
+        scan_setup(discovered.map(|d| d.rules), progress, protected_directories)
+    else {
+        return Scan {
+            findings: rows,
+            status: scan_status(stopped(cancel), false, false, 0, 0),
+        };
     };
+    // Without a viewer, removable locations are left out when the
+    // SpaceClarity folder can't be verified.
+    restricted |= protected.is_none() && rules.iter().any(|r| r.action.removes_files());
+    let (mut checked, mut unavailable, mut interrupted) = (0, 0, false);
     let total = rules.len();
     if total == 0
         && let Some(clock) = &pace
@@ -758,10 +858,11 @@ fn scan_mode(
     }
     for (index, rule) in rules.into_iter().enumerate() {
         if stopped(cancel) {
+            interrupted = true;
             break;
         }
         if let Some(p) = progress {
-            p.start(&rule.group, &rule.label);
+            p.start(&rule.group, &rule.display_label());
         }
         let row = with_action_access(rule.action, || match rule.action {
             action if action.removes_files() => protected.as_ref().and_then(|directories| {
@@ -774,10 +875,7 @@ fn scan_mode(
                     directories,
                 )
             }),
-            Action::RecycleBin => platform::bin_items(cancel)
-                .ok()
-                .filter(|(items, (_, count))| !items.is_empty() && items.len() as u64 == *count)
-                .map(|(items, _)| Finding::from_bin_items(rule, items, true)),
+            Action::RecycleBin => bin_row(rule, platform::bin_items(cancel), stopped(cancel)),
             _ => managed_size(&rule.path, cancel, progress)
                 .filter(|(bytes, _)| *bytes != 0 && *bytes >= rule.min_bytes)
                 .map(|(bytes, files)| Finding {
@@ -788,12 +886,17 @@ fn scan_mode(
                 }),
         });
         let row = match row {
-            Ok(row) => row,
+            Ok(row) => {
+                checked += 1;
+                row
+            }
             Err(_) => {
-                // Never fall back to elevated access. The interactive review
-                // can disclose an incomplete scan, unlike unattended reports.
-                let Some(p) = progress else { return Vec::new() };
-                p.account_unavailable();
+                // Never fall back to elevated access. The status discloses
+                // the missing location to every caller.
+                unavailable += 1;
+                if let Some(p) = progress {
+                    p.account_unavailable();
+                }
                 None
             }
         };
@@ -803,6 +906,7 @@ fn scan_mode(
             let bytes = row.as_ref().map_or(0, |f| f.bytes);
             p.measured(bytes);
             if !clock.checkpoint(index + 1, total, cancel) {
+                interrupted = true;
                 break;
             }
             p.finish_location(index as u64 + 1, bytes);
@@ -811,20 +915,29 @@ fn scan_mode(
             rows.push(row);
         }
     }
-    rows
+    Scan {
+        findings: rows,
+        status: scan_status(
+            interrupted || stopped(cancel),
+            true,
+            restricted,
+            checked,
+            unavailable,
+        ),
+    }
 }
 
-pub fn scan(cancel: &AtomicBool) -> Vec<Finding> {
+pub fn scan(cancel: &AtomicBool) -> Scan {
     scan_mode(cancel, false, None, false)
 }
 pub fn scan_with_progress(
     cancel: &AtomicBool,
     progress: &Progress,
     include_readonly_caches: bool,
-) -> Vec<Finding> {
+) -> Scan {
     scan_mode(cancel, false, Some(progress), include_readonly_caches)
 }
-pub fn scan_weekly(cancel: &AtomicBool) -> Vec<Finding> {
+pub fn scan_weekly(cancel: &AtomicBool) -> Scan {
     scan_mode(cancel, true, None, false)
 }
 
@@ -1023,7 +1136,7 @@ fn clean_files(
                 out.recycled_bytes = out.recycled_bytes.saturating_add(row.bytes);
                 out.messages.push(format!(
                     "{}: {}",
-                    t(&rule.label),
+                    rule.display_label(),
                     t("{} file(s) moved to the Recycle Bin.").replacen(
                         "{}",
                         &row.files.to_string(),
@@ -1146,7 +1259,7 @@ fn clean_files(
     if recycled > 0 {
         out.messages.push(format!(
             "{}: {}",
-            t(&rule.label),
+            rule.display_label(),
             t("{} file(s) moved to the Recycle Bin.").replacen("{}", &recycled.to_string(), 1)
         ));
     }
@@ -1165,7 +1278,7 @@ fn clean_files(
             if !kept_readonly {
                 out.messages.push(format!(
                     "{}: {}",
-                    t(&rule.label),
+                    rule.display_label(),
                     t("Read-only folders were kept.")
                 ));
                 kept_readonly = true;
@@ -1203,21 +1316,21 @@ fn clean_managed(rule: &Rule, out: &mut Outcome) -> io::Result<()> {
             out.messages
                 .push(t("Steam opened the uninstall request for {}.").replacen(
                     "{}",
-                    &t(&rule.label),
+                    &rule.display_label(),
                     1,
                 ));
         }
         Action::WindowsOld => {
             platform::windows_storage()?;
             out.handoffs += 1;
-            out.messages.push(
-                "Opened Windows Storage settings to review the previous installation.".into(),
-            );
+            out.messages.push(t(
+                "Opened Windows Storage settings to review the previous installation.",
+            ));
         }
         Action::Hibernate => {
             platform::set_hibernation(false)?;
             out.system_actions += 1;
-            out.messages.push("Windows disabled hibernation.".into());
+            out.messages.push(t("Windows disabled hibernation."));
         }
         _ => return Err(changed()),
     }
@@ -1263,7 +1376,7 @@ fn clean_location(
         out.messages
             .push(t("{} is no longer eligible. Run a fresh scan.").replacen(
                 "{}",
-                &t(&row.rule.label),
+                &row.rule.display_label(),
                 1,
             ));
         return;
@@ -1281,7 +1394,7 @@ fn clean_location(
         Review::System => {
             if let Err(e) = clean_managed(rule, out) {
                 out.skip_row(row, MANAGED);
-                out.messages.push(format!("{}: {e}", rule.label));
+                out.messages.push(format!("{}: {}", rule.display_label(), diagnostic(&e)));
             }
         }
         Review::Demo | Review::Bin { .. } => {}
@@ -1305,7 +1418,12 @@ pub(crate) fn cleanup_order(items: &[Finding]) -> impl Iterator<Item = &Finding>
 /// platform revalidates the selected identities against the signed-in user's
 /// Shell inventory before deleting those entries.
 fn reviewed_bin<'a>(row: &'a Finding, rules: &LiveRules<'_>) -> Option<&'a [platform::BinItem]> {
-    let Review::Bin { live: true, items } = row.review.as_ref() else {
+    let Review::Bin {
+        live: true,
+        listed: true,
+        items,
+    } = row.review.as_ref()
+    else {
         return None;
     };
     let mut ids = HashSet::new();
@@ -1340,7 +1458,7 @@ pub fn clean_with_progress(
         &rules,
         cancel,
         progress,
-        |items| catalog::with_user_access(|| platform::delete_bin_items(items))?,
+        |items, stop| catalog::with_user_access(|| platform::delete_bin_items(items, stop))?,
         |row, out| {
             if with_action_access(row.rule.action, || {
                 clean_location(
@@ -1371,7 +1489,7 @@ fn clean_selection(
     rules: &LiveRules<'_>,
     cancel: &AtomicBool,
     progress: &Progress,
-    delete_selected: impl FnOnce(&[platform::BinItem]) -> io::Result<platform::BinRemoval>,
+    delete_selected: impl FnOnce(&[platform::BinItem], &AtomicBool) -> io::Result<platform::BinRemoval>,
     mut clean_other: impl FnMut(&Finding, &mut Outcome),
 ) -> Outcome {
     let mut out = Outcome::default();
@@ -1385,7 +1503,7 @@ fn clean_selection(
             out.skip_cancelled(row);
             continue;
         }
-        progress.start(&row.rule.group, &row.rule.label);
+        progress.start(&row.rule.group, &row.rule.display_label());
         if !progress.pace_cleanup(index + 1, items.len(), cancel) {
             out.skip_cancelled(row);
             continue;
@@ -1393,9 +1511,16 @@ fn clean_selection(
         let before = out.bytes;
         if row.rule.action == Action::RecycleBin {
             let result = match (delete_selected.take(), reviewed_bin(row, rules)) {
-                (Some(delete), Some(selected)) if !stopped(cancel) => delete(selected),
+                _ if stopped(cancel) => Err(io::ErrorKind::Interrupted.into()),
+                // The stop request stays live until Windows receives the batch.
+                (Some(delete), Some(selected)) => delete(selected, cancel),
                 _ => Err(io::ErrorKind::InvalidInput.into()),
             };
+            // Stopped before the hand-over: Windows received nothing.
+            if matches!(&result, Err(e) if e.kind() == io::ErrorKind::Interrupted) {
+                out.skip_cancelled(row);
+                continue;
+            }
             // Never infer which items survived from an aggregate count.
             let before_skips = out.skipped;
             let mut unverified = false;
@@ -1514,7 +1639,7 @@ mod tests {
             name: "same-name".into(),
             original_folder: "same-folder".into(),
             bytes,
-            folder: bytes.is_none(),
+            folder: Some(bytes.is_none()),
             identity: vec![id],
         }
     }
@@ -1535,6 +1660,55 @@ mod tests {
             ],
             true,
         )
+    }
+
+    #[test]
+    fn each_way_a_scan_can_end_has_its_own_status() {
+        use ScanStatus::*;
+        // stopped, discovered, restricted, checked, unavailable
+        assert_eq!(scan_status(false, true, false, 12, 0), Complete);
+        // A genuine zero: every location checked, nothing found.
+        assert_eq!(scan_status(false, true, false, 0, 0), Complete);
+        assert_eq!(scan_status(false, true, true, 4, 0), Partial);
+        assert_eq!(scan_status(false, true, false, 0, 3), Failed);
+        assert_eq!(scan_status(false, false, false, 0, 0), Failed);
+        assert_eq!(scan_status(false, true, false, 5, 1), Partial);
+        assert_eq!(scan_status(true, true, false, 5, 0), Cancelled);
+        assert_eq!(scan_status(true, false, true, 0, 2), Cancelled);
+    }
+
+    #[test]
+    fn an_unlisted_bin_stays_visible_but_never_reviews_for_deletion() {
+        let bin = bin_fixture();
+        let rule = bin.rule.clone();
+        let live = LiveRules::from([(rule_key(&rule), &rule)]);
+        let items = bin.bin_items().to_vec();
+        // A genuinely empty bin has no row.
+        assert!(bin_row(rule.clone(), Ok((vec![], (0, 0))), false).is_none());
+        let listed = bin_row(rule.clone(), Ok((items.clone(), (50, 3))), false).unwrap();
+        assert!(listed.bin_listed());
+        assert_eq!(reviewed_bin(&listed, &live), Some(&items[..]));
+        // A failed listing, or one whose count changed, is not an empty bin.
+        for listing in [
+            Err(io::ErrorKind::Other.into()),
+            Ok((items[..2].to_vec(), (50, 3))),
+        ] {
+            let row = bin_row(rule.clone(), listing, false).unwrap();
+            assert!(!row.bin_listed());
+            assert_eq!((row.bytes, row.files), (0, 0));
+            assert_eq!(reviewed_bin(&row, &live), None);
+            assert!(!row.with_bin_items(vec![]).bin_items().iter().any(|_| true));
+            // Listing it again makes a normal, live row.
+            let relisted = row.with_bin_items(items.clone());
+            assert!(relisted.bin_listed());
+            assert_eq!(reviewed_bin(&relisted, &live), Some(&items[..]));
+        }
+        // Stopping the scan leaves no row.
+        assert!(bin_row(rule, Err(io::ErrorKind::Interrupted.into()), true).is_none());
+        // Reports never keep the bin.
+        let report =
+            crate::Core::storage::Report::new(&[Finding::unlisted_bin(bin.rule.clone())], None);
+        assert!(report.findings.is_empty());
     }
 
     #[test]
@@ -1582,7 +1756,7 @@ mod tests {
             &live,
             &stop,
             &progress,
-            |items| {
+            |items, _| {
                 assert_eq!(items, &bin.bin_items()[1..]);
                 assert_eq!(progress.snapshot().finished, 0);
                 Ok(platform::BinRemoval {
@@ -1643,7 +1817,7 @@ mod tests {
                 &live,
                 &AtomicBool::new(false),
                 &Progress::default(),
-                |_| result,
+                |_, _| result,
                 |_, out| {
                     out.recycled_files += 1;
                     out.removed += 1;
@@ -1675,7 +1849,7 @@ mod tests {
             &live,
             &AtomicBool::new(true),
             &Progress::default(),
-            |_| panic!("the bin must be left alone"),
+            |_, _| panic!("the bin must be left alone"),
             |_, _| panic!(),
         );
         assert_eq!((out.skipped, out.removed, out.bytes), (3, 0, 0));
@@ -1683,6 +1857,92 @@ mod tests {
         assert!(out.skips.iter().all(|item| item.reason == CANCELLED.0
             && item.advice == RETRY
             && item.name == r"same-folder\same-name"));
+    }
+
+    #[test]
+    fn found_names_in_the_cleanup_log_are_whole_and_never_translated() {
+        // Interface text that English already shows differently.
+        let key = "Scan my PC";
+        let translated = t(key);
+        assert_ne!(translated, key);
+        let rule = |action, group: &str, label: &str| Rule {
+            id: label.into(),
+            running: false,
+            label: label.into(),
+            group: group.into(),
+            detail: String::new(),
+            action,
+            path: PathBuf::from("games").join(label.replace('/', "-")),
+            default_selected: false,
+            min_age_days: 0,
+            min_bytes: 0,
+        };
+        let mut out = Outcome::default();
+        for row in [
+            rule(Action::Steam(70), "Steam games", "Fate/Stay Night"),
+            rule(Action::Steam(71), "Steam games", key),
+            rule(Action::Steam(72), "Steam games", "game\u{202e}txt.exe"),
+            rule(Action::Cache, "Shader caches", key),
+        ] {
+            out.skip_cancelled(&Finding::demo(row, 1, 1));
+        }
+        let shown: Vec<_> = out
+            .skips
+            .iter()
+            .map(|s| (s.title.as_str(), s.name.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Fate/Stay Night", "Fate/Stay Night"),
+                (key, key),
+                ("game\u{fffd}txt.exe", "game\u{fffd}txt.exe"),
+                (translated.as_str(), translated.as_str()),
+            ]
+        );
+        // A path is headed by its own name, with the full path beside it.
+        out.skip(format!(r"C:\Downloads\{key}"), CANCELLED);
+        let last = out.skips.last().unwrap();
+        assert_eq!(last.title, key);
+        assert_eq!(last.name, format!(r"C:\Downloads\{key}"));
+        // A message names the item exactly as it was found.
+        let stale = Finding {
+            rule: rule(Action::Steam(71), "Steam games", key),
+            bytes: 1,
+            files: 1,
+            review: Arc::new(Review::System),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut out = Outcome::default();
+        clean_location(&stale, &HashMap::new(), false, &cancel, &mut out, None, false);
+        assert_eq!(
+            out.messages,
+            [t("{} is no longer eligible. Run a fresh scan.").replacen("{}", key, 1)]
+        );
+        assert_eq!(out.skips[0].title, key);
+    }
+
+    #[test]
+    fn a_stop_during_the_bin_hand_over_reports_a_cancelled_cleanup() {
+        let bin = bin_fixture();
+        let live = LiveRules::from([(rule_key(&bin.rule), &bin.rule)]);
+        let stop = AtomicBool::new(false);
+        let out = clean_selection(
+            std::slice::from_ref(&bin),
+            &live,
+            &stop,
+            &Progress::default(),
+            |_, flag| {
+                // The cleanup's own stop request reaches the hand-over.
+                assert!(std::ptr::eq(flag, &stop));
+                stop.store(true, Ordering::Relaxed);
+                Err(io::ErrorKind::Interrupted.into())
+            },
+            |_, _| panic!(),
+        );
+        assert_eq!((out.skipped, out.removed, out.bytes), (3, 0, 0));
+        assert!(out.skips.iter().all(|item| item.reason == CANCELLED.0));
+        assert!(out.messages.is_empty());
     }
 
     struct Fixture(PathBuf);
@@ -2080,7 +2340,7 @@ mod tests {
         let rule = leftover_fixture(&fixture);
         let stop = Arc::new(AtomicBool::new(false));
         let scan = || inventory(rule.clone(), &stop, &mut HashSet::new(), None, true);
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             assert!(scan().is_none());
             return;
         }
@@ -2112,7 +2372,7 @@ mod tests {
 
     #[test]
     fn unverified_folder_uses_a_live_review_and_cannot_be_removed_if_it_becomes_installed() {
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             return;
         }
         let fixture = Fixture::new();
@@ -2150,7 +2410,7 @@ mod tests {
         let rule = leftover_fixture(&fixture);
         let stop = Arc::new(AtomicBool::new(false));
         let scan = inventory(rule.clone(), &stop, &mut HashSet::new(), None, false);
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             assert!(scan.is_none());
             return;
         }
@@ -2183,7 +2443,7 @@ mod tests {
 
     #[test]
     fn leftover_after_discovery_keeps_changed_and_unreviewed_files() {
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             return;
         }
         let fixture = Fixture::new();
@@ -2206,7 +2466,7 @@ mod tests {
 
     #[test]
     fn recycle_leftover_hands_off_one_intact_directory_including_empty_children() {
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             return;
         }
         let fixture = Fixture::new();
@@ -2238,7 +2498,7 @@ mod tests {
 
     #[test]
     fn leftover_rechecks_children_at_handoff_and_after_oversize_consent() {
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             return;
         }
         for during_prompt in [false, true] {
@@ -2279,7 +2539,7 @@ mod tests {
 
     #[test]
     fn folder_shell_callback_observes_worker_cancellation() {
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             return;
         }
         let fixture = Fixture::new();
@@ -2303,7 +2563,7 @@ mod tests {
 
     #[test]
     fn oversized_folder_requires_fresh_consent_and_matching_contents() {
-        if platform::standard_session_blocked() {
+        if platform::inconclusive_without_standard_session() {
             return;
         }
         let fixture = Fixture::new();

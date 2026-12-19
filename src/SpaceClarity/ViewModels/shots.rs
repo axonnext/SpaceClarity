@@ -80,7 +80,7 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     let gib = 1u64 << 30;
     let drives = w.global::<Drives>();
     drives.set_system(capacity(
-        "System Drive (C:)".into(),
+        format!("{} (C:)", t("System drive")),
         Some((34677 * gib / 100, 92414 * gib / 100)),
     ));
     show_home_history(
@@ -293,16 +293,19 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     let mut preview = jobs::demo_result();
     preview.skips = vec![
         crate::Core::engine::SkippedItem {
+            title: "session-42.tmp".into(),
             name: r"C:\Users\Demo\AppData\Local\Temp\session-42.tmp".into(),
             reason: "The file is in use.",
             advice: "Close the app using it, then scan again.",
         },
         crate::Core::engine::SkippedItem {
+            title: "data_1".into(),
             name: r"C:\Users\Demo\AppData\Roaming\discord\Cache\data_1".into(),
             reason: "The item changed or is no longer eligible.",
             advice: "Leave it alone unless a new scan offers it for review.",
         },
         crate::Core::engine::SkippedItem {
+            title: "setup.log".into(),
             name: r"C:\Users\Demo\AppData\Local\Temp\setup.log".into(),
             reason: "Access was denied.",
             advice: "Leave it in place. Do not override its permissions.",
@@ -347,6 +350,11 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     snap("10a-settings-data")?;
     prefs.set_privacy_review(false);
     prefs.set_folder_blocked(true);
+    prefs.set_session_notice(
+        t(super::settings::SESSION_NOTICE)
+            .replacen("{}", r"C:\Users\Demo\AppData\Local\SpaceClarity", 1)
+            .into(),
+    );
     snap("10b-settings-session")?;
     prefs.set_folder_blocked(false);
     prefs.set_tray(true);

@@ -107,18 +107,23 @@ impl Choice {
             return false;
         }
         if item == -1 {
-            // Select only the items in this inventory, never future arrivals.
-            let select = self.count != items.len();
+            // Select only the items in this inventory, never future arrivals,
+            // and never an item whose type Windows did not report.
+            let selectable = items.iter().filter(|entry| entry.selectable()).count();
+            if selectable == 0 {
+                return false;
+            }
+            let select = self.count != selectable;
             self.clear();
             if select {
-                self.flags.resize(items.len(), true);
-                for entry in items {
+                self.flags = items.iter().map(BinItem::selectable).collect();
+                for entry in items.iter().filter(|entry| entry.selectable()) {
                     self.include(entry);
                 }
             }
             return true;
         }
-        let Some(entry) = items.get(item as usize) else {
+        let Some(entry) = items.get(item as usize).filter(|entry| entry.selectable()) else {
             return false;
         };
         self.flags.resize(items.len(), false);
@@ -168,11 +173,13 @@ impl Choice {
             let before = previous.get(id).copied();
             self.added
                 .push(before.is_none_or(|i| prior.added.get(i) == Some(&true)));
+            // An item whose type changed, or became unknown, needs a fresh choice.
             let checked = before.is_some_and(|i| {
                 !id.is_empty()
                     && !ambiguous.contains(id)
                     && prior.flags.get(i) == Some(&true)
                     && old[i] == *item
+                    && item.selectable()
             });
             self.flags.push(checked);
             if checked {
@@ -277,19 +284,26 @@ impl Model for Rows {
         let item = self.finding.bin_items().get(index)?;
         let choice = self.choice.borrow();
         let added = choice.added.get(index) == Some(&true);
+        let unknown = !item.selectable();
+        let mut detail = location(item).to_string();
+        if unknown {
+            detail = format!("{} · {detail}", t("Unknown type"));
+        }
+        if added {
+            detail = format!("{} · {detail}", t("Added since the scan"));
+        }
         Some(CleanupRow {
             group_id: self.group as i32,
             item_id: index as i32,
             bin_item: true,
-            is_folder: item.folder,
+            is_folder: item.folder == Some(true),
+            unknown_type: unknown,
+            // Without a known type the item can't be chosen.
+            inspect_only: unknown,
             checked: choice.flags.get(index) == Some(&true),
-            caution: added,
+            caution: added || unknown,
             title: display(&item.name),
-            detail: if added {
-                format!("{} · {}", t("Added since the scan"), location(item)).into()
-            } else {
-                location(item)
-            },
+            detail: detail.into(),
             amount: size(item),
             ..Default::default()
         })
@@ -328,7 +342,7 @@ impl Model for Review {
                 title: display(&item.name),
                 detail: location(item),
                 amount: size(item),
-                operation: t(if item.folder {
+                operation: t(if item.folder == Some(true) {
                     "Delete folder and contents"
                 } else {
                     "Permanently delete"
@@ -375,6 +389,52 @@ mod tests {
         choice.reconcile(&items, &newer);
         assert!(choice.selected(&newer).is_empty());
         assert_eq!((choice.count, choice.unknown, choice.bytes), (0, 0, 0));
+    }
+
+    #[test]
+    fn items_of_unknown_type_are_never_chosen_even_by_select_all() {
+        let mut items = crate::Core::demo::bin_items();
+        items.truncate(4);
+        // Project archives is a folder.
+        assert_eq!(items[1].folder, Some(true));
+        let mut choice = Choice::default();
+        assert!(choice.toggle(&items, 1));
+        assert_eq!(choice.selected(&items), items[1..2]);
+        // Windows stops reporting the folder's attributes during a refresh.
+        let mut refreshed = items.clone();
+        refreshed[1].folder = None;
+        choice.reconcile(&items, &refreshed);
+        assert!(choice.selected(&refreshed).is_empty());
+        assert!(!choice.toggle(&refreshed, 1));
+        assert!(choice.selected(&refreshed).is_empty());
+        // Select all chooses every item whose type is known, and only those.
+        assert!(choice.toggle(&refreshed, -1));
+        let selected = choice.selected(&refreshed);
+        assert_eq!(selected.len(), 3);
+        assert!(selected.iter().all(BinItem::selectable));
+        // A second select all clears them.
+        assert!(choice.toggle(&refreshed, -1));
+        assert!(choice.selected(&refreshed).is_empty());
+        // A bin of only unknown types offers nothing to choose.
+        let mut unknown = items[..1].to_vec();
+        unknown[0].folder = None;
+        assert!(!choice.toggle(&unknown, -1));
+        let finding = crate::Core::demo::findings()
+            .into_iter()
+            .find(|f| f.rule.action == crate::Core::catalog::Action::RecycleBin)
+            .unwrap()
+            .with_bin_items(refreshed.clone());
+        let rows = model(
+            vec![Default::default()],
+            0,
+            &finding,
+            Rc::new(RefCell::new(Choice::default())),
+            None,
+        );
+        let row = rows.row_data(2).unwrap();
+        assert!(row.unknown_type && row.inspect_only && !row.is_folder);
+        assert!(row.detail.as_str().starts_with(&t("Unknown type")));
+        assert!(!rows.row_data(1).unwrap().unknown_type);
     }
 
     #[test]

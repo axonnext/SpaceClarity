@@ -17,6 +17,16 @@ mod installer;
 const INSTALL: i32 = 6;
 const LIVE: i32 = 7;
 
+/// Reading the saved installation comparisons.
+enum Load {
+    /// Not read yet, or the last attempt failed. The next visit tries again.
+    Pending,
+    Reading(mpsc::Receiver<io::Result<Vec<InstallReport>>>),
+    Ready,
+}
+
+type Reader = fn() -> io::Result<Vec<InstallReport>>;
+
 enum Session {
     Idle,
     Baseline(Tracker),
@@ -35,8 +45,11 @@ pub(super) struct ActivityState {
     inspection: Inspection,
     history: Vec<InstallReport>,
     selected: usize,
-    loaded: bool,
-    loading: Option<mpsc::Receiver<io::Result<Vec<InstallReport>>>>,
+    load: Load,
+    reader: Reader,
+    /// Sessions this window recorded but could not save. They stay listed
+    /// first when the saved comparisons are read again.
+    unsaved: Vec<InstallReport>,
 }
 
 impl ActivityState {
@@ -52,27 +65,34 @@ impl ActivityState {
             inspection: Default::default(),
             history: vec![],
             selected: 0,
-            loaded: demo,
-            loading: None,
+            load: if demo { Load::Ready } else { Load::Pending },
+            reader: activity::load_history,
+            unsaved: Vec::new(),
         }
     }
 
     pub(super) fn refresh(&mut self, w: &MainWindow, section: i32) {
         self.section = section;
         self.clear_inspection(w);
-        if section == INSTALL && !self.blocked && !self.loaded {
-            self.loaded = true;
-            let (tx, rx) = mpsc::channel();
-            match thread::Builder::new()
-                .name("Read installation history".into())
-                .spawn(move || {
-                    let _ = tx.send(activity::load_history());
-                }) {
-                Ok(_) => self.loading = Some(rx),
-                Err(e) => w.set_notice(diagnostic(e).into()),
-            }
+        if section == INSTALL && !self.blocked && matches!(self.load, Load::Pending) {
+            self.read_history(w);
         }
         self.present(w);
+    }
+
+    /// Read the saved comparisons in the background. A thread that can't
+    /// start leaves the read pending for the next visit.
+    fn read_history(&mut self, w: &MainWindow) {
+        let (tx, rx) = mpsc::channel();
+        let reader = self.reader;
+        match thread::Builder::new()
+            .name("Read installation history".into())
+            .spawn(move || {
+                let _ = tx.send(reader());
+            }) {
+            Ok(_) => self.load = Load::Reading(rx),
+            Err(e) => w.set_notice(diagnostic(e).into()),
+        }
     }
 
     pub(super) fn preview(&mut self, w: &MainWindow, section: i32) {
@@ -92,19 +112,34 @@ impl ActivityState {
 
     pub(super) fn tick(&mut self, w: &MainWindow) {
         let mut changed = self.installer.poll(w);
-        if let Some(rx) = &self.loading {
-            match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => (),
-                result => {
-                    self.loading = None;
-                    match result {
-                        Ok(Ok(history)) => self.history = history,
-                        Ok(Err(e)) => w.set_notice(diagnostic(e).into()),
-                        Err(_) => w.set_notice(t("Could not read installation history.").into()),
-                    }
-                    changed = true;
+        let read = match &self.load {
+            Load::Reading(rx) => match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => None,
+                result => Some(result),
+            },
+            _ => None,
+        };
+        if let Some(result) = read {
+            match result {
+                Ok(Ok(mut history)) => {
+                    history.splice(0..0, self.unsaved.iter().cloned());
+                    history.truncate(12);
+                    self.history = history;
+                    self.selected = self.selected.min(self.history.len().saturating_sub(1));
+                    self.load = Load::Ready;
+                }
+                // A read that fails is tried again on the next visit, or
+                // once a new session has been saved.
+                Ok(Err(e)) => {
+                    self.load = Load::Pending;
+                    w.set_notice(diagnostic(e).into());
+                }
+                Err(_) => {
+                    self.load = Load::Pending;
+                    w.set_notice(t("Could not read installation history.").into());
                 }
             }
+            changed = true;
         }
         if let Some(monitor) = &mut self.monitor {
             if let Some(next) = monitor.poll() {
@@ -137,23 +172,7 @@ impl ActivityState {
                         }
                     }
                 }
-                TrackEvent::Complete(report, error) => {
-                    self.installer.clear(&w.global::<ActivityData>());
-                    self.history.insert(0, report);
-                    self.history.truncate(12);
-                    self.selected = 0;
-                    w.global::<ActivityData>().set_label(Default::default());
-                    if let Some(e) = error {
-                        w.set_notice(
-                            format!(
-                                "{} {}",
-                                t("Could not save installation history."),
-                                diagnostic(e)
-                            )
-                            .into(),
-                        );
-                    }
-                }
+                TrackEvent::Complete(report, error) => self.completed(w, report, error),
                 TrackEvent::Failed(error) => {
                     self.installer.clear(&w.global::<ActivityData>());
                     w.set_notice(diagnostic(error).into());
@@ -163,6 +182,34 @@ impl ActivityState {
         }
         if changed {
             self.present(w);
+        }
+    }
+
+    /// A session finished. A failed save keeps the measurements on screen.
+    fn completed(&mut self, w: &MainWindow, report: InstallReport, error: Option<String>) {
+        self.installer.clear(&w.global::<ActivityData>());
+        if error.is_some() {
+            self.unsaved.insert(0, report.clone());
+            self.unsaved.truncate(12);
+        }
+        self.history.insert(0, report);
+        self.history.truncate(12);
+        self.selected = 0;
+        w.global::<ActivityData>().set_label(Default::default());
+        // The saved history now holds this session and every earlier one
+        // that couldn't be read before. Show them all.
+        if error.is_none() && matches!(self.load, Load::Pending) {
+            self.read_history(w);
+        }
+        if let Some(e) = error {
+            w.set_notice(
+                format!(
+                    "{} {}",
+                    t("Could not save installation history."),
+                    diagnostic(e)
+                )
+                .into(),
+            );
         }
     }
 
@@ -177,7 +224,9 @@ impl ActivityState {
                 self.snapshot = None;
             }
             INSTALL
-                if self.loading.is_none() && self.can_interact(w) && self.installer.selected() =>
+                if !matches!(self.load, Load::Reading(_))
+                    && self.can_interact(w)
+                    && self.installer.selected() =>
             {
                 let label = w.global::<ActivityData>().get_label();
                 self.tracker =
@@ -216,7 +265,7 @@ impl ActivityState {
                 "Start tracking",
                 true,
             ),
-            Session::Idle if self.loading.is_some() => (
+            Session::Idle if matches!(self.load, Load::Reading(_)) => (
                 "Loading…",
                 "Reading saved comparisons.",
                 "Start tracking",
@@ -677,15 +726,104 @@ pub(super) fn bind(w: &MainWindow, state: Shared<ActivityState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn labelled(label: &str) -> InstallReport {
+        InstallReport {
+            label: label.into(),
+            ..activity::sample_install_report()
+        }
+    }
+
+    fn labels(state: &ActivityState) -> Vec<&str> {
+        state.history.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    fn settle(state: &mut ActivityState, w: &MainWindow) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while matches!(state.load, Load::Reading(_)) {
+            assert!(std::time::Instant::now() < deadline, "history was not read");
+            state.tick(w);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_failed_history_read_is_tried_again_and_never_hides_saved_sessions() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        // The first read fails, as when another program holds the document.
+        // Later reads find two saved sessions and, after the third session
+        // was saved, that one too.
+        fn saved() -> io::Result<Vec<InstallReport>> {
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "The document is in use.",
+                )),
+                1 => Ok(vec![labelled("Second"), labelled("First")]),
+                _ => Ok(vec![labelled("Third"), labelled("Second"), labelled("First")]),
+            }
+        }
+        super::super::shots::install().unwrap();
+        let w = MainWindow::new().unwrap();
+        let mut state = ActivityState::new(false);
+        // Reading is the same on every platform.
+        state.blocked = false;
+        state.reader = saved;
+        state.refresh(&w, INSTALL);
+        settle(&mut state, &w);
+        assert!(matches!(state.load, Load::Pending));
+        assert!(state.history.is_empty());
+        assert!(!w.get_notice().is_empty());
+        // The next visit reads again and shows every saved session.
+        w.set_notice(Default::default());
+        state.refresh(&w, 0);
+        state.refresh(&w, INSTALL);
+        settle(&mut state, &w);
+        assert!(matches!(state.load, Load::Ready));
+        assert_eq!(labels(&state), ["Second", "First"]);
+        assert!(w.get_notice().is_empty());
+        // A new window whose first read fails records a session. Once it is
+        // saved, the window reads the history again instead of showing the
+        // new session alone.
+        READS.store(0, Ordering::SeqCst);
+        let mut state = ActivityState::new(false);
+        state.blocked = false;
+        state.reader = saved;
+        state.refresh(&w, INSTALL);
+        settle(&mut state, &w);
+        assert!(matches!(state.load, Load::Pending));
+        READS.store(2, Ordering::SeqCst);
+        state.completed(&w, labelled("Third"), None);
+        settle(&mut state, &w);
+        assert_eq!(labels(&state), ["Third", "Second", "First"]);
+        // A session that couldn't be saved stays listed first when the
+        // history is read again.
+        let mut state = ActivityState::new(false);
+        state.blocked = false;
+        state.reader = saved;
+        READS.store(0, Ordering::SeqCst);
+        state.refresh(&w, INSTALL);
+        settle(&mut state, &w);
+        state.completed(&w, labelled("Unsaved"), Some("Disk full".into()));
+        assert!(matches!(state.load, Load::Pending));
+        state.refresh(&w, INSTALL);
+        settle(&mut state, &w);
+        assert_eq!(labels(&state), ["Unsaved", "Second", "First"]);
+    }
+
     #[test]
     fn windows_activity_is_available_in_every_process_role() {
         let live = ActivityState::new(false);
         assert_eq!(live.blocked, !cfg!(windows));
-        assert!(!live.loaded, "real sessions must load installation history");
+        assert!(
+            matches!(live.load, Load::Pending),
+            "real sessions must load installation history"
+        );
         let demo = ActivityState::new(true);
         assert!(!demo.blocked);
         assert!(
-            demo.loaded,
+            matches!(demo.load, Load::Ready),
             "demo sessions must not access installation history"
         );
     }

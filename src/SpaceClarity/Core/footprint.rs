@@ -526,9 +526,106 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// A registered app whose entry can't be opened or read is listed under
+/// View Entries with the reason. Its folder can still be found by name, and
+/// each file counts once.
+#[cfg(windows)]
+const REGISTRY_KEY: &str = "The installed app registry key could not be opened.";
+#[cfg(windows)]
+const REGISTRY_DETAILS: &str = "An installed app’s details could not be read from the registry.";
+
+/// The apps registered in one uninstall list. A missing optional value is
+/// normal. One that is there but can't be read is reported, never mistaken
+/// for an app that isn't installed.
+#[cfg(windows)]
+fn installed(
+    plan: &mut Plan<'_>,
+    hive: windows_sys::Win32::System::Registry::HKEY,
+    list: &str,
+    view: u32,
+    shown: &Path,
+    programs: &[PathBuf],
+) -> io::Result<()> {
+    use crate::Core::catalog::system::{inventory_string, open_key, subkey_name};
+    let root = match open_key(hive, list, view) {
+        Ok(Some(k)) => k,
+        Ok(None) => return Ok(()),
+        Err(code) => {
+            plan.issues
+                .add(shown, "", REGISTRY_KEY, i32::try_from(code).ok());
+            return Ok(());
+        }
+    };
+    let mut buf = vec![0; 256];
+    for index in 0.. {
+        if !plan.budget()? {
+            break;
+        }
+        let sub = match subkey_name(&root, index, &mut buf) {
+            Ok(Some(k)) => k,
+            Ok(None) => break,
+            Err(_) => {
+                plan.issues.add(
+                    shown,
+                    "",
+                    "The installed app registry list could not be read.",
+                    None,
+                );
+                break;
+            }
+        };
+        let entry = shown.join(&sub);
+        let k = match open_key(hive, &format!(r"{list}\{sub}"), view) {
+            Ok(Some(k)) => k,
+            // Removed while the list was read.
+            Ok(None) => continue,
+            Err(code) => {
+                plan.issues
+                    .add(&entry, "", REGISTRY_KEY, i32::try_from(code).ok());
+                continue;
+            }
+        };
+        let name = match inventory_string(&k, "DisplayName") {
+            Ok(Some(name)) if title(&name) => name,
+            // Windows components and updates often have no name to show.
+            Ok(_) => continue,
+            Err(()) => {
+                plan.issues.add(&entry, "", REGISTRY_DETAILS, None);
+                continue;
+            }
+        };
+        plan.remember(&name, &name);
+        let path = match inventory_string(&k, "InstallLocation") {
+            Ok(Some(path)) => path,
+            Ok(None) => continue,
+            Err(()) => {
+                plan.issues.add(&entry, &name, REGISTRY_DETAILS, None);
+                continue;
+            }
+        };
+        let path = PathBuf::from(path.trim().trim_matches('"'));
+        // An uninstall key can be written by a normal user. Only accept a
+        // descendant of an installation container; never crawl an arbitrary
+        // registry-provided home directory, drive, or system folder.
+        if acceptable(&path)
+            && programs.iter().any(|base| {
+                let base = key(base);
+                let k = key(&path);
+                k != base && k.starts_with(base)
+            })
+        {
+            if let Some(leaf) = path.file_name().and_then(|s| s.to_str()) {
+                plan.remember(&name, leaf);
+            }
+            plan.insert(path, &name, Essential, Source::Installed);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
-    use crate::Core::catalog::system::{folder, open, string, subkey_name};
+    use crate::Core::catalog::system::{folder, open, string};
     use windows_sys::Win32::{System::Registry::*, UI::Shell::*};
     let local = folder(&FOLDERID_LocalAppData);
     let programs = [
@@ -536,6 +633,7 @@ fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
         folder(&FOLDERID_ProgramFilesX86),
         local.as_ref().map(|p| p.join("Programs")),
     ];
+    let containers: Vec<PathBuf> = programs.iter().flatten().cloned().collect();
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     for (hive, view) in [
         (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
@@ -548,64 +646,7 @@ fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
             _ => "HKEY_CURRENT_USER",
         };
         let registry = PathBuf::from(format!(r"{branch}\{UNINSTALL}"));
-        let root = match open(hive, UNINSTALL, view) {
-            Ok(Some(k)) => k,
-            Ok(None) => continue,
-            Err(_) => {
-                plan.issues.add(
-                    &registry,
-                    "",
-                    "The installed app registry key could not be opened.",
-                    None,
-                );
-                continue;
-            }
-        };
-        let mut buf = vec![0; 256];
-        for index in 0.. {
-            if !plan.budget()? {
-                break;
-            }
-            let sub = match subkey_name(&root, index, &mut buf) {
-                Ok(Some(k)) => k,
-                Ok(None) => break,
-                Err(_) => {
-                    plan.issues.add(
-                        &registry,
-                        "",
-                        "The installed app registry list could not be read.",
-                        None,
-                    );
-                    break;
-                }
-            };
-            let Ok(Some(k)) = open(hive, &format!(r"{UNINSTALL}\{sub}"), view) else {
-                continue;
-            };
-            let Some(name) = string(&k, "DisplayName").filter(|s| title(s)) else {
-                continue;
-            };
-            plan.remember(&name, &name);
-            let Some(path) = string(&k, "InstallLocation") else {
-                continue;
-            };
-            let path = PathBuf::from(path.trim().trim_matches('"'));
-            // An uninstall key can be written by a normal user. Only accept a
-            // descendant of an installation container; never crawl an arbitrary
-            // registry-provided home directory, drive, or system folder.
-            if acceptable(&path)
-                && programs.iter().flatten().any(|base| {
-                    let base = key(base);
-                    let k = key(&path);
-                    k != base && k.starts_with(base)
-                })
-            {
-                if let Some(leaf) = path.file_name().and_then(|s| s.to_str()) {
-                    plan.remember(&name, leaf);
-                }
-                plan.insert(path, &name, Essential, Source::Installed);
-            }
-        }
+        installed(plan, hive, UNINSTALL, view, &registry, &containers)?;
     }
     let mut steam = BTreeMap::new();
     if let Ok(Some(k)) = open(HKEY_CURRENT_USER, r"Software\Valve\Steam", 0)
@@ -1124,6 +1165,154 @@ mod tests {
         let data = measure(&plan, 100).unwrap();
         assert_eq!(data.skipped, 0);
         assert_eq!(data.apps[0].name, "RealApp");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_registry_entries_are_listed_and_each_file_counts_once() {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::{
+            Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, LocalFree},
+            Security::{
+                Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                DACL_SECURITY_INFORMATION,
+            },
+            System::Registry::*,
+        };
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let f = Fixture::new();
+        f.write("Programs/Studio/app.exe", b"12345");
+        f.write("Programs/Locked App/data", b"123");
+        let top = format!(
+            r"Software\SpaceClarity-Test-{}-{}",
+            std::process::id(),
+            f.0.file_name().unwrap().to_string_lossy()
+        );
+        let list = format!(r"{top}\Uninstall");
+        // SAFETY: each key handle is checked and closed, and every buffer is
+        // NUL-terminated or passed with its exact length.
+        unsafe {
+            let create = |path: &str| {
+                let mut key = null_mut();
+                let code = RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    wide(path).as_ptr(),
+                    0,
+                    null_mut(),
+                    0,
+                    KEY_ALL_ACCESS,
+                    std::ptr::null(),
+                    &mut key,
+                    null_mut(),
+                );
+                assert_eq!(code, ERROR_SUCCESS);
+                key
+            };
+            let text = |key: HKEY, name: &str, value: &str| {
+                let value = wide(value);
+                let code = RegSetValueExW(
+                    key,
+                    wide(name).as_ptr(),
+                    0,
+                    REG_SZ,
+                    value.as_ptr().cast(),
+                    (value.len() * 2) as u32,
+                );
+                assert_eq!(code, ERROR_SUCCESS);
+            };
+            let permissions = |key: HKEY, sddl: &str| {
+                let mut sd = null_mut();
+                assert_ne!(
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        wide(sddl).as_ptr(),
+                        1,
+                        &mut sd,
+                        null_mut()
+                    ),
+                    0
+                );
+                let code = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION, sd);
+                LocalFree(sd);
+                assert_eq!(code, ERROR_SUCCESS);
+            };
+            let studio = create(&format!(r"{list}\Studio"));
+            text(studio, "DisplayName", "Studio");
+            let location = f.0.join("Programs").join("Studio");
+            text(studio, "InstallLocation", &location.to_string_lossy());
+            RegCloseKey(studio);
+            // An entry this account may not read.
+            let locked = create(&format!(r"{list}\Locked"));
+            text(locked, "DisplayName", "Locked App");
+            permissions(locked, "D:P(D;;0x9;;;WD)(A;;KA;;;WD)");
+            RegCloseKey(locked);
+            // A name stored as a number can't be read as text.
+            let mistyped = create(&format!(r"{list}\Mistyped"));
+            let number = 1u32.to_ne_bytes();
+            assert_eq!(
+                RegSetValueExW(
+                    mistyped,
+                    wide("DisplayName").as_ptr(),
+                    0,
+                    REG_DWORD,
+                    number.as_ptr(),
+                    4
+                ),
+                ERROR_SUCCESS
+            );
+            RegCloseKey(mistyped);
+
+            let stop = AtomicBool::new(false);
+            let mut plan = Plan::new(&stop);
+            let shown = PathBuf::from(format!(r"HKEY_CURRENT_USER\{list}"));
+            let scanned = installed(
+                &mut plan,
+                HKEY_CURRENT_USER,
+                &list,
+                0,
+                &shown,
+                &[f.0.join("Programs")],
+            );
+            // The folders found by name include the one the registry named.
+            let found = scanned.and_then(|()| plan.folders(&f.0.join("Programs"), Essential));
+            let data = found.and_then(|()| measure(&plan, 100));
+
+            let mut opened = null_mut();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                wide(&format!(r"{list}\Locked")).as_ptr(),
+                0,
+                0x40000, // WRITE_DAC
+                &mut opened,
+            ) == ERROR_SUCCESS
+            {
+                permissions(opened, "D:P(A;;KA;;;WD)");
+                RegCloseKey(opened);
+            }
+            assert_eq!(
+                RegDeleteTreeW(HKEY_CURRENT_USER, wide(&top).as_ptr()),
+                ERROR_SUCCESS
+            );
+            RegDeleteKeyW(HKEY_CURRENT_USER, wide(&top).as_ptr());
+
+            let data = data.unwrap();
+            let locked = data
+                .issues
+                .iter()
+                .find(|i| Path::new(&i.path) == shown.join("Locked"))
+                .expect("the unreadable entry is listed");
+            assert_eq!(locked.reason, REGISTRY_KEY);
+            assert_eq!(locked.os_error, Some(ERROR_ACCESS_DENIED as i32));
+            assert!(data.issues.iter().any(|i| {
+                Path::new(&i.path) == shown.join("Mistyped") && i.reason == REGISTRY_DETAILS
+            }));
+            assert_eq!(data.skipped, 2);
+            let apps = data
+                .apps
+                .iter()
+                .map(|a| (a.name.as_str(), a.bytes, a.files))
+                .collect::<Vec<_>>();
+            assert_eq!(apps, [("Studio", 5, 1), ("Locked App", 3, 1)]);
+        }
     }
 
     #[test]

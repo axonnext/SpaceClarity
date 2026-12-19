@@ -1,6 +1,8 @@
 //! Live enumeration and confirmed, per-item cleanup of the user's virtual Recycle Bin.
 //! Keep Shell objects on the worker thread. No item is opened or resolved to a path.
-use crate::Core::platform::{BinItem, BinRemoval, BinSnapshot, checked_bin_delete};
+use crate::Core::platform::{
+    BinItem, BinRemoval, BinSnapshot, Handoff, checked_bin_delete, submit_batch,
+};
 use std::{
     io,
     sync::atomic::{AtomicBool, Ordering},
@@ -92,8 +94,10 @@ fn describe(item: &IShellItem) -> io::Result<BinItem> {
     let original_folder =
         shell_text(unsafe { item.GetString(&ORIGINAL_LOCATION) }).unwrap_or_default();
     let bytes = unsafe { item.GetUInt64(&SIZE) }.ok();
+    // Without attributes the type is unknown, never assumed to be a file.
     let folder = unsafe { item.GetUInt32(&ATTRIBUTES) }
-        .is_ok_and(|attributes| attributes & FILE_ATTRIBUTE_DIRECTORY != 0);
+        .ok()
+        .map(|attributes| attributes & FILE_ATTRIBUTE_DIRECTORY != 0);
     Ok(BinItem {
         identity,
         name,
@@ -163,9 +167,7 @@ pub fn bin_items(stop: &AtomicBool) -> io::Result<(Vec<BinItem>, (u64, u64))> {
     ))
 }
 
-/// Queue only live virtual items after preflight. Set flags explicitly to avoid
-/// default undo semantics and disable connected-file grouping (e.g. HTML assets).
-fn remove_items(targets: &[&IShellItem]) -> io::Result<()> {
+fn operation() -> io::Result<IFileOperation> {
     let op: IFileOperation =
         unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER) }
             .map_err(com_error)?;
@@ -177,30 +179,46 @@ fn remove_items(targets: &[&IShellItem]) -> io::Result<()> {
                 | FOF_NOCONFIRMATION
                 | FOF_SILENT,
         )
-        .map_err(com_error)?;
-        for &item in targets {
-            op.DeleteItem(item, None).map_err(com_error)?;
-        }
-        let result = op.PerformOperations();
-        let aborted = op.GetAnyOperationsAborted();
-        result.map_err(com_error)?;
-        if aborted.map_err(com_error)?.as_bool() {
-            return Err(io::Error::other(
-                "Windows stopped the cleanup. Some items may have been deleted. Scan again.",
-            ));
-        }
     }
-    Ok(())
+    .map_err(com_error)?;
+    Ok(op)
+}
+
+/// Queue only live virtual items after preflight. Set flags explicitly to avoid
+/// default undo semantics and disable connected-file grouping (e.g. HTML assets).
+/// A stop request before `PerformOperations` releases the queue unsubmitted.
+fn remove_items(targets: &[&IShellItem], stopped: &dyn Fn() -> bool) -> Handoff {
+    let op = match operation() {
+        Ok(op) => op,
+        Err(e) => return Handoff::Attempted(Err(e)),
+    };
+    submit_batch(
+        targets,
+        stopped,
+        |item| unsafe { op.DeleteItem(item, None) }.map_err(com_error),
+        || unsafe {
+            let result = op.PerformOperations();
+            let aborted = op.GetAnyOperationsAborted();
+            result.map_err(com_error)?;
+            if aborted.map_err(com_error)?.as_bool() {
+                return Err(io::Error::other(
+                    "Windows stopped the cleanup. Some items may have been deleted. Scan again.",
+                ));
+            }
+            Ok(())
+        },
+    )
 }
 
 /// A fresh worker apartment owns all Shell references until verification ends.
 /// Neither this path nor the preview ever reconstructs a filesystem path.
-pub fn delete_bin_items(selected: &[BinItem]) -> io::Result<BinRemoval> {
+/// `stop` is the cleanup's stop request, honoured until submission.
+pub fn delete_bin_items(selected: &[BinItem], stop: &AtomicBool) -> io::Result<BinRemoval> {
     let _apartment = apartment()?;
-    let stop = AtomicBool::new(false);
     checked_bin_delete(
         selected,
-        || enumerate(&stop, std::convert::identity),
+        stop,
+        |flag| enumerate(flag, std::convert::identity),
         remove_items,
     )
 }

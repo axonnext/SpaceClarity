@@ -143,7 +143,10 @@ export component MainWindow inherits Window {
             Rectangle { height: 1px; y: parent.height - 1px; background: Ui.line; }
             AppLogo { x: 24px; width: 32px; height: 32px; }
             brand := Text { x: 66px; text: "SpaceClarity"; color: Ui.ink; font-size: 21px; font-family: "SpaceClarity Display"; font-weight: 800; }
-            if root.demo && !ReportsData.standalone && nav0.x > brand.x + brand.width + 170px : Rectangle {
+            // Shown only where the whole badge fits before the first button,
+            // however long its translation is.
+            Rectangle {
+                visible: root.demo && !ReportsData.standalone && nav0.x > brand.x + brand.width + max(170px, badge.preferred-width + 55px);
                 x: brand.x + brand.width + 15px; height: 26px; width: badge.preferred-width + 20px; border-radius: 13px; background: Ui.soft;
                 badge := Text { text: Ui.tr("Demo session"); font-size: 12px; color: Ui.teal; font-weight: 600; }
             }

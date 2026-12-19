@@ -353,7 +353,7 @@ component ReportDialog inherits Rectangle {
             x: 23px; y: 52px; width: parent.width - 46px; height: 24px;
             color: Ui.muted;
             text: root.entry.category + (root.entry.category != "" && root.entry.size != "" ? "   ·   " : "")
-                + root.entry.size + (root.entry.files != "" ? "   ·   " + root.entry.files + " " + Ui.tr("files") : "");
+                + root.entry.size + (root.entry.files != "" ? "   ·   " + Ui.count(root.entry.files, "1 file", "{} files") : "");
         }
         if ReportsData.show-details && root.entry.path != "" : TextEdit {
             x: 22px; y: 88px; width: parent.width - 44px; height: 105px;

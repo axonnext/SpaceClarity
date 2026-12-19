@@ -258,14 +258,16 @@ component HistoryList inherits Card {
             border-radius: 8px;
             accessible-role: button; accessible-label: row.label + " " + row.value + " " + row.note + " " + row.detail;
             accessible-action-default => { root.inspect(i); }
-            LabelText { x: 10px; y: 6px; height: 22px; width: parent.width - 165px; text: row.label; font-weight: 600; }
-            LabelText { x: 10px; y: 28px; height: 20px; width: parent.width - 165px; color: Ui.muted; text: row.detail; font-size: 12px; }
-            LabelText {
-                x: parent.width - 151px; y: 6px; height: 22px; width: 141px;
+            // A longer translation widens the value column instead of being cut off.
+            private property <length> value-width: max(141px, min(max(value.preferred-width, note.preferred-width), self.width * 0.5));
+            LabelText { x: 10px; y: 6px; height: 22px; width: parent.width - 24px - parent.value-width; text: row.label; font-weight: 600; }
+            LabelText { x: 10px; y: 28px; height: 20px; width: parent.width - 24px - parent.value-width; color: Ui.muted; text: row.detail; font-size: 12px; }
+            value := LabelText {
+                x: parent.width - 10px - parent.value-width; y: 6px; height: 22px; width: parent.value-width;
                 horizontal-alignment: right; color: row.warm ? Ui.amber : Ui.teal; font-weight: 700; text: row.value;
             }
-            LabelText {
-                x: parent.width - 151px; y: 28px; height: 20px; width: 141px;
+            note := LabelText {
+                x: parent.width - 10px - parent.value-width; y: 28px; height: 20px; width: parent.value-width;
                 horizontal-alignment: right; color: Ui.muted; font-size: 12px; text: row.note;
             }
             Rectangle {

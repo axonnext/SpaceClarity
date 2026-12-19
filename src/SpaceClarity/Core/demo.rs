@@ -191,7 +191,7 @@ fn demo_installers() -> impl Iterator<Item = Finding> {
                 running: false,
                 group: "Old installers".into(),
                 label: name.into(),
-                detail: format!("Downloaded {days} days ago."),
+                detail: format!("Added or changed {days} days ago."),
                 path: PathBuf::from(format!(r"C:\Users\Demo\Downloads\{name}")),
                 action: Action::Installer,
                 default_selected: false,
@@ -383,7 +383,7 @@ pub fn bin_items() -> Vec<crate::Core::platform::BinItem> {
             name: name.into(),
             original_folder: format!(r"{root}\{folder}"),
             bytes: Some(bytes),
-            folder: is_dir,
+            folder: Some(is_dir),
         });
     }
     for n in 0..110 {
@@ -392,7 +392,7 @@ pub fn bin_items() -> Vec<crate::Core::platform::BinItem> {
             name: format!("IMG_{}.jpg", 4020 + u32::from(n)),
             original_folder: format!(r"{root}\Pictures\Camera Roll"),
             bytes: Some(4_000_000),
-            folder: false,
+            folder: Some(false),
         });
     }
     rows

@@ -47,7 +47,7 @@ fn report(path: PathBuf, map: Option<PathBuf>, demo_mode: bool) -> Result<(), St
         if !cfg!(windows) {
             return Err("A live cleanup scan requires Windows.".into());
         }
-        engine::scan(&stop)
+        scanned(engine::scan(&stop))?
     };
     let mut report = storage::Report::new(&findings, None);
     drop(findings);
@@ -74,6 +74,25 @@ fn report(path: PathBuf, map: Option<PathBuf>, demo_mode: bool) -> Result<(), St
     }
     println!("Saved {}", saved.path.display());
     Ok(())
+}
+
+/// Only a complete scan becomes a report. A report never records a location
+/// it could not check as empty.
+fn scanned(scan: engine::Scan) -> Result<Vec<engine::Finding>, String> {
+    match scan.status {
+        engine::ScanStatus::Complete => Ok(scan.findings),
+        engine::ScanStatus::Partial => Err(
+            "Some cleanup locations could not be checked, so no report was saved. Run the command again in a normal session of your Windows account."
+                .into(),
+        ),
+        engine::ScanStatus::Failed => Err(
+            "Could not find or check the Windows cleanup locations, so no report was saved."
+                .into(),
+        ),
+        engine::ScanStatus::Cancelled => {
+            Err("The scan stopped before it finished, so no report was saved.".into())
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -213,9 +232,15 @@ fn comparison_notice(
             "Choose two maps of the same location. The reports cover {} and {}.",
             a.root, b.root
         )),
-        (Some(a), Some(b)) if a.skipped != 0 || b.skipped != 0 => Ok(Some(
-            "Partial maps. Unmatched folders are omitted and totals may be incomplete.",
-        )),
+        (Some(a), Some(b)) => Ok(match storage::comparison_uncertainty(a, b) {
+            storage::Uncertainty::None => None,
+            storage::Uncertainty::Excluded => Some(
+                "Partial maps. Folders found in only one map, and folders with entries that could not be read, are omitted.",
+            ),
+            storage::Uncertainty::Unlocated => Some(
+                "Partial maps. A report from an earlier version does not record which folders could not be read, so some changes may come from those folders. Folders found in only one map are omitted.",
+            ),
+        }),
         (Some(_), None) | (None, Some(_))
             if older.findings.is_empty() || newer.findings.is_empty() =>
         {
@@ -229,6 +254,35 @@ fn comparison_notice(
 }
 
 #[test]
+fn only_a_complete_cleanup_scan_becomes_a_report() {
+    let findings = demo::findings();
+    let scan = |status| engine::Scan {
+        findings: findings.clone(),
+        status,
+    };
+    assert_eq!(
+        scanned(scan(engine::ScanStatus::Complete)).unwrap().len(),
+        findings.len()
+    );
+    assert!(
+        scanned(engine::Scan {
+            findings: vec![],
+            status: engine::ScanStatus::Complete
+        })
+        .unwrap()
+        .is_empty()
+    );
+    for (status, reason) in [
+        (engine::ScanStatus::Partial, "could not be checked"),
+        (engine::ScanStatus::Failed, "Could not find or check"),
+        (engine::ScanStatus::Cancelled, "stopped before it finished"),
+    ] {
+        let error = scanned(scan(status)).unwrap_err();
+        assert!(error.contains(reason) && error.contains("no report was saved"));
+    }
+}
+
+#[test]
 fn cli_distinguishes_incompatible_and_partial_maps_from_identical_scans() {
     let mut a = storage::Report::new(&[], Some(demo::map()));
     let mut b = a.clone();
@@ -236,7 +290,12 @@ fn cli_distinguishes_incompatible_and_partial_maps_from_identical_scans() {
     b.space_map.as_mut().unwrap().skipped = 0;
     assert_eq!(comparison_notice(&a, &b), Ok(None));
     b.space_map.as_mut().unwrap().skipped = 1;
-    assert!(comparison_notice(&a, &b).unwrap().is_some());
+    let unlocated = comparison_notice(&a, &b).unwrap().unwrap();
+    assert!(unlocated.contains("earlier version"));
+    let map = b.space_map.as_mut().unwrap();
+    map.unreadable = vec![crate::Core::spacemap::sample_gap(&map.root)];
+    let excluded = comparison_notice(&a, &b).unwrap().unwrap();
+    assert!(excluded.contains("could not be read") && !excluded.contains("earlier version"));
     b.space_map.as_mut().unwrap().truncated = true;
     assert!(comparison_notice(&a, &b).is_err());
     b.space_map = None;
@@ -267,14 +326,9 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
             card::save_icon(Path::new(&args[1])).map_err(|e| e.to_string())
         }
         3 if is(0, "--export-text") => {
-            let text = match document::read(Path::new(&args[1])).map_err(|e| e.to_string())? {
-                document::Opened::Scan(report) => {
-                    document::report_text(&report).map_err(|e| e.to_string())?
-                }
-                document::Opened::Other(doc) => document::other_text(&doc),
-            };
+            let opened = document::read(Path::new(&args[1])).map_err(|e| e.to_string())?;
             let path =
-                storage::write_text_copy(Path::new(&args[2]), &text).map_err(|e| e.to_string())?;
+                document::save_text(&opened, Path::new(&args[2])).map_err(|e| e.to_string())?;
             println!("Saved {}", path.display());
             Ok(())
         }
@@ -484,5 +538,11 @@ mod tests {
     fn size_labels_use_binary_units() {
         assert_eq!(format_bytes(1023), "1023 B");
         assert_eq!(format_bytes(1024), "1.0 KiB");
+        // Sizes just under the next unit never read 1024.0.
+        assert_eq!(format_bytes(1_048_575), "1.0 MiB");
+        assert_eq!(format_bytes(1_048_473), "1023.9 KiB");
+        assert_eq!(format_bytes((1 << 30) - 1), "1.0 GiB");
+        assert_eq!(format_bytes((1 << 40) - (1 << 20)), "1.0 TiB");
+        assert_eq!(format_bytes(u64::MAX), "16.0 EiB");
     }
 }

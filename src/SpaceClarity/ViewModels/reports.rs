@@ -235,10 +235,11 @@ impl ReportState {
             data.set_candidate_size(table::total_bytes(bytes).into());
             data.set_candidate_files(table::number(files).into());
             data.set_locations(
-                format!(
-                    "{} {}",
-                    table::number(report.findings.len() as u128),
-                    t("locations")
+                crate::Core::localise::count_shown(
+                    report.findings.len() == 1,
+                    &table::number(report.findings.len() as u128),
+                    "1 location",
+                    "{} locations",
                 )
                 .into(),
             );
@@ -306,14 +307,9 @@ impl ReportState {
         }
         data.set_document_summary(summary.join("     ·     ").into());
         let baseline = self.baseline.as_ref().map(|(base, path)| {
-            let title = if partial_comparison(base, report) {
-                format!(
-                    "{}  ·  {}",
-                    t("Partial data. Uncertain paths are excluded."),
-                    t("Baseline")
-                )
-            } else {
-                t("Baseline")
+            let title = match partial_comparison(base, report) {
+                Some(notice) => format!("{}  ·  {}", t(notice), t("Baseline")),
+                None => t("Baseline"),
             };
             format!(
                 "{}  ·  {}  ·  {}",
@@ -347,19 +343,18 @@ impl ReportState {
         let truncated_comparison = self.baseline.as_ref().is_some_and(|(base, _)| {
             matches!((&base.space_map, &current.space_map), (Some(a), Some(b)) if a.truncated || b.truncated)
         });
+        let partial = self
+            .baseline
+            .as_ref()
+            .and_then(|(base, _)| partial_comparison(base, current));
         let empty = if self.tab == Tab::Changes && truncated_comparison {
             "Some folder details were omitted from the original scan."
         } else if self.tab == Tab::Changes && !data.get_compatible() {
             "The selected scans cannot be compared."
         } else if !query.trim().is_empty() {
             "No matching rows."
-        } else if self.tab == Tab::Changes
-            && self
-                .baseline
-                .as_ref()
-                .is_some_and(|(base, _)| partial_comparison(base, current))
-        {
-            "Partial data. Uncertain paths are excluded."
+        } else if let Some(notice) = partial.filter(|_| self.tab == Tab::Changes) {
+            notice
         } else {
             self.tab.empty_message()
         };
@@ -642,9 +637,22 @@ fn leaf_name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-fn partial_comparison(a: &Report, b: &Report) -> bool {
-    matches!((&a.space_map, &b.space_map), (Some(x), Some(y))
-        if (x.skipped > 0 || y.skipped > 0) && storage::comparable_maps(x, y))
+/// What to say about a comparison of two comparable maps that could not read
+/// everything. `None` if both maps are complete or they can't be compared.
+fn partial_comparison(a: &Report, b: &Report) -> Option<&'static str> {
+    let (Some(x), Some(y)) = (&a.space_map, &b.space_map) else {
+        return None;
+    };
+    if !storage::comparable_maps(x, y) {
+        return None;
+    }
+    match storage::comparison_uncertainty(x, y) {
+        storage::Uncertainty::None => None,
+        storage::Uncertainty::Excluded => Some("Partial data. Uncertain paths are excluded."),
+        storage::Uncertainty::Unlocated => Some(
+            "Partial data. A report from an earlier version does not record which folders could not be read. Some changes may come from those folders.",
+        ),
+    }
 }
 
 fn comparable(a: &Report, b: &Report) -> bool {
@@ -682,9 +690,13 @@ fn map_info(map: &SpaceMap) -> String {
     let mut info = format!("{}  ·  {}", map_caption(map), map_counts(map));
     if map.skipped > 0 {
         info.push_str(&format!(
-            "  ·  {} {}",
-            table::number(map.skipped.into()),
-            t("skipped"),
+            "  ·  {}",
+            crate::Core::localise::count_shown(
+                map.skipped == 1,
+                &table::number(map.skipped.into()),
+                "1 skipped",
+                "{} skipped",
+            ),
         ));
     }
     info
@@ -769,6 +781,38 @@ mod tests {
     }
 
     #[test]
+    fn saved_names_are_shown_as_written_and_cannot_reorder_the_table() {
+        // Interface text that English already shows differently.
+        let key = "Scan my PC";
+        assert_ne!(t(key), key);
+        let leftover = r"C:\Users\Demo\AppData\Local\Scan my PC";
+        let temporary = r"C:\Users\Demo\AppData\Local\Temp";
+        let spoofed = "C:\\Users\\Demo\\Downloads\\clip\u{202e}4pm.exe";
+        let mut report = storage::sample_report().unwrap();
+        report.findings.truncate(3);
+        for (item, (group, label, path)) in report.findings.iter_mut().zip([
+            ("Leftover app folders", key, leftover),
+            ("Temporary", key, temporary),
+            ("Large downloads", "clip\u{202e}4pm.exe", spoofed),
+        ]) {
+            (item.group, item.label, item.path) = (group.into(), label.into(), path.into());
+        }
+        let model = table::rows(Arc::new(report), Arc::default(), Tab::Candidates, "");
+        let rows: Vec<_> = (0..model.row_count())
+            .map(|i| model.row_data(i).unwrap())
+            .collect();
+        let row = |path: &str| {
+            rows.iter()
+                .find(|r| r.path.as_str() == path)
+                .unwrap_or_else(|| panic!("{path}"))
+        };
+        assert_eq!(row(leftover).label.as_str(), key);
+        assert_eq!(row(temporary).label.as_str(), t(key));
+        let shown = row("C:\\Users\\Demo\\Downloads\\clip\u{fffd}4pm.exe");
+        assert_eq!(shown.label.as_str(), "clip\u{fffd}4pm.exe");
+    }
+
+    #[test]
     fn reopened_scan_keeps_nested_totals_and_ranked_files_after_contents_change() {
         use std::{fs, sync::atomic::AtomicBool};
 
@@ -850,12 +894,22 @@ mod tests {
         assert!(!map_info(map).contains(&t("Partial map")));
         map.skipped = 3;
         assert!(map_info(map).starts_with(&t("Partial map")));
-        assert!(partial_comparison(&current, &base));
-        assert!(partial_comparison(&base, &current));
+        // No saved paths for the three gaps: a report from an earlier version.
+        let unlocated = partial_comparison(&current, &base).unwrap();
+        assert!(unlocated.contains("earlier version"));
+        assert_eq!(partial_comparison(&base, &current), Some(unlocated));
+        let map = current.space_map.as_mut().unwrap();
+        let gap = crate::Core::spacemap::sample_gap(&format!(r"{}\Locked", map.root));
+        map.unreadable = vec![gap; 3];
+        assert_eq!(
+            partial_comparison(&current, &base),
+            Some("Partial data. Uncertain paths are excluded.")
+        );
+        assert_eq!(partial_comparison(&base, &base), None);
         let map = current.space_map.as_mut().unwrap();
         map.truncated = true;
         map.folders.pop();
-        assert!(!partial_comparison(&base, &current));
+        assert_eq!(partial_comparison(&base, &current), None);
         assert!(!comparable(&base, &current));
         assert!(!comparable(&current, &base));
         assert!(storage::compare(&base, &current).is_empty());

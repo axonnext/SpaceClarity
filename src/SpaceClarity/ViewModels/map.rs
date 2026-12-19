@@ -6,7 +6,7 @@ use super::{MainWindow, MapData, MapDetail, MapDrive, MapFile, MapFolder, Report
 use crate::Core::localise::diagnostic;
 use crate::Core::{
     format_bytes,
-    localise::t,
+    localise::{file_count, t},
     platform,
     spacemap::{self, BigFile, MapNote, SpaceMap},
     storage::{self, Report},
@@ -35,6 +35,13 @@ struct Scan {
     root: PathBuf,
     stop: Arc<AtomicBool>,
     task: JoinHandle<io::Result<IndexedMap>>,
+}
+
+/// A saved map being indexed off the UI thread. Dropping it discards the
+/// result, so a later request or a new scan always wins.
+struct Indexing {
+    report: Arc<Report>,
+    task: JoinHandle<(FolderIndex, Vec<MapNote>)>,
 }
 
 impl Drop for MapState {
@@ -69,6 +76,7 @@ pub(super) struct MapState {
     index: FolderIndex,
     notes: Rc<Vec<MapNote>>,
     scan: Option<Scan>,
+    indexing: Option<Indexing>,
     // Only a live map can launch a one-directory read. Switching folders or
     // reports drops this handle, so a late result cannot replace a newer view.
     listing: Option<Listing>,
@@ -96,6 +104,7 @@ impl MapState {
             index: FolderIndex::default(),
             notes: Rc::default(),
             scan: None,
+            indexing: None,
             listing: None,
             direct: None,
             writer: None,
@@ -182,6 +191,9 @@ impl MapState {
     }
 
     pub(super) fn close_saved(&mut self, w: &MainWindow) {
+        if self.indexing.take().is_some() {
+            self.toolbar(w);
+        }
         if !self.saved {
             return;
         }
@@ -214,15 +226,26 @@ impl MapState {
     }
 
     pub(super) fn show_saved(&mut self, w: &MainWindow, report: Arc<Report>) {
-        let Some(map) = report.space_map.as_ref() else {
+        if report.space_map.is_none() {
             return;
-        };
+        }
         if let Some(scan) = self.scan.take() {
             scan.stop.store(true, Ordering::Relaxed);
         }
-        let notes = map.saved_notes();
-        let index = FolderIndex::new(map);
-        self.install_report(w, report, index, notes, true);
+        // A large saved map takes a while to index. The window stays usable
+        // and the current view stays in place until the new one is ready.
+        let source = report.clone();
+        self.indexing = None;
+        match thread::Builder::new()
+            .name("saved-map".into())
+            .spawn(move || {
+                let map = source.space_map.as_ref().expect("checked above");
+                (FolderIndex::new(map), map.saved_notes())
+            }) {
+            Ok(task) => self.indexing = Some(Indexing { report, task }),
+            Err(e) => w.set_notice(diagnostic(e).into()),
+        }
+        self.toolbar(w);
     }
 
     fn install(&mut self, w: &MainWindow, indexed: IndexedMap, saved: bool) {
@@ -294,6 +317,8 @@ impl MapState {
         {
             return;
         }
+        // A new scan replaces a saved map that is still being opened.
+        self.indexing = None;
         let Some(root) = self.drives.get(index).cloned() else {
             return;
         };
@@ -341,6 +366,15 @@ impl MapState {
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("File listing stopped")));
             self.display_direct(w, result);
+        }
+        if self.indexing.as_ref().is_some_and(|i| i.task.is_finished())
+            && let Some(Indexing { report, task }) = self.indexing.take()
+        {
+            match task.join() {
+                Ok((index, notes)) => self.install_report(w, report, index, notes, true),
+                Err(_) => worker_error(w),
+            }
+            self.toolbar(w);
         }
         if self.writer.as_ref().is_some_and(|task| task.is_finished())
             && let Some(writer) = self.writer.take()
@@ -492,17 +526,25 @@ impl MapState {
             !standalone && self.target().is_some() && self.scan.is_none() && self.writer.is_none(),
         );
         ui.set_rescan(!self.saved && self.report.is_some() && active.is_some());
-        ui.set_busy(self.scan.is_some());
+        ui.set_busy(self.scan.is_some() || self.indexing.is_some());
+        ui.set_opening(self.scan.is_none() && self.indexing.is_some());
         ui.set_stopping(
             self.scan
                 .as_ref()
                 .is_some_and(|s| s.stop.load(Ordering::Relaxed)),
         );
         ui.set_scanning_drive(
-            self.scan
-                .as_ref()
-                .map(|s| s.root.to_string_lossy().as_ref().into())
-                .unwrap_or_default(),
+            match (&self.scan, &self.indexing) {
+                (Some(scan), _) => scan.root.to_string_lossy().into_owned(),
+                (None, Some(opening)) => opening
+                    .report
+                    .space_map
+                    .as_ref()
+                    .map(|map| spacemap::safe_display(&map.root))
+                    .unwrap_or_default(),
+                (None, None) => String::new(),
+            }
+            .into(),
         );
     }
 
@@ -532,7 +574,7 @@ impl MapState {
         ui.set_used_share((map.used_bytes.unwrap_or(0) as f64 / denom) as f32);
         ui.set_mapped_share((view.total as f64 / denom) as f32);
         ui.set_folder_size(format_bytes(view.total.max(view.scale)).into());
-        ui.set_details(format!("{} {}", view.files, t("files")).into());
+        ui.set_details(file_count(view.files).into());
         let slices = chart::slices(&view);
         ui.set_ring(chart::render(&slices));
         ui.set_slices(ModelRc::new(VecModel::from(slices)));
@@ -566,9 +608,8 @@ impl MapState {
                 self.display_direct(w, Ok((files, 0)));
                 ui.set_file_details(
                     format!(
-                        "{} {}   ·   {}",
-                        map.system_files.len(),
-                        t("files"),
+                        "{}   ·   {}",
+                        file_count(map.system_files.len() as u64),
                         format_bytes(view.system_bytes)
                     )
                     .into(),
@@ -639,9 +680,8 @@ impl MapState {
         let ui = w.global::<MapData>();
         ui.set_file_details(
             format!(
-                "{} {}   ·   {}",
-                view.direct_files,
-                t("files"),
+                "{}   ·   {}",
+                file_count(view.direct_files),
                 format_bytes(view.direct_bytes)
             )
             .into(),
@@ -649,7 +689,7 @@ impl MapState {
         if !self.live() || w.global::<ReportsData>().get_standalone() {
             // A document can only display its own recorded paths. Older
             // reports may list a subset. Keep indices, never duplicate names.
-            let files = recorded_files(map, folder, view.split_system);
+            let files = recorded_files(map, &self.index, self.current, view.split_system);
             let count = files.len();
             let list = FileList::recorded(report.clone(), files);
             self.direct = Some(list.clone());
@@ -688,9 +728,8 @@ impl MapState {
             let bytes = files.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
             ui.set_file_details(
                 format!(
-                    "{} {}   ·   {}",
-                    files.len(),
-                    t("files"),
+                    "{}   ·   {}",
+                    file_count(files.len() as u64),
                     format_bytes(bytes)
                 )
                 .into(),
@@ -950,6 +989,12 @@ struct FolderIndex {
     max_file: u64,
     parents: Vec<usize>,
     children: Vec<Vec<usize>>,
+    /// Recorded files grouped by the folder that directly contains them,
+    /// largest first. Folder `i` has `files[starts[i]..starts[i + 1]]`, as
+    /// indices into the map's file list. Built once, so opening a folder never
+    /// searches every recorded file.
+    files: Vec<usize>,
+    starts: Vec<usize>,
 }
 
 // CLI maps may have a trailing separator on the root; older reports can
@@ -999,7 +1044,43 @@ impl FolderIndex {
             parents[i] = parent;
             children[parent].push(i);
         }
+        // A file belongs to a folder only through the same key, so a report's
+        // spelling of either path cannot move it elsewhere.
+        let slots = rows.len() + 1;
+        let mut starts = vec![0; slots + 1];
+        let owners: Vec<usize> = map
+            .largest
+            .iter()
+            .map(|file| {
+                let owner = parent_of(&file.path)
+                    .and_then(|dir| lookup.get(folder_key(dir).as_ref()))
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                if owner != usize::MAX {
+                    starts[owner + 1] += 1;
+                }
+                owner
+            })
+            .collect();
         drop(lookup);
+        for i in 0..slots {
+            starts[i + 1] += starts[i];
+        }
+        let mut next = starts.clone();
+        let mut files = vec![0; starts[slots]];
+        for (file, owner) in owners.into_iter().enumerate() {
+            if owner != usize::MAX {
+                files[next[owner]] = file;
+                next[owner] += 1;
+            }
+        }
+        drop(next);
+        for i in 0..slots {
+            files[starts[i]..starts[i + 1]].sort_unstable_by(|&a, &b| {
+                let (a, b) = (&map.largest[a], &map.largest[b]);
+                b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path))
+            });
+        }
         for siblings in &mut children {
             siblings.sort_unstable_by(|&a, &b| {
                 rows[b]
@@ -1013,6 +1094,16 @@ impl FolderIndex {
             max_file: map.largest.iter().map(|f| f.bytes).max().unwrap_or(0),
             parents,
             children,
+            files,
+            starts,
+        }
+    }
+
+    /// The recorded files directly in a folder, largest first.
+    fn files_in(&self, folder: usize) -> &[usize] {
+        match self.starts.get(folder..folder + 2) {
+            Some(&[start, end]) => &self.files[start..end],
+            _ => &[],
         }
     }
 
@@ -1038,23 +1129,18 @@ impl FolderIndex {
 }
 
 // Even a saved report with an unusually large file list stays virtualized.
-fn recorded_files(map: &SpaceMap, folder: &str, split_system: bool) -> Vec<usize> {
-    let key = folder_key(folder);
-    let mut files: Vec<_> = map
-        .largest
+fn recorded_files(
+    map: &SpaceMap,
+    index: &FolderIndex,
+    folder: usize,
+    split_system: bool,
+) -> Vec<usize> {
+    index
+        .files_in(folder)
         .iter()
-        .enumerate()
-        .filter(|(_, file)| {
-            parent_of(&file.path).is_some_and(|dir| folder_key(dir) == key)
-                && !(split_system && spacemap::system_file(&map.root, &file.path))
-        })
-        .map(|(i, _)| i)
-        .collect();
-    files.sort_unstable_by(|&a, &b| {
-        let (a, b) = (&map.largest[a], &map.largest[b]);
-        b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path))
-    });
-    files
+        .copied()
+        .filter(|&i| !(split_system && spacemap::system_file(&map.root, &map.largest[i].path)))
+        .collect()
 }
 
 fn file_note(path: &str) -> String {
@@ -1315,7 +1401,7 @@ impl Model for FolderList {
             LegendItem::Grouped => (
                 -3,
                 t("Grouped folders").into(),
-                format!("{} {}", self.grouped_files, t("files")).into(),
+                file_count(self.grouped_files).into(),
                 self.grouped_bytes,
             ),
             LegendItem::Direct => (
@@ -1331,7 +1417,7 @@ impl Model for FolderList {
                     },
                 )
                 .into(),
-                format!("{} {}", self.direct_files, t("files")).into(),
+                file_count(self.direct_files).into(),
                 self.direct_bytes,
             ),
         };
@@ -1420,9 +1506,12 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<MapState>>) {
     let (s, weak) = (state.clone(), w.as_weak());
     ui.on_cancel(move || {
         if let Some(w) = weak.upgrade() {
-            let state = s.borrow();
+            let mut state = s.borrow_mut();
             if let Some(scan) = &state.scan {
                 scan.stop.store(true, Ordering::Relaxed);
+                state.toolbar(&w);
+            } else if state.indexing.take().is_some() {
+                // Keep the current view. The unfinished index is discarded.
                 state.toolbar(&w);
             }
         }
@@ -1481,12 +1570,37 @@ mod tests {
     fn recorded_file_drill_down_only_includes_immediate_children() {
         let mut map = crate::Core::demo::map();
         map.largest.reverse();
-        let direct = recorded_files(&map, r"c:/Users/Demo/Downloads/", false);
+        // An older report can spell a file's folder differently.
+        let archive = map
+            .largest
+            .iter_mut()
+            .find(|f| f.path.ends_with("Archive.zip"))
+            .unwrap();
+        archive.path = "c:/Users/Demo/Downloads/Archive.zip".into();
+        let index = FolderIndex::new(&map);
+        let folder = |path: &str| map.folders.iter().position(|f| f.path == path).unwrap();
+        let direct = recorded_files(&map, &index, folder(r"C:\Users\Demo\Downloads"), false);
         assert_eq!(direct.len(), 2);
         assert_eq!(leaf(&map.largest[direct[0]].path), "Archive.zip");
-        assert!(recorded_files(&map, r"C:\Users\Demo", false).is_empty());
-        let root = recorded_files(&map, r"C:\", false);
+        assert!(recorded_files(&map, &index, folder(r"C:\Users\Demo"), false).is_empty());
+        let root = recorded_files(&map, &index, index.root, false);
         assert_eq!(root.len(), 6);
+        // Windows system files can have a list of their own at the root.
+        assert_eq!(recorded_files(&map, &index, index.root, true).len(), 3);
+        // Each recorded file belongs to one folder at most. World.dat is in a
+        // folder that has no row of its own, so no folder lists it.
+        let mut seen: Vec<_> = (0..=map.folders.len())
+            .flat_map(|i| index.files_in(i).iter().copied())
+            .collect();
+        seen.sort_unstable();
+        let world = map
+            .largest
+            .iter()
+            .position(|f| f.path.ends_with("World.dat"))
+            .unwrap();
+        let listed: Vec<_> = (0..map.largest.len()).filter(|&i| i != world).collect();
+        assert_eq!(seen, listed);
+        assert!(index.files_in(map.folders.len() + 5).is_empty());
         let list = FileList::recorded(Arc::new(Report::new(&[], Some(map))), root);
         assert_eq!(list.row_data(0).unwrap().fraction, 1.);
         assert!(list.row_data(6).is_none());

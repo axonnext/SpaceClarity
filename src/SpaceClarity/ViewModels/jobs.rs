@@ -66,19 +66,28 @@ fn scan_error(state: &Status) -> Option<&'static str> {
 
 // Publish only completed cleanup findings. A write failure still leaves the review available.
 fn finish_scan(
-    items: Vec<Finding>,
+    scan: engine::Scan,
     cancel: &AtomicBool,
     tracker: &Progress,
     save: impl FnOnce(&Report) -> std::io::Result<std::path::PathBuf>,
 ) -> Work {
-    if cancel.load(Ordering::Acquire) {
+    let engine::Scan {
+        findings: items,
+        status,
+    } = scan;
+    if cancel.load(Ordering::Acquire) || status == engine::ScanStatus::Cancelled {
         return Work::Cancelled;
     }
     let state = tracker.snapshot();
     if let Some(error) = scan_error(&state) {
         return Work::Failed(error);
     }
-    if state.unavailable() != 0 {
+    if status == engine::ScanStatus::Failed && state.unavailable() == 0 {
+        return Work::Failed("Could not find the Windows cleanup locations. Scan again.");
+    }
+    // An administrator window that couldn't use the account's own access
+    // found only the system locations.
+    if state.unavailable() != 0 || status != engine::ScanStatus::Complete {
         return if items.is_empty() {
             Work::Failed(
                 "Could not verify your Windows account. Reopen SpaceClarity and scan again.",
@@ -107,8 +116,8 @@ impl Job {
             if demo {
                 return Work::Scanned(Box::new(ScanResult::demo(demo_scan(cancel, tracker))));
             }
-            let items = engine::scan_with_progress(cancel, tracker, readonly);
-            finish_scan(items, cancel, tracker, storage::save_report)
+            let scan = engine::scan_with_progress(cancel, tracker, readonly);
+            finish_scan(scan, cancel, tracker, storage::save_report)
         })
     }
 
@@ -284,7 +293,7 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
         format!(
             "{} {}",
             t(if cleaning { "Processing" } else { "Checking" }),
-            t(&state.location)
+            state.location
         )
     } else {
         String::new()
@@ -456,7 +465,7 @@ pub(super) fn show_demo(w: &MainWindow, cleaning: bool) {
     let target = tracker.snapshot().total * (if cleaning { 65 } else { 58 }) / 100;
     let mut done = 0;
     for row in &rows {
-        tracker.start(&row.rule.group, &row.rule.label);
+        tracker.start(&row.rule.group, &row.rule.display_label());
         if done + units(row) > target {
             tracker.advance(target - done);
             break;
@@ -475,7 +484,7 @@ pub(super) fn show_scan_summary(w: &MainWindow, partial: bool) {
     let rows = crate::Core::demo::findings();
     tracker.prepare(rows.iter().map(|r| (r.rule.group.as_str(), 1)));
     for (i, row) in rows.iter().enumerate() {
-        tracker.start(&row.rule.group, &row.rule.label);
+        tracker.start(&row.rule.group, &row.rule.display_label());
         if partial && i == 0 {
             tracker.account_unavailable();
             tracker.finish_location(1, 0);
@@ -500,7 +509,7 @@ fn demo_scan(cancel: &AtomicBool, p: &Progress) -> Vec<Finding> {
     let rows = crate::Core::demo::findings();
     p.prepare(rows.iter().map(|r| (r.rule.group.as_str(), 1)));
     for (i, row) in rows.iter().enumerate() {
-        p.start(&row.rule.group, &row.rule.label);
+        p.start(&row.rule.group, &row.rule.display_label());
         if !pace.checkpoint(i + 1, rows.len(), cancel) {
             return Vec::new();
         }
@@ -549,7 +558,7 @@ fn demo_cleanup(rows: &[Finding], recycle: bool, cancel: &AtomicBool, p: &Progre
     p.prepare(rows.iter().map(|r| (r.rule.group.as_str(), demo_units(r))));
     let rows: Vec<_> = engine::cleanup_order(rows).collect();
     for (idx, &r) in rows.iter().enumerate() {
-        p.start(&r.rule.group, &r.rule.label);
+        p.start(&r.rule.group, &r.rule.display_label());
         if !p.pace_cleanup(idx + 1, rows.len(), cancel) {
             for row in &rows[idx..] {
                 result.skip_cancelled(row);
@@ -641,16 +650,21 @@ mod tests {
         let tracker = Progress::default();
         tracker.prepare([]);
         let stop = AtomicBool::new(false);
-        let work = finish_scan(crate::Core::demo::findings(), &stop, &tracker, |report| {
-            let state = tracker.snapshot();
-            assert!(state.saving);
-            assert!(report.space_map.is_none());
-            tracker.request_stop(&stop);
-            assert!(!stop.load(Ordering::Acquire));
-            let path = fixture.0.join("cleanup.axn2");
-            storage::write_report(&path, report)?;
-            Ok(path)
-        });
+        let work = finish_scan(
+            complete(crate::Core::demo::findings()),
+            &stop,
+            &tracker,
+            |report| {
+                let state = tracker.snapshot();
+                assert!(state.saving);
+                assert!(report.space_map.is_none());
+                tracker.request_stop(&stop);
+                assert!(!stop.load(Ordering::Acquire));
+                let path = fixture.0.join("cleanup.axn2");
+                storage::write_report(&path, report)?;
+                Ok(path)
+            },
+        );
         let Work::Scanned(scan) = work else {
             panic!("expected a cleanup scan")
         };
@@ -683,7 +697,11 @@ mod tests {
         assert_eq!(state.groups[0].unavailable, 0);
         assert_eq!(state.groups[1].unavailable, 1);
         let stop = AtomicBool::new(false);
-        let run = |items| finish_scan(items, &stop, &tracker, |_| panic!("must not save"));
+        let run = |items| {
+            finish_scan(complete(items), &stop, &tracker, |_| {
+                panic!("must not save")
+            })
+        };
         assert!(matches!(run(vec![]), Work::Failed(_)));
         let windows = crate::Core::demo::findings()
             .into_iter()
@@ -695,11 +713,56 @@ mod tests {
         assert!(matches!(run(vec![]), Work::Cancelled));
     }
 
+    fn complete(findings: Vec<Finding>) -> engine::Scan {
+        engine::Scan {
+            findings,
+            status: engine::ScanStatus::Complete,
+        }
+    }
+
+    #[test]
+    fn only_complete_scans_publish_whatever_the_progress_shows() {
+        let tracker = Progress::default();
+        tracker.prepare([]);
+        let stop = AtomicBool::new(false);
+        let run = |findings: Vec<Finding>, status| {
+            finish_scan(engine::Scan { findings, status }, &stop, &tracker, |_| {
+                panic!("must not save")
+            })
+        };
+        let windows: Vec<Finding> = crate::Core::demo::findings()
+            .into_iter()
+            .filter(|f| f.rule.action.windows_cleanup())
+            .collect();
+        // An administrator window that found only the system locations.
+        assert!(matches!(
+            run(windows.clone(), engine::ScanStatus::Partial),
+            Work::Partial(rows) if rows.len() == windows.len()
+        ));
+        assert!(matches!(
+            run(vec![], engine::ScanStatus::Partial),
+            Work::Failed(_)
+        ));
+        assert!(matches!(
+            run(vec![], engine::ScanStatus::Failed),
+            Work::Failed(_)
+        ));
+        assert!(matches!(
+            run(windows, engine::ScanStatus::Cancelled),
+            Work::Cancelled
+        ));
+        assert!(!tracker.snapshot().saving);
+    }
+
     #[test]
     fn cancelled_and_incomplete_scans_never_publish() {
         let tracker = Progress::default();
         let stop = AtomicBool::new(false);
-        let run = || finish_scan(vec![], &stop, &tracker, |_| panic!("must not save"));
+        let run = || {
+            finish_scan(complete(vec![]), &stop, &tracker, |_| {
+                panic!("must not save")
+            })
+        };
         assert!(matches!(run(), Work::Failed(_)));
         tracker.prepare([]);
         tracker.request_stop(&stop);
@@ -712,7 +775,7 @@ mod tests {
         let tracker = Progress::default();
         tracker.prepare([]);
         let result = finish_scan(
-            crate::Core::demo::findings(),
+            complete(crate::Core::demo::findings()),
             &AtomicBool::new(false),
             &tracker,
             |_| Err(std::io::ErrorKind::PermissionDenied.into()),

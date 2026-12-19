@@ -211,6 +211,32 @@ impl Pack {
     }
 }
 
+/// The largest language file SpaceClarity reads. Each shipped file is
+/// under 100 KiB. A larger file is reported and skipped before it is read in
+/// full, so it never slows a launch, and every other language still loads.
+const PACK_LIMIT: u64 = 1024 * 1024;
+const TOO_LARGE: &str = "Language file too large";
+
+fn read_pack(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let file = fs::File::open(path)?;
+    let too_large = || {
+        std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("{} bytes at most", PACK_LIMIT),
+        )
+    };
+    if file.metadata()?.len() > PACK_LIMIT {
+        return Err(too_large());
+    }
+    let mut text = String::new();
+    file.take(PACK_LIMIT + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > PACK_LIMIT {
+        return Err(too_large());
+    }
+    Ok(text)
+}
+
 #[derive(Default)]
 struct Catalogue {
     builtin: Strings,
@@ -256,7 +282,7 @@ impl Catalogue {
         let mut result = Self::load(
             files
                 .into_iter()
-                .map(|(name, path)| (name, fs::read_to_string(path))),
+                .map(|(name, path)| (name, read_pack(&path))),
         );
         result.errors.extend(errors);
         result
@@ -278,7 +304,13 @@ impl Catalogue {
         let mut groups = BTreeMap::<String, Vec<(String, Source)>>::new();
         for (name, content) in files {
             let src = match content
-                .map_err(|e| Problem::new("Language file unavailable", e.to_string()))
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::FileTooLarge {
+                        Problem::new(TOO_LARGE, e.to_string())
+                    } else {
+                        Problem::new("Language file unavailable", e.to_string())
+                    }
+                })
                 .and_then(|s| parse(&s))
             {
                 Ok(src) => src,
@@ -418,6 +450,17 @@ impl Catalogue {
         {
             return text.replacen("{}", code, 1);
         }
+        // Advice that names a folder keeps the folder exactly as written.
+        #[cfg(windows)]
+        if let Some((before, after)) =
+            crate::Core::storage::ACCOUNT_FOLDER_RECOVERY.split_once("{}")
+            && let Some(folder) = message
+                .strip_prefix(before)
+                .and_then(|rest| rest.strip_suffix(after))
+            && let Some(text) = words.get(crate::Core::storage::ACCOUNT_FOLDER_RECOVERY)
+        {
+            return text.replacen("{}", folder, 1);
+        }
         let key = match message {
             "The selected item is too large for the Recycle Bin." => {
                 "The item was too large for the Recycle Bin."
@@ -490,15 +533,30 @@ impl Catalogue {
         if let Some(s) = self.lookup(key, index) {
             return s.to_owned();
         }
-        // Saved scan descriptions remain language-independent.
-        for template in [
-            "Last played {} days ago. Steam will handle the uninstallation.",
-            "Downloaded {} days ago.",
-            "Untouched for {} days.",
-            "Last changed {} days ago. Review for saved data.",
-            "Last changed {} days ago. Inspection only.",
+        // Saved scan descriptions remain language-independent. Reports from
+        // 0.14.9 and earlier called an installer's age its download date; it
+        // was always the file's age on this PC, and is shown as such.
+        for (saved, template) in [
+            (
+                "Last played {} days ago. Steam will handle the uninstallation.",
+                "Last played {} days ago. Steam will handle the uninstallation.",
+            ),
+            (
+                "Added or changed {} days ago.",
+                "Added or changed {} days ago.",
+            ),
+            ("Downloaded {} days ago.", "Added or changed {} days ago."),
+            ("Untouched for {} days.", "Untouched for {} days."),
+            (
+                "Last changed {} days ago. Review for saved data.",
+                "Last changed {} days ago. Review for saved data.",
+            ),
+            (
+                "Last changed {} days ago. Inspection only.",
+                "Last changed {} days ago. Inspection only.",
+            ),
         ] {
-            if let Some((start, end)) = template.split_once("{}")
+            if let Some((start, end)) = saved.split_once("{}")
                 && let Some(days) = key.strip_prefix(start).and_then(|s| s.strip_suffix(end))
                 && days.parse::<u64>().is_ok()
             {
@@ -584,6 +642,19 @@ pub(crate) fn diagnostic(error: impl std::fmt::Display) -> String {
     let message = error.to_string();
     catalogue().diagnostic(&message, ACTIVE.read().unwrap().index)
 }
+/// A number and its noun as one phrase, so each language can word every
+/// number correctly: `one` is the whole phrase for exactly one, such as
+/// "1 file", and `many` the template for any other number, such as "{} files".
+pub fn count(n: u128, one: &str, many: &str) -> String {
+    count_shown(n == 1, &n.to_string(), one, many)
+}
+/// As `count`, for a number already written out for display.
+pub fn count_shown(one_item: bool, shown: &str, one: &str, many: &str) -> String {
+    t(if one_item { one } else { many }).replacen("{}", shown, 1)
+}
+pub fn file_count(n: u64) -> String {
+    count(n.into(), "1 file", "{} files")
+}
 pub fn confidence(level: &str) -> String {
     match level {
         "High" | "Moderate" | "Low" => t(&format!("{level} confidence")),
@@ -636,24 +707,18 @@ pub fn details() -> Vec<String> {
     }
     rows
 }
+
+/// Every dictionary Setup installs, from its manifest (see build.rs).
+#[cfg(test)]
+const SHIPPED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/shipped_languages.rs"));
+
 #[cfg(test)]
 fn fixtures() -> Catalogue {
-    macro_rules! pack {
-        ($tag:literal) => {
-            (
-                concat!($tag, ".axn2").into(),
-                Ok(include_str!(concat!("../../../Languages/", $tag, ".axn2")).into()),
-            )
-        };
-    }
-    Catalogue::load([
-        pack!("en"),
-        pack!("fr-CA"),
-        pack!("zh-CN"),
-        pack!("vi"),
-        pack!("ru"),
-        pack!("pt-BR"),
-    ])
+    Catalogue::load(
+        SHIPPED
+            .iter()
+            .map(|&(name, text)| (name.to_owned(), Ok(text.to_owned()))),
+    )
 }
 
 #[cfg(test)]
@@ -731,6 +796,15 @@ mod tests {
             ] {
                 assert_eq!(c.diagnostic(message, i) == message, i == 0, "{}", pack.code);
             }
+            // Advice naming the account's folder keeps the folder as written.
+            #[cfg(windows)]
+            {
+                let folder = r"D:\Profiles\Zoë\AppData\Local\SpaceClarity";
+                let advice = crate::Core::storage::ACCOUNT_FOLDER_RECOVERY.replacen("{}", folder, 1);
+                let rendered = c.diagnostic(&advice, i);
+                assert!(rendered.contains(folder) && !rendered.contains("{}"));
+                assert_eq!(rendered == advice, i == 0, "{}", pack.code);
+            }
         }
     }
 
@@ -742,19 +816,64 @@ mod tests {
             KEYS.len(),
             KEYS.iter().map(|(_, id)| id).collect::<BTreeSet<_>>().len()
         );
-        assert_eq!(c.packs.len(), 6);
+        // Every language Setup installs, however many there are.
+        assert!(SHIPPED.iter().any(|&(name, _)| name == "en.axn2"));
+        assert_eq!(c.packs.len(), SHIPPED.len());
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         for p in &c.packs {
             assert!(p.problems.is_empty(), "{} {:?}", p.code, p.problems.first());
             assert_eq!(p.words.len(), KEYS.len());
             assert!(p.summary("remaining").ends_with("100%"));
+            for &(key, _) in KEYS {
+                assert_eq!(
+                    p.words[key].matches("{}").count(),
+                    key.matches("{}").count(),
+                    "{} {key}",
+                    p.code
+                );
+            }
         }
+        let tags = menu().into_iter().map(|(tag, _)| tag).collect::<Vec<_>>();
+        assert_eq!(tags.len(), SHIPPED.len() + 1);
+        for &(name, _) in SHIPPED {
+            let code = name.trim_end_matches(".axn2");
+            assert!(tags.iter().any(|tag| tag == code), "{code} is missing from the menu");
+        }
+        // Canadian French comes first after English. The rest follow by name.
         assert_eq!(
-            menu().into_iter().map(|(tag, _)| tag).collect::<Vec<_>>(),
+            tags,
             ["auto", "en", "fr-CA", "pt-BR", "vi", "ru", "zh-CN"]
         );
     }
 
+    #[test]
+    fn a_count_of_one_takes_its_own_phrase() {
+        assert_eq!(file_count(0), "0 files");
+        assert_eq!(file_count(1), "1 file");
+        assert_eq!(file_count(2), "2 files");
+        assert_eq!(count(1, "1 skipped", "{} skipped"), "1 skipped");
+        assert_eq!(count_shown(false, "1,024", "1 location", "{} locations"), "1,024 locations");
+        let c = catalogue();
+        let (fr, ru) = (c.find("fr-CA").unwrap(), c.find("ru").unwrap());
+        for (key, french, russian) in [
+            ("1 file", "1 fichier", "Файлов: 1"),
+            ("{} files", "{} fichiers", "Файлов: {}"),
+            ("1 location selected", "1 emplacement sélectionné", "Выбрано расположений: 1"),
+            ("1 skipped", "1 ignoré", "Пропущено: 1"),
+            ("{} skipped", "{} ignorés", "Пропущено: {}"),
+        ] {
+            assert_eq!(c.translate(key, fr), french);
+            assert_eq!(c.translate(key, ru), russian);
+        }
+        // Every phrase for one names its number, and every template has a place for it.
+        for &(key, _) in KEYS {
+            if key.starts_with("1 ") {
+                for pack in &c.packs {
+                    assert!(pack.words.get(key).is_some_and(|text| text.contains('1') && !text.contains("{}")), "{key}");
+                }
+            }
+        }
+    }
     #[test]
     fn auto_matches_the_canadian_french_display_language() {
         let c = catalogue();
@@ -806,14 +925,26 @@ mod tests {
         ] {
             assert_eq!(c.translate(key, fr), expected);
         }
-        assert!(c.translate("Downloaded 1 days ago.", fr).contains("1 jour"));
         assert!(
-            !c.translate("Downloaded 1 days ago.", fr)
+            c.translate("Added or changed 1 days ago.", fr).contains("1 jour")
+        );
+        assert!(
+            !c.translate("Added or changed 1 days ago.", fr)
                 .contains("1 jours")
         );
         assert!(
-            c.translate("Downloaded 21 days ago.", fr)
+            c.translate("Added or changed 21 days ago.", fr)
                 .contains("21 jours")
+        );
+        // An earlier report's wording is shown as the file age it measured.
+        let english = c.packs.iter().position(|p| p.code == "en").unwrap();
+        assert_eq!(
+            c.translate("Downloaded 21 days ago.", english),
+            "Added or changed 21 days ago."
+        );
+        assert_eq!(
+            c.translate("Downloaded 21 days ago.", fr),
+            c.translate("Added or changed 21 days ago.", fr)
         );
     }
 
@@ -888,6 +1019,65 @@ mod tests {
         assert_eq!(p.words.len() + 1, KEYS.len());
         assert!(p.summary("remaining").ends_with("99% · 1 remaining"));
         assert_eq!(p.problems[0].context, "navigation.home  ·  Home");
+    }
+
+    /// A copy of a shipped translation under another language code.
+    fn renamed(code: &str, name: &str) -> String {
+        let french = include_str!("../../../Languages/fr-CA.axn2");
+        let start = french.find("code: \"fr-CA\"").unwrap();
+        let line_end = french[start..].find('\n').unwrap() + start;
+        let named = french.find("name: \"").unwrap();
+        let name_end = french[named..].find('\n').unwrap() + named;
+        let mut text = french.to_owned();
+        text.replace_range(named..name_end, &format!("name: \"{name}\""));
+        text.replace_range(start..line_end, &format!("code: \"{code}\""));
+        text
+    }
+
+    #[test]
+    fn a_seventh_language_loads_with_every_check_the_shipped_ones_get() {
+        let seventh = renamed("eo", "Esperanto");
+        let c = Catalogue::load(
+            SHIPPED
+                .iter()
+                .map(|&(name, text)| (name.to_owned(), Ok(text.to_owned())))
+                .chain([("eo.axn2".to_owned(), Ok(seventh))]),
+        );
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        assert_eq!(c.packs.len(), SHIPPED.len() + 1);
+        let pack = &c.packs[c.find("eo").unwrap()];
+        assert_eq!(pack.name, "Esperanto");
+        assert!(pack.problems.is_empty(), "{:?}", pack.problems.first());
+        assert_eq!(pack.words.len(), KEYS.len());
+    }
+
+    #[test]
+    fn a_language_file_over_the_limit_is_reported_and_skipped() {
+        let dir = std::env::temp_dir().join(format!(
+            "spaceclarity-language-limit-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        // A valid file padded inside the document to an exact length.
+        let padded = |code: &str, name: &str, length: u64| {
+            let mut text = renamed(code, name);
+            let end = text.rfind('}').unwrap();
+            let padding = usize::try_from(length).unwrap() - text.len();
+            text.insert_str(end, &" ".repeat(padding));
+            assert_eq!(text.len() as u64, length);
+            text
+        };
+        fs::write(dir.join("en.axn2"), ENGLISH).unwrap();
+        fs::write(dir.join("eo.axn2"), padded("eo", "Esperanto", PACK_LIMIT)).unwrap();
+        fs::write(dir.join("io.axn2"), padded("io", "Ido", PACK_LIMIT + 1)).unwrap();
+        let c = Catalogue::discover(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(c.find("eo").is_some(), "{:?}", c.errors);
+        assert!(c.find("io").is_none());
+        assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
+        assert_eq!(c.errors[0].reason, TOO_LARGE);
+        assert!(c.errors[0].context.starts_with("io.axn2"));
     }
 
     #[test]

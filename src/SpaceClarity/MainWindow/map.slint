@@ -33,6 +33,8 @@ export global MapData {
     in-out property <string> source-root;
     in-out property <bool> rescan;
     in-out property <bool> busy;
+    // Busy indexing a saved map rather than measuring a drive.
+    in-out property <bool> opening;
     in-out property <bool> stopping;
     in-out property <string> scanning-drive;
     in-out property <string> location;
@@ -150,7 +152,8 @@ component DriveChooser inherits Rectangle {
         LabelText {
             x: 0px; y: 2px; width: parent.width; height: 25px;
             color: Ui.teal; font-weight: 600;
-            text: Ui.tr("Measuring folders and files") + "   " + MapData.scanning-drive;
+            text: (MapData.opening ? Ui.tr("Loading…") : Ui.tr("Measuring folders and files"))
+                + "   " + MapData.scanning-drive;
         }
         ProgressIndicator {
             x: 0px; y: 33px; width: parent.width; height: 4px; indeterminate: true;
@@ -390,8 +393,10 @@ component FileRow inherits Rectangle {
 component FilesCard inherits Card {
     private property <int> revision: MapData.file-revision;
     changed revision => { list.content-y = 0px; }
-    private property <bool> narrow: self.width < 350px;
-    LabelText {
+    // The button moves below the heading when both don't fit on one line.
+    private property <bool> narrow: self.width < 350px
+        || (MapData.direct && heading.preferred-width + all-files.preferred-width + 40px > self.width);
+    heading := LabelText {
         x: 18px; y: 10px; height: 35px;
         width: parent.width - 36px - (MapData.direct && !root.narrow ? all-files.width + 4px : 0px);
         text: MapData.system ? Ui.tr("System Files") : MapData.direct ? Ui.tr("Files in this folder") : Ui.tr("Biggest files");
@@ -405,8 +410,10 @@ component FilesCard inherits Card {
         clicked => { MapData.file-scope(false); }
     }
     info := LabelText {
-        x: 18px; y: MapData.direct && root.narrow ? 49px : 43px; height: 22px;
+        x: 18px; y: MapData.direct && root.narrow ? 49px : 43px;
         width: parent.width - 36px - (MapData.direct && root.narrow ? all-files.width : 0px);
+        // A longer translation continues on a second line instead of being cut off.
+        height: max(22px, self.preferred-height); wrap: word-wrap;
         text: MapData.direct ? MapData.file-details : Ui.tr("Relative to the largest file in this scan.");
         font-size: 13px; color: Ui.muted;
     }
@@ -468,17 +475,19 @@ component UsageBar inherits Rectangle {
 }
 
 component DriveUsageCard inherits Card {
-    LabelText {
-        x: 18px; y: 11px; width: back.x - 24px; height: 34px;
+    // The button moves below the heading when both don't fit on one line.
+    private property <bool> stacked: usage.preferred-width + back.preferred-width + 42px > self.width;
+    usage := LabelText {
+        x: 18px; y: 11px; width: (root.stacked ? parent.width : back.x) - 24px; height: 34px;
         text: Ui.tr("Drive Usage"); font-size: 18px; font-weight: 700;
     }
     back := Btn {
-        x: parent.width - self.width - 14px; y: 11px; compact: true;
-        width: min(self.preferred-width, parent.width * 0.46);
+        x: root.stacked ? 18px : parent.width - self.width - 14px; y: root.stacked ? 48px : 11px; compact: true;
+        width: min(self.preferred-width, parent.width * (root.stacked ? 1 : 0.46) - (root.stacked ? 36px : 0px));
         text: Ui.tr("Biggest files"); clicked => { MapData.file-scope(false); }
     }
     ScrollView {
-        x: 18px; y: 58px; width: parent.width - 36px; height: parent.height - self.y - 15px;
+        x: 18px; y: root.stacked ? 92px : 58px; width: parent.width - 36px; height: parent.height - self.y - 15px;
         horizontal-scrollbar-policy: always-off;
         VerticalLayout {
             spacing: 13px; alignment: start;
@@ -513,9 +522,18 @@ component ScanDetails inherits Rectangle {
     changed current => { inspection.content-y = 0px; }
     Card {
         x: 0px; width: root.left-width; height: parent.height;
-        LabelText {
-            x: 19px; y: 12px; width: all.x - 30px; height: 36px;
-            text: Ui.tr("Drive mapped") + "   " + MapData.source-root;
+        // The drive or folder keeps its room. A long translation of the label
+        // is shortened instead.
+        mapped := LabelText {
+            x: 19px; y: 12px; height: 36px;
+            width: max(0px, min(self.preferred-width, all.x - 44px - min(mapped-root.preferred-width, (all.x - 30px) * 0.6)));
+            text: Ui.tr("Drive mapped");
+            font-size: 18px; font-weight: 700;
+        }
+        mapped-root := LabelText {
+            x: mapped.x + mapped.width + 14px; y: 12px; height: 36px;
+            width: max(0px, all.x - 11px - self.x);
+            text: MapData.source-root;
             font-size: 18px; font-weight: 700;
         }
         Rectangle { y: 58px; width: parent.width - 36px; height: 1px; background: Ui.line; }

@@ -1,9 +1,11 @@
 //! The selected reading is an observation. No path from this screen enters cleanup.
 use super::{MainWindow, Shared, TimelineData, TimelinePoint, TimelineRow};
 use crate::Core::{
+    catalog::display_label,
     format_bytes,
     history::{Delta, Forecast, History, Point, Regrowth},
-    localise::t,
+    localise::{count, t},
+    spacemap::safe_display,
     storage::{local_clock, local_date, local_day},
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -241,15 +243,12 @@ fn movers(changes: Vec<Delta>) -> Vec<TimelineRow> {
                 (false, true) => t("Recurring"),
                 _ => t(&d.scope),
             };
+            // A real folder or file name can also happen to be a translation key.
+            // Older histories can hold an unmarked name, so the label is made safe too.
             let label = if d.label.is_empty() {
-                d.path.clone()
-            } else if d.scope == "Map"
-                && d.path.rsplit(['/', '\\']).next() == Some(d.label.as_str())
-            {
-                // A real folder name can also happen to be a translation key.
-                d.label.clone()
+                safe_display(&d.path)
             } else {
-                t(&d.label)
+                safe_display(&display_label(&d.label, d.literal))
             };
             TimelineRow {
                 label: label.into(),
@@ -258,7 +257,7 @@ fn movers(changes: Vec<Delta>) -> Vec<TimelineRow> {
                 detail: if d.path.is_empty() {
                     t(&d.scope)
                 } else {
-                    d.path
+                    safe_display(&d.path)
                 }
                 .into(),
                 path: Default::default(),
@@ -321,7 +320,7 @@ fn regrowth(h: &History, data: &TimelineData) -> Vec<TimelineRow> {
                 pending += 1;
             }
             TimelineRow {
-                label: t(&r.label).into(),
+                label: safe_display(&display_label(&r.label, r.literal)).into(),
                 detail: format!(
                     "{} {}  ·  {}",
                     format_bytes(r.cleared),
@@ -425,7 +424,10 @@ fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Ve
             Some(0.) => t("Drive full"),
             Some(n) if n < 1. => t("Under a day"),
             Some(n) if n > 3650. => t("Over 10 years"),
-            Some(n) => format!("≈ {:.0} {}", n.ceil(), t("days")),
+            Some(n) => {
+                let days = n.ceil();
+                format!("≈ {days:.0} {}", t(if days == 1. { "day" } else { "days" }))
+            }
             None => t("No growth"),
         };
         data.set_metric(eta.into());
@@ -439,9 +441,8 @@ fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Ve
         );
         data.set_explanation(
             format!(
-                "{} {}  ·  {:.1} {}\n{} {} … {}",
-                f.samples,
-                t("readings"),
+                "{}  ·  {:.1} {}\n{} {} … {}",
+                count(f.samples as u128, "{} readings", "{} readings"),
                 f.span_days,
                 t("days"),
                 t("95% rate interval"),
@@ -469,9 +470,8 @@ fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Ve
         rows.push(TimelineRow {
             label: format!("{} {}  ·  {}", period, t("days"), t("Daily growth")).into(),
             detail: format!(
-                "{} {}  ·  {:.1} {}",
-                f.samples,
-                t("readings"),
+                "{}  ·  {:.1} {}",
+                count(f.samples as u128, "{} readings", "{} readings"),
                 f.span_days,
                 t("days")
             )
@@ -526,6 +526,11 @@ impl TimelineState {
         }
         self.present(w);
     }
+    /// Show the latest history without changing the reader's place.
+    pub(super) fn redraw(&self, w: &MainWindow) {
+        self.present(w);
+    }
+
     fn present(&self, w: &MainWindow) {
         let h = self.history.borrow();
         let data = w.global::<TimelineData>();
@@ -700,6 +705,42 @@ pub(super) fn bind(w: &MainWindow, state: Shared<TimelineState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn found_names_in_history_are_shown_as_written() {
+        // Interface text that English already shows differently.
+        let key = "Scan my PC";
+        assert_ne!(t(key), key);
+        let change = |label: &str, literal, path: &str| Delta {
+            label: label.into(),
+            literal,
+            path: path.into(),
+            delta: 5,
+            recurring: false,
+            sudden: false,
+            scope: "Scan".into(),
+        };
+        let rows = movers(vec![
+            change(key, true, r"C:\Steam\steamapps\common\Game"),
+            change(key, false, r"C:\Users\Demo\AppData\Local\Temp"),
+            change("clip\u{202e}4pm.exe", true, "C:\\Downloads\\clip\u{202e}4pm.exe"),
+            change("", false, "C:\\Downloads\\a\u{2066}b"),
+        ]);
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|r| (r.label.as_str(), r.detail.as_str()))
+            .collect();
+        let translated = t(key);
+        assert_eq!(
+            shown,
+            [
+                (key, r"C:\Steam\steamapps\common\Game"),
+                (translated.as_str(), r"C:\Users\Demo\AppData\Local\Temp"),
+                ("clip\u{fffd}4pm.exe", "C:\\Downloads\\clip\u{fffd}4pm.exe"),
+                ("C:\\Downloads\\a\u{fffd}b", "C:\\Downloads\\a\u{fffd}b"),
+            ]
+        );
+    }
+
     #[test]
     fn playback_visits_every_visible_bar_including_short_lived_extremes() {
         for n in [2, 32, 33, 100, 3072] {

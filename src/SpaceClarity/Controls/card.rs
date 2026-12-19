@@ -84,7 +84,10 @@ impl Receipt {
             "Cleanup complete"
         });
         if self.skipped > 0 {
-            format!("{label}  ·  {} {}", self.skipped, t("skipped"))
+            format!(
+                "{label}  ·  {}",
+                crate::Core::localise::count(self.skipped as u128, "1 skipped", "{} skipped")
+            )
         } else {
             label
         }

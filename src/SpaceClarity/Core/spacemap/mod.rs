@@ -66,6 +66,53 @@ const FILE: u8 = 2;
 const DEVICE: u8 = 3;
 const ENTRY: u8 = 4;
 
+/// A saved record of a folder the map could not open.
+#[cfg(test)]
+pub(crate) fn sample_gap(path: &str) -> Unreadable {
+    Unreadable {
+        path: path.into(),
+        cause: Gap::Denied as u8,
+        kind: FOLDER,
+        os_error: 5,
+    }
+}
+
+/// Folders that contain an unreadable entry, from `SpaceMap::gaps`.
+pub(crate) struct MapGaps(std::collections::HashSet<String>);
+
+impl MapGaps {
+    pub(crate) fn contains(&self, folder: &str) -> bool {
+        !self.0.is_empty() && self.0.contains(&gap_key(folder))
+    }
+}
+
+// Unreadable entries are saved after `safe_display`, so folders are matched
+// against them the same way. Names that only look alike are both uncertain.
+fn gap_key(path: &str) -> String {
+    crate::Core::storage::map_key(&safe_display(path))
+}
+
+/// The key followed by the key of each folder above it, ending at the root.
+fn key_ancestors(key: &str) -> impl Iterator<Item = &str> {
+    let root = match key.as_bytes() {
+        [_, b':', b'/', ..] => 3,
+        [b'/', ..] => 1,
+        _ => 0,
+    };
+    // A normalised key uses only forward slashes. Elsewhere, a backslash in a
+    // Unix name is part of the name.
+    let separators: &[char] = if root == 0 { &['/', '\\'] } else { &['/'] };
+    std::iter::once(key)
+        .chain(
+            key.match_indices(separators)
+                .rev()
+                .map(|(i, _)| i)
+                .filter(move |&i| i >= root && i > 0)
+                .map(move |i| &key[..i]),
+        )
+        .chain((root > 0 && key.len() > root).then(|| &key[..root]))
+}
+
 pub(crate) fn safe_display(name: &str) -> String {
     name.replace(|c:char| c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'),"�")
 }
@@ -334,6 +381,35 @@ impl SpaceMap {
         self.skipped += 1;
         *gap.counter(&mut self.coverage) += 1;
         notes.issue(path, gap, kind, os_error);
+    }
+
+    /// Whether every unmeasured entry has a saved path. Reports from earlier
+    /// versions count their gaps without saying where they were.
+    pub(crate) fn gaps_located(&self) -> bool {
+        self.unreadable.len() as u64 >= self.skipped
+    }
+
+    /// Folders whose totals may be missing data: every folder that contains an
+    /// entry the scan could not read, up to the root. Without saved paths only
+    /// the root is known to be affected. See `gaps_located`.
+    pub(crate) fn gaps(&self) -> MapGaps {
+        let mut keys = std::collections::HashSet::new();
+        if self.skipped == 0 {
+            return MapGaps(keys);
+        }
+        keys.insert(gap_key(&self.root));
+        if self.gaps_located() {
+            for row in &self.unreadable {
+                let key = gap_key(&row.path);
+                // A folder already present brought its own ancestors with it.
+                for folder in key_ancestors(&key) {
+                    if !keys.insert(folder.to_owned()) {
+                        break;
+                    }
+                }
+            }
+        }
+        MapGaps(keys)
     }
 
     pub(crate) fn saved_notes(&self) -> Vec<MapNote> {
@@ -1290,6 +1366,60 @@ mod tests {
         let out = t.0.join("partial.axn2");
         crate::Core::storage::write_report(&out, &report).unwrap();
         assert_eq!(crate::Core::storage::read_report(&out).unwrap(), report);
+    }
+
+    #[test]
+    fn every_folder_above_an_unreadable_entry_is_uncertain() {
+        let mut map = SpaceMap {
+            root: r"C:\Users".into(),
+            skipped: 1,
+            unreadable: vec![sample_gap(r"C:\Users\Ann\Docs\Private")],
+            ..Default::default()
+        };
+        let gaps = map.gaps();
+        for folder in [
+            r"C:\Users",
+            "c:/Users/",
+            r"C:\Users\Ann",
+            r"C:\Users\Ann\Docs",
+            r"C:\Users\Ann\Docs\Private",
+        ] {
+            assert!(gaps.contains(folder), "{folder}");
+        }
+        for folder in [
+            r"C:\Users\Ann\Music",
+            r"C:\Users\Ann\Docs\Notes",
+            r"C:\Users\Ann\Docs\Private2",
+            r"C:\Users\Bob",
+        ] {
+            assert!(!gaps.contains(folder), "{folder}");
+        }
+        // The saved record shows hidden characters as replacements.
+        let name = "C:\\Users\\a\u{202e}b";
+        map.unreadable = vec![sample_gap(&safe_display(&format!(r"{name}\c")))];
+        assert!(map.gaps().contains(name));
+        assert!(!map.gaps().contains(r"C:\Users\ab"));
+        // On Unix a backslash is part of a name.
+        let unix = SpaceMap {
+            root: "/home".into(),
+            skipped: 1,
+            unreadable: vec![sample_gap("/home/ann/x\\y")],
+            ..Default::default()
+        };
+        let gaps = unix.gaps();
+        for folder in ["/home", "/home/ann", "/home/ann/x\\y"] {
+            assert!(gaps.contains(folder), "{folder}");
+        }
+        assert!(!gaps.contains("/home/ann/x"));
+        // An earlier report counts its gaps without paths. Only its root is
+        // known to be affected.
+        map.unreadable.clear();
+        assert!(!map.gaps_located());
+        let gaps = map.gaps();
+        assert!(gaps.contains(r"C:\Users") && !gaps.contains(r"C:\Users\Ann"));
+        // A complete map has no uncertain folders.
+        map.skipped = 0;
+        assert!(map.gaps_located() && !map.gaps().contains(r"C:\Users"));
     }
 
     #[test]

@@ -25,10 +25,16 @@ const HISTORY: usize = 12;
 const MAX_ROWS: usize = 160;
 const MAX_PATH: usize = 1024;
 const MAX_LABEL: usize = 80;
-const DOC_TYPE: &str = "spaceclarity/installations";
+pub(crate) const DOC_TYPE: &str = "spaceclarity/installations";
 const FILE_NAME: &str = "installations.axn2";
 // Include the newlines and indentation of installation detail records.
 pub(crate) const DOC_LIMIT: usize = 5 << 20;
+/// AXON values the reader accepts in this document. The most a valid
+/// history can hold, 12 sessions with every permitted detail and changed
+/// folder, is about 363,500 values, whatever its layout. A saved history
+/// stops at the byte limit first, near 230,000. Every other document keeps
+/// the general limit.
+pub(crate) const DOC_VALUES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessWrite {
@@ -847,7 +853,6 @@ fn read_history(path: &Path) -> io::Result<Vec<InstallReport>> {
     validated_history(data)
 }
 
-#[cfg(any(windows, test))]
 pub(crate) fn validate_document(text: &str) -> io::Result<()> {
     validated_history(crate::Core::storage::decode_doc(text, DOC_TYPE, DOC_LIMIT)?).map(drop)
 }
@@ -911,6 +916,20 @@ fn update_history(path: &Path, report: &InstallReport, stop: &AtomicBool) -> io:
             "Demo sessions cannot be saved.",
         ));
     }
+    // A history an earlier version kept moves here later. Never start a new
+    // one in its place.
+    if let Some(dir) = path.parent()
+        && crate::Core::storage::held_back(dir, FILE_NAME)?
+    {
+        return Err(io::Error::other(
+            "The history from your previous version has not been moved yet.",
+        ));
+    }
+    // A new session that could never be read back changes nothing.
+    validated_history(History {
+        schema: 1,
+        sessions: vec![report.clone()],
+    })?;
     let mut sessions = read_history(path)?;
     sessions.insert(0, report.clone());
     sessions.truncate(HISTORY);
@@ -922,7 +941,10 @@ fn update_history(path: &Path, report: &InstallReport, stop: &AtomicBool) -> io:
     };
     let text = loop {
         check(stop)?;
-        match crate::Core::storage::encode(&history, DOC_TYPE, DOC_LIMIT) {
+        // Replace the last readable history only with one the reader accepts.
+        let attempt = crate::Core::storage::encode(&history, DOC_TYPE, DOC_LIMIT)
+            .and_then(|text| validate_document(&text).map(|()| text));
+        match attempt {
             Ok(text) => break text,
             Err(e) => {
                 let Some(largest) = history

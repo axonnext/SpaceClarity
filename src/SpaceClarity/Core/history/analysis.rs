@@ -1,9 +1,11 @@
-use super::{DAY, History, Point, Reading, volume};
+use super::{DAY, History, Point, Reading, literal_label, volume};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct Delta {
     pub label: String,
+    /// The label is a name found on disk, never interface text.
+    pub literal: bool,
     pub path: String,
     pub delta: i128,
     pub recurring: bool,
@@ -14,6 +16,7 @@ pub struct Delta {
 #[derive(Debug, Clone)]
 pub struct Regrowth {
     pub label: String,
+    pub literal: bool,
     pub path: String,
     pub at: u64,
     pub measured: u64,
@@ -135,6 +138,7 @@ impl History {
             let delta = i128::from(last.bytes) - i128::from(first.bytes);
             changes.push(Delta {
                 label: last.label.clone(),
+                literal: literal_label(last.literal, &last.label, &last.path),
                 path: last.path.clone(),
                 delta,
                 recurring: delta > 0 && growth_days.len() >= 3,
@@ -174,6 +178,7 @@ impl History {
                 .filter(|item| item.at > r.at);
             results.push(Regrowth {
                 label: r.label.clone(),
+                literal: literal_label(r.literal, &r.label, &r.path),
                 path: r.path.clone(),
                 at: r.at,
                 cleared: r.cleared,

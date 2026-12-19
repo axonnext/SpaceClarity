@@ -125,13 +125,19 @@ impl Drop for Key {
 }
 
 pub(crate) fn open(parent: HKEY, path: &str, view: u32) -> Result<Option<Key>, ()> {
+    open_key(parent, path, view).map_err(|_| ())
+}
+
+/// As `open`, keeping the Windows error code of a key that exists but
+/// can't be opened, such as one this account may not read.
+pub(crate) fn open_key(parent: HKEY, path: &str, view: u32) -> Result<Option<Key>, u32> {
     let mut handle = null_mut();
     let code =
         unsafe { RegOpenKeyExW(parent, wide(path).as_ptr(), 0, KEY_READ | view, &mut handle) };
     match code {
         ERROR_SUCCESS => Ok(Some(Key(handle))),
         ERROR_FILE_NOT_FOUND => Ok(None),
-        _ => Err(()),
+        code => Err(code),
     }
 }
 
@@ -141,7 +147,7 @@ pub(crate) fn string(key: &Key, name: &str) -> Option<String> {
 
 // Missing optional fields are common. A present field that we cannot read
 // must not be interpreted as evidence that an application is uninstalled.
-fn inventory_string(key: &Key, name: &str) -> Result<Option<String>, ()> {
+pub(crate) fn inventory_string(key: &Key, name: &str) -> Result<Option<String>, ()> {
     let name = wide(name);
     let mut bytes = 0;
     let flags = RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
@@ -321,6 +327,16 @@ pub(super) fn installed_names(
             || loc.downloads.is_none(),
         ..Default::default()
     };
+    installed.add_tokens(loc);
+    for (token, id) in [
+        ("PROGRAMFILES", &FOLDERID_ProgramFiles),
+        ("PROGRAMW6432", &FOLDERID_ProgramFiles),
+        ("PROGRAMFILES(X86)", &FOLDERID_ProgramFilesX86),
+    ] {
+        if let Some(path) = folder(id) {
+            installed.tokens.push((token, path));
+        }
+    }
     let mut machine = false;
     for (hive, view) in [
         (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),

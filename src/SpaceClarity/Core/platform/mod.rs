@@ -8,7 +8,16 @@ pub struct BinItem {
     /// Empty when Windows does not expose the original location.
     pub original_folder: String,
     pub bytes: Option<u64>,
-    pub folder: bool,
+    /// None when Windows did not report whether the item is a folder.
+    pub folder: Option<bool>,
+}
+
+impl BinItem {
+    /// Only an item whose type is known can be chosen for permanent
+    /// deletion, so a folder is never removed as if it were a file.
+    pub fn selectable(&self) -> bool {
+        self.folder.is_some()
+    }
 }
 
 /// Outcomes are in the same order as the reviewed items, including duplicates
@@ -55,7 +64,10 @@ mod other {
     ) -> io::Result<(Vec<super::BinItem>, (u64, u64))> {
         unsupported()
     }
-    pub fn delete_bin_items(_: &[super::BinItem]) -> io::Result<super::BinRemoval> {
+    pub fn delete_bin_items(
+        _: &[super::BinItem],
+        _: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<super::BinRemoval> {
         unsupported()
     }
     pub fn recycle_file_checked(_: &Path, _: &std::fs::File) -> io::Result<()> {
@@ -93,6 +105,10 @@ mod other {
         unsupported()
     }
     pub fn standard_session_blocked() -> bool {
+        false
+    }
+    #[cfg(test)]
+    pub fn inconclusive_without_standard_session() -> bool {
         false
     }
     pub fn restart_as_admin() -> io::Result<()> {
@@ -197,20 +213,60 @@ struct BinSnapshot<T> {
     items: Vec<(BinItem, T)>,
 }
 
+/// What happened to a checked selection at the hand-over to Windows.
+#[cfg(any(windows, test))]
+enum Handoff {
+    /// A stop request came first. Nothing reached Windows.
+    Cancelled,
+    /// Windows received the batch, or preparing it failed. Either way the
+    /// Recycle Bin must be read again before reporting anything.
+    Attempted(std::io::Result<()>),
+}
+
+/// Queue each target, then submit the batch once. A stop request is honoured
+/// before every item and one last time immediately before submission. A
+/// queued batch that is never submitted is discarded with its owner.
+#[cfg(any(windows, test))]
+fn submit_batch<T>(
+    targets: &[&T],
+    stopped: &dyn Fn() -> bool,
+    mut enqueue: impl FnMut(&T) -> std::io::Result<()>,
+    submit: impl FnOnce() -> std::io::Result<()>,
+) -> Handoff {
+    for &target in targets {
+        if stopped() {
+            return Handoff::Cancelled;
+        }
+        if let Err(e) = enqueue(target) {
+            return Handoff::Attempted(Err(e));
+        }
+    }
+    if stopped() {
+        return Handoff::Cancelled;
+    }
+    Handoff::Attempted(submit())
+}
+
 /// Validate the entire selection before passing *any* live object to the Shell.
 /// Never reconstruct an object from a name, a stored PIDL, or a report.
+/// `stop` is the cleanup's own stop request. It applies until submission.
 #[cfg(any(windows, test))]
 fn checked_bin_delete<T>(
     selected: &[BinItem],
-    mut read: impl FnMut() -> std::io::Result<BinSnapshot<T>>,
-    remove: impl FnOnce(&[&T]) -> std::io::Result<()>,
+    stop: &std::sync::atomic::AtomicBool,
+    mut read: impl FnMut(&std::sync::atomic::AtomicBool) -> std::io::Result<BinSnapshot<T>>,
+    remove: impl FnOnce(&[&T], &dyn Fn() -> bool) -> Handoff,
 ) -> std::io::Result<BinRemoval> {
-    use std::{collections::HashMap, io::Error};
+    use std::{
+        collections::HashMap,
+        io::{Error, ErrorKind},
+        sync::atomic::{AtomicBool, Ordering},
+    };
     let changed = || Error::other("The Recycle Bin changed. Reopen it and review your selection.");
     if selected.is_empty() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
+        return Err(ErrorKind::InvalidInput.into());
     }
-    let before = read()?;
+    let before = read(stop)?;
     let mut remaining = HashMap::with_capacity(before.items.len());
     for (item, object) in &before.items {
         if item.identity.is_empty()
@@ -227,16 +283,23 @@ fn checked_bin_delete<T>(
         let (actual, object) = remaining
             .remove(expected.identity.as_slice())
             .ok_or_else(changed)?;
-        if actual != expected {
+        if actual != expected || !actual.selectable() {
             return Err(changed());
         }
         targets.push(object);
     }
 
-    // Re-read once even on a Shell error. An interrupted batch may have
-    // removed some items. Never retry it or claim unverified removals.
-    let submitted = remove(&targets).is_ok();
-    let after = read()?;
+    // A stop request that arrived while the selection was being read and
+    // queued keeps the whole batch from Windows.
+    let stopped = || stop.load(Ordering::Relaxed);
+    let submitted = match remove(&targets, &stopped) {
+        Handoff::Cancelled => return Err(ErrorKind::Interrupted.into()),
+        Handoff::Attempted(result) => result.is_ok(),
+    };
+    // Re-read once even on a Shell error or a later stop request. An
+    // interrupted batch may have removed some items. Never retry it or
+    // claim unverified removals.
+    let after = read(&AtomicBool::new(false))?;
     let mut checked: HashMap<_, _> = selected
         .iter()
         .enumerate()
@@ -281,8 +344,19 @@ fn checked_bin_delete<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{BinItem, BinSnapshot, BinStatus, checked_bin_delete, checked_elevation};
-    use std::io;
+    use super::{
+        BinItem, BinSnapshot, BinStatus, Handoff, checked_bin_delete, checked_elevation,
+        submit_batch,
+    };
+    use std::{
+        cell::Cell,
+        io,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    fn submitted(result: io::Result<()>) -> Handoff {
+        Handoff::Attempted(result)
+    }
 
     #[test]
     fn only_a_specific_shell_size_failure_allows_an_item_prompt() {
@@ -342,7 +416,7 @@ mod tests {
             name: "same.txt".into(),
             original_folder: "Downloads".into(),
             bytes: Some(8),
-            folder: false,
+            folder: Some(false),
         }
     }
 
@@ -358,10 +432,11 @@ mod tests {
         let mut views = [snapshot(&[1, 2, 3, 4]), snapshot(&[4, 2])].into_iter();
         let result = checked_bin_delete(
             &[item(3), item(1)],
-            || Ok(views.next().unwrap()),
-            |targets| {
+            &AtomicBool::new(false),
+            |_| Ok(views.next().unwrap()),
+            |targets, _| {
                 assert_eq!(targets, &[&3, &1]);
-                Ok(())
+                submitted(Ok(()))
             },
         );
         let result = result.unwrap();
@@ -380,14 +455,31 @@ mod tests {
             vec![item(1), changed],
             vec![item(1), item(1)],
         ] {
-            assert!(checked_bin_delete(&selected, || Ok(snapshot(&[1, 2])), |_| panic!()).is_err());
+            assert!(
+                checked_bin_delete(
+                    &selected,
+                    &AtomicBool::new(false),
+                    |_| Ok(snapshot(&[1, 2])),
+                    |_, _| panic!()
+                )
+                .is_err()
+            );
         }
-        assert!(checked_bin_delete(&[item(1)], || Ok(snapshot(&[1, 1])), |_| panic!()).is_err());
         assert!(
             checked_bin_delete(
                 &[item(1)],
-                || Err::<BinSnapshot<u8>, _>(io::ErrorKind::Other.into()),
-                |_| panic!()
+                &AtomicBool::new(false),
+                |_| Ok(snapshot(&[1, 1])),
+                |_, _| panic!()
+            )
+            .is_err()
+        );
+        assert!(
+            checked_bin_delete(
+                &[item(1)],
+                &AtomicBool::new(false),
+                |_| Err::<BinSnapshot<u8>, _>(io::ErrorKind::Other.into()),
+                |_, _| panic!()
             )
             .is_err()
         );
@@ -399,8 +491,9 @@ mod tests {
             let mut views = [snapshot(&[1, 2, 3]), snapshot(&ids)].into_iter();
             let result = checked_bin_delete(
                 &[item(2), item(1)],
-                || Ok(views.next().unwrap()),
-                |_| Ok(()),
+                &AtomicBool::new(false),
+                |_| Ok(views.next().unwrap()),
+                |_, _| submitted(Ok(())),
             )
             .unwrap();
             assert_eq!(result.bytes, 0);
@@ -414,14 +507,21 @@ mod tests {
         for ids in [vec![2, 2], vec![1, 1, 2]] {
             let mut views = [snapshot(&[1, 2]), snapshot(&ids)].into_iter();
             assert!(
-                checked_bin_delete(&[item(1)], || Ok(views.next().unwrap()), |_| Ok(())).is_err()
+                checked_bin_delete(
+                    &[item(1)],
+                    &AtomicBool::new(false),
+                    |_| Ok(views.next().unwrap()),
+                    |_, _| submitted(Ok(()))
+                )
+                .is_err()
             );
         }
         let mut views = [snapshot(&[1, 2, 3]), snapshot(&[2, 3])].into_iter();
         let result = checked_bin_delete(
             &[item(2), item(1)],
-            || Ok(views.next().unwrap()),
-            |_| Err(io::ErrorKind::Interrupted.into()),
+            &AtomicBool::new(false),
+            |_| Ok(views.next().unwrap()),
+            |_, _| submitted(Err(io::ErrorKind::Interrupted.into())),
         )
         .unwrap();
         assert_eq!(result.bytes, 0);
@@ -433,12 +533,151 @@ mod tests {
         let mut views = [snapshot(&[1, 2, 3]), snapshot(&[2, 3])].into_iter();
         let result = checked_bin_delete(
             &[item(2), item(1)],
-            || Ok(views.next().unwrap()),
-            |_| Ok(()),
+            &AtomicBool::new(false),
+            |_| Ok(views.next().unwrap()),
+            |_, _| submitted(Ok(())),
         )
         .unwrap();
         assert_eq!(result.bytes, 8);
         assert_eq!(result.states, [BinStatus::Retained, BinStatus::Removed]);
+    }
+
+    /// Run a deletion of items 1 and 2 from a bin holding 1, 2 and 3. `at`
+    /// picks the moment the stop request arrives. Returns the result, the
+    /// number of queued items, submissions and snapshots.
+    fn stop_at(at: &str) -> (io::Result<Vec<BinStatus>>, usize, usize, usize) {
+        let stop = AtomicBool::new(false);
+        let (queued, submissions, reads) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let result = checked_bin_delete(
+            &[item(1), item(2)],
+            &stop,
+            |flag| {
+                reads.set(reads.get() + 1);
+                if reads.get() == 1 {
+                    if at == "snapshot" {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    Ok(snapshot(&[1, 2, 3]))
+                } else {
+                    // Reconciliation always runs to completion.
+                    assert!(!flag.load(Ordering::Relaxed));
+                    Ok(snapshot(&[3]))
+                }
+            },
+            |targets, stopped| {
+                submit_batch(
+                    targets,
+                    stopped,
+                    |_| {
+                        queued.set(queued.get() + 1);
+                        if (at == "queue" && queued.get() == 1)
+                            || (at == "last item" && queued.get() == targets.len())
+                        {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        Ok(())
+                    },
+                    || {
+                        submissions.set(submissions.get() + 1);
+                        if at == "submission" {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        );
+        (
+            result.map(|removal| removal.states),
+            queued.get(),
+            submissions.get(),
+            reads.get(),
+        )
+    }
+
+    #[test]
+    fn an_item_of_unknown_type_is_never_deleted() {
+        let mut unknown = snapshot(&[1, 2]);
+        unknown.items[0].0.folder = None;
+        let mut selected = item(1);
+        selected.folder = None;
+        let result = checked_bin_delete(
+            &[selected],
+            &AtomicBool::new(false),
+            |_| Ok(snapshot_like(&unknown)),
+            |_, _| panic!("an unknown type must never reach Windows"),
+        );
+        assert!(result.is_err());
+        // The type became unknown after the item was chosen.
+        let result = checked_bin_delete(
+            &[item(1)],
+            &AtomicBool::new(false),
+            |_| Ok(snapshot_like(&unknown)),
+            |_, _| panic!("a changed type must never reach Windows"),
+        );
+        assert!(result.is_err());
+    }
+
+    fn snapshot_like(view: &BinSnapshot<u8>) -> BinSnapshot<u8> {
+        BinSnapshot {
+            bytes: view.bytes,
+            items: view.items.clone(),
+        }
+    }
+
+    #[test]
+    fn a_stop_request_before_submission_keeps_the_batch_from_windows() {
+        for (at, expected_queued) in [("snapshot", 0), ("queue", 1), ("last item", 2)] {
+            let (result, queued, submissions, reads) = stop_at(at);
+            assert_eq!(
+                result.unwrap_err().kind(),
+                io::ErrorKind::Interrupted,
+                "{at}"
+            );
+            assert_eq!(
+                (queued, submissions, reads),
+                (expected_queued, 0, 1),
+                "{at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_request_after_submission_still_reconciles_the_bin() {
+        let (result, queued, submissions, reads) = stop_at("submission");
+        assert_eq!(result.unwrap(), [BinStatus::Removed; 2]);
+        assert_eq!((queued, submissions, reads), (2, 1, 2));
+        let (result, _, submissions, reads) = stop_at("never");
+        assert_eq!(result.unwrap(), [BinStatus::Removed; 2]);
+        assert_eq!((submissions, reads), (1, 2));
+    }
+
+    #[test]
+    fn a_failed_enqueue_is_reconciled_without_submitting() {
+        let stop = AtomicBool::new(false);
+        let (submissions, reads) = (Cell::new(0), Cell::new(0));
+        let result = checked_bin_delete(
+            &[item(1), item(2)],
+            &stop,
+            |_| {
+                reads.set(reads.get() + 1);
+                Ok(snapshot(&[1, 2]))
+            },
+            |targets, stopped| {
+                submit_batch(
+                    targets,
+                    stopped,
+                    |_| Err(io::ErrorKind::Other.into()),
+                    || {
+                        submissions.set(submissions.get() + 1);
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(result.states, [BinStatus::Retained; 2]);
+        assert_eq!((submissions.get(), reads.get()), (0, 2));
     }
 
     #[test]

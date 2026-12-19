@@ -26,7 +26,12 @@ pub(super) fn apply_theme(w: &MainWindow, name: &str) {
     w.global::<Ui>().invoke_apply_theme(index as i32);
 }
 
-pub(super) const SESSION_NOTICE: &str = "Changes last until you exit. Check that you can write to the SpaceClarity folder in %LOCALAPPDATA%.";
+pub(super) const SESSION_NOTICE: &str = "Changes last until you exit. Check that you can write to {}.";
+
+/// The session-only warning, naming the account's actual data folder.
+pub(super) fn session_notice() -> String {
+    t(SESSION_NOTICE).replacen("{}", &storage::data_folder_display(), 1)
+}
 
 // A directory or file may remain busy beyond the short retries in storage.
 // Keep one deadline, never a snapshot of settings that could go stale.
@@ -90,6 +95,11 @@ pub(super) struct Preferences {
     #[cfg(windows)]
     protection: Option<thread::JoinHandle<io::Result<storage::PrivacyReport>>>,
     save_state: SettingsSave,
+    /// Bytes removed in this session that the saved total doesn't include
+    /// yet. Only the receipt itself is retried, never a resave of cached
+    /// preferences, so another window's receipts are never lost.
+    removed_pending: u64,
+    removed_state: SettingsSave,
     startup: Option<startup::Snapshot>,
     last_startup_check: Instant,
 }
@@ -114,8 +124,60 @@ impl Preferences {
             #[cfg(windows)]
             protection: None,
             save_state: SettingsSave::default(),
+            removed_pending: 0,
+            removed_state: SettingsSave::default(),
             startup: None,
             last_startup_check: Instant::now(),
+        }
+    }
+
+    /// Count permanently removed bytes. Demo and session-only preferences
+    /// stay in memory. Otherwise the receipt is added under the account's
+    /// lock, and a busy lock retries the receipt alone.
+    pub(super) fn add_removed(&mut self, w: &MainWindow, bytes: u64) {
+        if self.demo || self.session_only {
+            self.settings.lifetime_bytes = self.settings.lifetime_bytes.saturating_add(bytes);
+            return;
+        }
+        self.removed_pending = self.removed_pending.saturating_add(bytes);
+        if !self.blocked {
+            self.flush_removed(w, 0);
+        }
+    }
+
+    fn flush_removed(&mut self, w: &MainWindow, attempt: usize) {
+        self.removed_state.pending = None;
+        if self.removed_pending == 0 || self.demo || self.session_only || self.blocked {
+            return;
+        }
+        match storage::add_removed(self.removed_pending) {
+            Ok(total) => {
+                self.settings.lifetime_bytes = total;
+                self.removed_pending = 0;
+            }
+            Err(error) if storage::unreadable_settings(&error) => {
+                // Only an explicit replacement may overwrite these settings.
+                self.blocked = true;
+                w.set_notice(
+                    format!("{} {}", t("Could not read settings."), diagnostic(error)).into(),
+                );
+            }
+            Err(error) => {
+                if storage::temporary_lock(&error) {
+                    self.removed_state.schedule(Instant::now(), attempt);
+                    if attempt > 0 {
+                        return;
+                    }
+                }
+                w.set_notice(
+                    format!(
+                        "{} {}",
+                        t("Could not update the lifetime total."),
+                        diagnostic(error)
+                    )
+                    .into(),
+                );
+            }
         }
     }
 
@@ -132,11 +194,14 @@ impl Preferences {
         let normal = !self.demo && !self.blocked && !self.session_only;
         ui.set_privacy_review(cfg!(windows) && normal);
         ui.set_folder_blocked(self.session_only);
+        if self.session_only {
+            ui.set_session_notice(session_notice().into());
+        }
         #[cfg(windows)]
         ui.set_shared_folder(normal && !storage::private_storage());
         ui.set_recycle(s.recycle_downloads);
         ui.set_readonly_caches(s.include_readonly_caches);
-        ui.set_lifetime(format_bytes(s.lifetime_bytes).into());
+        ui.set_lifetime(format_bytes(s.lifetime_bytes.saturating_add(self.removed_pending)).into());
         ui.set_tray(s.tray);
         ui.set_low_space(s.low_space);
         ui.set_weekly(s.weekly);
@@ -263,7 +328,15 @@ impl Preferences {
         if self.demo || self.session_only || self.blocked != replacing {
             return;
         }
-        match storage::save_settings(&self.settings) {
+        // A replacement writes the total shown, including this session's receipts.
+        let mut settings = self.settings.clone();
+        let result = if replacing {
+            settings.lifetime_bytes = settings.lifetime_bytes.saturating_add(self.removed_pending);
+            storage::replace_settings(&settings)
+        } else {
+            storage::save_settings(&settings)
+        };
+        match result {
             Ok(()) => {
                 if self
                     .save_state
@@ -271,7 +344,19 @@ impl Preferences {
                 {
                     w.set_notice(Default::default());
                 }
+                if replacing {
+                    self.settings.lifetime_bytes = settings.lifetime_bytes;
+                    self.removed_pending = 0;
+                }
                 self.blocked = false;
+            }
+            Err(error) if !replacing && storage::unreadable_settings(&error) => {
+                // The settings became unreadable after they were loaded. Only
+                // an explicit replacement may overwrite them.
+                self.blocked = true;
+                let warning = format!("{} {}", t("Could not read settings."), diagnostic(error));
+                w.set_notice(warning.as_str().into());
+                self.save_state.warning = Some(warning);
             }
             Err(error) => {
                 // Replacing an unreadable document always needs explicit confirmation.
@@ -381,6 +466,10 @@ impl Preferences {
         if let Some(attempt) = self.save_state.due(Instant::now()) {
             self.persist(w, attempt, false);
         }
+        if let Some(attempt) = self.removed_state.due(Instant::now()) {
+            self.flush_removed(w, attempt);
+            self.refresh(w);
+        }
         let ui = w.global::<SettingsData>();
         if let Some(result) = self.poll_hibernation() {
             ui.set_hibernating(false);
@@ -428,6 +517,10 @@ impl Preferences {
                     .map_or(self.settings.startup, startup::Snapshot::current))
         {
             if let Err(e) = self.set_startup(w, action) {
+                // Settings that became unreadable are replaced only with consent.
+                if storage::unreadable_settings(&e) {
+                    self.blocked = true;
+                }
                 w.set_notice(
                     format!(
                         "{} {}",
@@ -719,6 +812,8 @@ mod tests {
         assert!(!storage::temporary_lock(&io::Error::other(
             "settings error"
         )));
+        // Another window holds the account's document lock.
+        assert!(storage::temporary_lock(&io::ErrorKind::WouldBlock.into()));
     }
 
     #[test]

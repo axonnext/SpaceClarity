@@ -90,6 +90,19 @@ fn wait_for_report(app: &App, w: &MainWindow) {
     }
 }
 
+// A saved map is indexed off the UI thread before it replaces the view.
+fn wait_for_map(app: &App, w: &MainWindow) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while w.global::<MapData>().get_opening() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "saved map was not indexed"
+        );
+        app.map.borrow_mut().tick(w, &app.history);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 fn check() {
     shots::install().unwrap();
     let w = MainWindow::new().unwrap();
@@ -872,8 +885,31 @@ fn check() {
     assert_eq!(r.get_rows().row_count(), recorded.largest.len());
     click(980., 289.);
     dispatch(&mut app);
-    render();
+    // The map page opens at once and shows the saved map when it is indexed.
     assert_eq!(w.get_page(), MAP);
+    wait_for_map(&app, &w);
+    render();
+    assert!(!w.global::<MapData>().get_busy());
+    assert!(w.global::<MapData>().get_saved());
+    // A newer saved map replaces one that is still being indexed, and
+    // cancelling an unfinished one keeps the current view.
+    let elsewhere = |root: &str| {
+        let mut copy = (*report).clone();
+        copy.space_map.as_mut().unwrap().root = root.into();
+        std::sync::Arc::new(copy)
+    };
+    let shown = w.global::<MapData>().get_source_root();
+    app.map.borrow_mut().show_saved(&w, elsewhere(r"E:\"));
+    app.map.borrow_mut().show_saved(&w, report.clone());
+    assert!(w.global::<MapData>().get_busy() && w.global::<MapData>().get_opening());
+    wait_for_map(&app, &w);
+    assert_eq!(w.global::<MapData>().get_source_root(), shown);
+    app.map.borrow_mut().show_saved(&w, elsewhere(r"F:\"));
+    w.global::<MapData>().invoke_cancel();
+    assert!(!w.global::<MapData>().get_busy() && !w.global::<MapData>().get_opening());
+    std::thread::sleep(Duration::from_millis(50));
+    app.map.borrow_mut().tick(&w, &app.history);
+    assert_eq!(w.global::<MapData>().get_source_root(), shown);
     assert!(w.global::<MapData>().get_saved());
     assert!(!w.global::<MapData>().get_live());
     assert!(app.cleanup.borrow().all().is_empty());
@@ -918,6 +954,7 @@ fn check() {
     assert!(r.get_baseline().is_empty() && r.get_selected().path.is_empty());
     r.invoke_browse_map();
     dispatch(&mut app);
+    wait_for_map(&app, &w);
     assert!(w.global::<MapData>().get_saved());
     w.invoke_navigate(REPORTS);
     dispatch(&mut app);
@@ -1339,6 +1376,28 @@ fn check() {
     c.invoke_toggle(0, -1);
     c.invoke_expand(0);
     c.invoke_toggle(0, 0);
+    c.invoke_review_selection();
+    assert_eq!(c.get_selected_count(), 0);
+    assert!(!c.get_confirming());
+    // A Recycle Bin that Windows could not list during the scan stays in the
+    // review, with nothing to select until opening it lists the bin again.
+    let bin = crate::Core::demo::findings()
+        .into_iter()
+        .find(|f| f.rule.action == crate::Core::catalog::Action::RecycleBin)
+        .unwrap();
+    app.findings(
+        &w,
+        vec![crate::Core::engine::Finding::unlisted_bin(bin.rule.clone())],
+    );
+    app.view_results(&w);
+    let row = c.get_rows().row_data(0).unwrap();
+    assert!(row.inspect_only && !row.checked);
+    assert!(
+        row.detail
+            .as_str()
+            .starts_with(&t("Could not list the Recycle Bin."))
+    );
+    c.invoke_toggle(0, -1);
     c.invoke_review_selection();
     assert_eq!(c.get_selected_count(), 0);
     assert!(!c.get_confirming());

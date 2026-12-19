@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     io,
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 mod analysis;
@@ -68,6 +69,10 @@ struct Reading {
     label: String,
     bytes: u64,
     mapped: bool,
+    /// The label is a name found on disk or in a Steam manifest, never
+    /// interface text. Older histories omit it. See `literal_label`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    literal: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -77,6 +82,8 @@ pub struct Recovery {
     label: String,
     cleared: u64,
     remaining: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    literal: bool,
 }
 
 impl Recovery {
@@ -87,8 +94,21 @@ impl Recovery {
             label: row.rule.label.clone(),
             cleared: bytes.min(row.bytes),
             remaining: row.bytes.saturating_sub(bytes),
+            literal: row.rule.literal_label(),
         }
     }
+}
+
+/// Histories written before 0.15.0 do not mark literal names. A download or an
+/// app folder is labelled with its own name, the last part of its path. No
+/// interface label equals the last part of its path.
+fn literal_label(flagged: bool, label: &str, path: &str) -> bool {
+    flagged
+        || path
+            .trim_end_matches(['\\', '/'])
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|leaf| leaf == label)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,7 +207,11 @@ impl Journal {
             let previous = current.prune_state();
             let edited = edit(&mut current);
             current.prune(now());
-            if edited || previous != current.prune_state() {
+            // A history an earlier version kept moves here later. Starting a
+            // new one now would stop it, so this session's records stay in memory.
+            if (edited || previous != current.prune_state())
+                && !storage::held_back(dir, "history.axn2")?
+            {
                 current.save(&path)?;
             }
             Ok(current)
@@ -335,6 +359,91 @@ struct DriveSample {
     total: u64,
 }
 
+// Every local drive with a capacity reading. Some drives answer slowly, so
+// this never runs on the UI thread for a saved history.
+fn drive_samples(system: &str, system_reading: Option<(u64, u64)>) -> Vec<DriveSample> {
+    let mut samples = Vec::new();
+    for root in platform::drives()
+        .into_iter()
+        .filter(|root| platform::local_capacity_drive(root))
+    {
+        let drive = volume(&root.to_string_lossy()).to_ascii_uppercase();
+        let reading = if drive == system {
+            system_reading
+        } else {
+            None
+        }
+        .or_else(|| platform::disk_space(&root).ok());
+        if let (Some((free, total)), Some(serial)) = (reading, serial(&root)) {
+            samples.push(DriveSample {
+                drive,
+                serial,
+                free,
+                total,
+            });
+        }
+    }
+    samples
+}
+
+// Revalidate the account and cached path before every transaction.
+fn commit(path: &Path, edit: impl FnOnce(&mut Journal) -> bool) -> io::Result<Journal> {
+    storage::in_user_scope(|| {
+        let dir = storage::app_dir()?;
+        if dir.join("history.axn2") != path {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The history folder changed. Reopen SpaceClarity.",
+            ));
+        }
+        Journal::transact(&dir, edit)
+    })
+}
+
+type Job = Box<dyn FnOnce() -> io::Result<Journal> + Send>;
+
+/// Changes to the history file run on one background thread, one at a time
+/// and in the order they were made, so a busy account lock or a slow drive
+/// never holds up the window. `History::poll` applies the results.
+struct Queue {
+    jobs: mpsc::Sender<Job>,
+    done: mpsc::Receiver<io::Result<Journal>>,
+    pending: usize,
+    /// The latest committed state, shown once no change is still waiting.
+    latest: Option<Journal>,
+}
+
+impl Queue {
+    fn start() -> io::Result<Self> {
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (outbox, done) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("history".into())
+            .spawn(move || {
+                for job in inbox {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        .unwrap_or_else(|_| Err(io::Error::other("History update stopped")));
+                    if outbox.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            jobs,
+            done,
+            pending: 0,
+            latest: None,
+        })
+    }
+}
+
+/// Settings this window has asked for but the history file may not hold yet.
+#[derive(Default)]
+struct Requested {
+    days: Option<u32>,
+    periodic: Option<bool>,
+}
+
 pub struct History {
     data: Journal,
     file: Option<PathBuf>,
@@ -342,6 +451,8 @@ pub struct History {
     system: String,
     selected: String,
     pub error: String,
+    queue: Option<Queue>,
+    requested: Requested,
 }
 
 impl History {
@@ -358,6 +469,8 @@ impl History {
             selected: system.clone(),
             system,
             error: String::new(),
+            queue: None,
+            requested: Requested::default(),
         };
         if standalone {
             return history;
@@ -374,6 +487,8 @@ impl History {
                 Ok((file, data)) => {
                     history.file = Some(file);
                     history.data = data;
+                    // Without a background thread, changes are saved directly.
+                    history.queue = Queue::start().ok();
                 }
                 Err(e) => {
                     history.error =
@@ -388,10 +503,10 @@ impl History {
         self.demo || self.file.is_some()
     }
     pub fn retention(&self) -> u32 {
-        self.data.days
+        self.requested.days.unwrap_or(self.data.days)
     }
     pub fn periodic(&self) -> bool {
-        self.data.periodic && self.enabled() && !self.demo
+        self.requested.periodic.unwrap_or(self.data.periodic) && self.enabled() && !self.demo
     }
     fn enabled(&self) -> bool {
         self.writable() && self.retention() != 0
@@ -416,41 +531,102 @@ impl History {
         }
     }
 
-    fn update(&mut self, edit: impl FnOnce(&mut Journal) -> bool) {
-        if let Some(path) = &self.file {
-            // Revalidate the account and cached path before every transaction.
-            let saved = storage::in_user_scope(|| {
-                let dir = storage::app_dir()?;
-                if dir.join("history.axn2") != *path {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "The history folder changed. Reopen SpaceClarity.",
-                    ));
-                }
-                Journal::transact(&dir, edit)
-            });
-            match saved {
-                Ok(data) => {
-                    self.data = data;
-                    self.error.clear();
-                }
-                Err(e) => {
-                    self.error = format!("History changes could not be saved. {e}");
-                    return;
-                }
-            }
+    fn update(&mut self, edit: impl FnOnce(&mut Journal) -> bool + Send + 'static) {
+        if let Some(path) = self.file.clone() {
+            self.submit(Box::new(move || commit(&path, edit)));
         } else if self.demo {
             edit(&mut self.data);
             self.data.prune(now());
+            self.keep_selection();
         }
+    }
+
+    // Queue a change to the history file, or save it at once if there is no
+    // background thread.
+    fn submit(&mut self, job: Job) {
+        let job = match &mut self.queue {
+            Some(queue) => match queue.jobs.send(job) {
+                Ok(()) => {
+                    queue.pending += 1;
+                    return;
+                }
+                Err(mpsc::SendError(job)) => job,
+            },
+            None => job,
+        };
+        self.queue = None;
+        self.requested = Requested::default();
+        let result = job();
+        self.apply(result);
+        self.keep_selection();
+    }
+
+    fn apply(&mut self, result: io::Result<Journal>) {
+        match result {
+            Ok(data) => {
+                self.data = data;
+                self.error.clear();
+            }
+            Err(e) => self.error = format!("History changes could not be saved. {e}"),
+        }
+    }
+
+    fn keep_selection(&mut self) {
         if !self.drives().contains(&self.selected) {
             self.selected = self.system.clone();
         }
     }
 
+    /// Apply changes the background thread has finished saving. Returns
+    /// whether anything shown from the history may have changed.
+    pub fn poll(&mut self) -> bool {
+        let Some(queue) = &mut self.queue else {
+            return false;
+        };
+        let mut changed = false;
+        while let Ok(result) = queue.done.try_recv() {
+            queue.pending = queue.pending.saturating_sub(1);
+            changed = true;
+            match result {
+                Ok(data) => {
+                    queue.latest = Some(data);
+                    self.error.clear();
+                }
+                Err(e) => self.error = format!("History changes could not be saved. {e}"),
+            }
+        }
+        // Never show a state older than a change that is still waiting.
+        if queue.pending > 0 {
+            return changed;
+        }
+        if let Some(data) = queue.latest.take() {
+            self.data = data;
+        }
+        self.requested = Requested::default();
+        self.keep_selection();
+        changed
+    }
+
+    /// Whether a change is still waiting to be saved.
+    pub fn saving(&self) -> bool {
+        self.queue.as_ref().is_some_and(|queue| queue.pending > 0)
+    }
+
+    /// Wait for every queued change and apply the result.
+    #[cfg(test)]
+    pub(crate) fn settle(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        self.poll();
+        while self.saving() {
+            assert!(std::time::Instant::now() < deadline, "history did not settle");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.poll();
+        }
+    }
+
     pub fn set_retention(&mut self, days: u32) {
         if self.writable() && PERIODS.contains(&days) {
-            self.update(|data| {
+            self.update(move |data| {
                 // An extension must not resurrect readings that had already
                 // expired under the old period while both windows were open.
                 if days > data.days {
@@ -459,18 +635,25 @@ impl History {
                 data.days = days;
                 true
             });
+            // Show the choice while it waits to be saved.
+            if self.saving() {
+                self.requested.days = Some(days);
+            }
         }
     }
 
     pub fn set_periodic(&mut self, enabled: bool) {
         if self.writable() {
-            self.update(|data| {
+            self.update(move |data| {
                 if data.days == 0 {
                     return false;
                 }
                 data.periodic = enabled;
                 true
             });
+            if self.saving() {
+                self.requested.periodic = Some(enabled);
+            }
         }
     }
 
@@ -485,80 +668,41 @@ impl History {
         });
     }
 
-    fn capture(&self, system_reading: Option<(u64, u64)>) -> Vec<DriveSample> {
-        if self.demo {
-            let (free, total) = system_reading
-                .or_else(|| {
-                    self.data
-                        .points
-                        .iter()
-                        .rev()
-                        .find(|p| p.drive == self.system)
-                        .map(|p| (p.free, p.total))
-                })
-                .unwrap_or((14 << 30, 256 << 30));
-            return vec![
-                DriveSample {
-                    drive: "C:".into(),
-                    serial: 1,
-                    free,
-                    total,
-                },
-                DriveSample {
-                    drive: "D:".into(),
-                    serial: 2,
-                    free: 212 << 30,
-                    total: 960 << 30,
-                },
-            ];
-        }
-        let mut samples = Vec::new();
-        for root in platform::drives()
-            .into_iter()
-            .filter(|root| platform::local_capacity_drive(root))
-        {
-            let drive = volume(&root.to_string_lossy()).to_ascii_uppercase();
-            let reading = if drive == self.system {
-                system_reading
-            } else {
-                None
-            }
-            .or_else(|| platform::disk_space(&root).ok());
-            if let (Some((free, total)), Some(serial)) = (reading, serial(&root)) {
-                samples.push(DriveSample {
-                    drive,
-                    serial,
-                    free,
-                    total,
-                });
-            }
-        }
-        samples
-    }
-
-    fn recording_enabled(&mut self) -> bool {
-        // A peer may have re-enabled history since this window last recorded.
-        // Check before skipping the event, without probing drives while off.
-        if self.file.is_some() && self.retention() == 0 {
-            self.update(|_| false);
-        }
-        self.enabled()
+    fn demo_samples(&self, system_reading: Option<(u64, u64)>) -> Vec<DriveSample> {
+        let (free, total) = system_reading
+            .or_else(|| {
+                self.data
+                    .points
+                    .iter()
+                    .rev()
+                    .find(|p| p.drive == self.system)
+                    .map(|p| (p.free, p.total))
+            })
+            .unwrap_or((14 << 30, 256 << 30));
+        vec![
+            DriveSample {
+                drive: "C:".into(),
+                serial: 1,
+                free,
+                total,
+            },
+            DriveSample {
+                drive: "D:".into(),
+                serial: 2,
+                free: 212 << 30,
+                total: 960 << 30,
+            },
+        ]
     }
 
     fn record(
         &mut self,
         space: Option<(u64, u64)>,
         periodic: bool,
-        append: impl FnOnce(&mut Journal, u64),
+        append: impl FnOnce(&mut Journal, u64) + Send + 'static,
     ) {
-        if !self.recording_enabled() {
-            return;
-        }
-        // Drive queries can block. Obtain readings before taking the account
-        // lock, then check the latest recording policy inside the transaction.
-        let at = now();
-        let samples = self.capture(space);
-        self.update(|data| {
+        // The latest recording policy is checked inside the transaction.
+        let observe = move |data: &mut Journal, at: u64, samples: Vec<DriveSample>| {
             if data.days == 0 || (periodic && !data.periodic) {
                 return false;
             }
@@ -567,7 +711,34 @@ impl History {
             }
             append(data, at);
             true
-        });
+        };
+        if self.demo {
+            if self.enabled() {
+                let (at, samples) = (now(), self.demo_samples(space));
+                self.update(move |data| observe(data, at, samples));
+            }
+            return;
+        }
+        let Some(path) = self.file.clone() else {
+            return;
+        };
+        // A peer may have turned history back on since this window last
+        // read it. Check before probing any drive while it is off.
+        let check = self.retention() == 0;
+        let system = self.system.clone();
+        self.submit(Box::new(move || {
+            if check {
+                let current = commit(&path, |_| false)?;
+                if current.days == 0 {
+                    return Ok(current);
+                }
+            }
+            // Drive queries can block. Obtain readings before taking the
+            // account lock.
+            let at = now();
+            let samples = drive_samples(&system, space);
+            commit(&path, move |data| observe(data, at, samples))
+        }));
     }
 
     pub fn record_capacity(&mut self, space: Option<(u64, u64)>) {
@@ -575,12 +746,20 @@ impl History {
     }
 
     pub fn record_scan(&mut self, report: &Report, space: Option<(u64, u64)>) {
-        self.record(space, false, |data, at| {
-            let mut rows: Vec<_> = report
-                .findings
-                .iter()
-                .filter(|item| bounded(&item.path, &item.label))
-                .collect();
+        let mut rows: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|item| bounded(&item.path, &item.label))
+            .map(|r| Reading {
+                at: 0,
+                path: r.path.clone(),
+                label: r.label.clone(),
+                bytes: r.bytes,
+                mapped: false,
+                literal: crate::Core::catalog::literal_group(&r.group),
+            })
+            .collect();
+        self.record(space, false, move |data, at| {
             // Prioritise recently cleared locations even if their new size is small.
             let tracked: HashSet<_> = data
                 .receipts
@@ -593,21 +772,22 @@ impl History {
                     std::cmp::Reverse(r.bytes),
                 )
             });
-            data.readings
-                .extend(rows.into_iter().take(PER_SCAN).map(|r| Reading {
-                    at,
-                    path: r.path.clone(),
-                    label: r.label.clone(),
-                    bytes: r.bytes,
-                    mapped: false,
-                }));
+            data.readings.extend(
+                rows.into_iter()
+                    .take(PER_SCAN)
+                    .map(|reading| Reading { at, ..reading }),
+            );
         });
     }
 
     pub fn record_map(&mut self, map: &SpaceMap) {
-        if map.truncated || !self.recording_enabled() {
+        // A folder that contains an entry the map could not read is left out.
+        // Recording it would show lost access as a deletion and regained
+        // access as growth. Other folders in the same map are still recorded.
+        if map.truncated || !map.gaps_located() || !self.writable() {
             return;
         }
+        let gaps = map.gaps();
         let root = map.root.trim_end_matches(['\\', '/']);
         let mut rows = BTreeMap::new();
         for folder in &map.folders {
@@ -618,7 +798,11 @@ impl History {
             else {
                 continue;
             };
-            if name.is_empty() || name.contains(['\\', '/']) || !bounded(&folder.path, name) {
+            if name.is_empty()
+                || name.contains(['\\', '/'])
+                || !bounded(&folder.path, name)
+                || gaps.contains(&folder.path)
+            {
                 continue;
             }
             rows.insert((folder.bytes, &folder.path), name);
@@ -626,28 +810,32 @@ impl History {
                 rows.pop_first();
             }
         }
-        self.record(None, false, |data, at| {
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|((bytes, path), label)| Reading {
+                at: 0,
+                path: path.clone(),
+                label: label.to_owned(),
+                bytes,
+                mapped: true,
+                // A Disk Atlas folder is always labelled with its own name.
+                literal: true,
+            })
+            .collect();
+        self.record(None, false, move |data, at| {
             data.readings
-                .extend(rows.into_iter().map(|((bytes, path), label)| Reading {
-                    at,
-                    path: path.clone(),
-                    label: label.to_owned(),
-                    bytes,
-                    mapped: true,
-                }));
+                .extend(rows.into_iter().map(|reading| Reading { at, ..reading }));
         });
     }
 
     pub fn record_cleanup(&mut self, recovered: &[Recovery], space: Option<(u64, u64)>) {
-        self.record(space, false, |data, _| {
-            // The receipt is based on confirmed permanent removals only. Exclude the
-            // system-wide Recycle Bin because it cannot be attributed to one drive.
-            data.receipts.extend(
-                recovered
-                    .iter()
-                    .filter(|r| r.cleared > 0 && bounded(&r.path, &r.label))
-                    .cloned(),
-            );
-        });
+        // The receipt is based on confirmed permanent removals only. Exclude the
+        // system-wide Recycle Bin because it cannot be attributed to one drive.
+        let receipts: Vec<_> = recovered
+            .iter()
+            .filter(|r| r.cleared > 0 && bounded(&r.path, &r.label))
+            .cloned()
+            .collect();
+        self.record(space, false, move |data, _| data.receipts.extend(receipts));
     }
 }

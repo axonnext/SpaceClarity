@@ -133,6 +133,7 @@ impl Progress {
         self.finished.store(0, Ordering::Relaxed);
     }
 
+    /// `location` is display text: a translated label or a literal name.
     pub fn start(&self, name: &str, location: &str) {
         let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
         state.active = state.groups.iter().position(|g| g.name == name);

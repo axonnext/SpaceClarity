@@ -326,6 +326,19 @@ pub fn standard_session_blocked() -> bool {
     !matches!(elevation(), Ok(false))
 }
 
+/// For a test that needs a standard, non-elevated session. In any other
+/// session it can't establish its result, so it says so in words that CI
+/// looks for, and CI runs it again as a standard user. Returns whether the
+/// test must stop here.
+#[cfg(test)]
+pub fn inconclusive_without_standard_session() -> bool {
+    let blocked = standard_session_blocked();
+    if blocked {
+        println!("INCONCLUSIVE: this test needs a standard, non-elevated session.");
+    }
+    blocked
+}
+
 /// An interactive launch can retry without restarting the process. No mutex,
 /// live catalogue or user settings is opened until Windows verifies the role.
 pub fn startup_elevation(

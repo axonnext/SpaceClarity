@@ -312,7 +312,13 @@ pub(super) fn private_owner_acl(file: &File) -> io::Result<bool> {
     private_acl(file, &User::current()?, Scope::DataRoot)
 }
 
-pub(super) const ACCOUNT_FOLDER_RECOVERY: &str = "Rename the SpaceClarity folder in %LOCALAPPDATA%, reopen SpaceClarity and copy your files into the new folder. The old folder’s ownership and permissions were left unchanged.";
+/// Names the folder itself, which need not be in %LOCALAPPDATA% when the
+/// Local AppData folder was moved.
+pub(crate) const ACCOUNT_FOLDER_RECOVERY: &str = "Rename the folder {}, reopen SpaceClarity and copy your files into the new folder. The old folder’s ownership and permissions were left unchanged.";
+
+fn folder_recovery(path: &Path) -> String {
+    ACCOUNT_FOLDER_RECOVERY.replacen("{}", &path.display().to_string(), 1)
+}
 
 /// The caller pins the parent chain and verifies the child again after
 /// pinning it. Never infer privacy from a successful create or a familiar name.
@@ -321,7 +327,7 @@ pub(super) fn private_child(path: &Path, create: bool) -> io::Result<()> {
     // its owner. Give the same recovery advice without claiming to know why.
     check_private_child(path, create).map_err(|e| {
         if e.kind() == io::ErrorKind::PermissionDenied {
-            io::Error::new(e.kind(), ACCOUNT_FOLDER_RECOVERY)
+            io::Error::new(e.kind(), folder_recovery(path))
         } else {
             e
         }
@@ -529,7 +535,7 @@ mod tests {
 
     #[test]
     fn private_child_requires_an_ordinary_owner_only_folder_and_never_repairs_collisions() {
-        if crate::Core::platform::standard_session_blocked() {
+        if crate::Core::platform::inconclusive_without_standard_session() {
             return;
         }
         let path = std::env::temp_dir().join(format!(
@@ -595,7 +601,8 @@ mod tests {
         assert!(directory(&visible).unwrap());
         let conflict = private_child(&visible, true).unwrap_err();
         assert_eq!(conflict.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(conflict.to_string(), ACCOUNT_FOLDER_RECOVERY);
+        assert_eq!(conflict.to_string(), folder_recovery(&visible));
+        assert!(conflict.to_string().contains(&*visible.to_string_lossy()));
         assert_eq!(
             private_child(&visible, false).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
@@ -608,7 +615,7 @@ mod tests {
 
     #[test]
     fn permissions_preserve_content_and_reject_linked_or_foreign_files() {
-        if crate::Core::platform::standard_session_blocked() {
+        if crate::Core::platform::inconclusive_without_standard_session() {
             // Exercise the fixture under the account that owns the test files.
             return;
         }

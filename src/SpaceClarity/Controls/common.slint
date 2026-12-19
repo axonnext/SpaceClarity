@@ -7,6 +7,13 @@ export global Ui {
         if revision < 0 { return value; }
         return translate(value);
     }
+    pure callback translate-count(string, string, string) -> string;
+    // A displayed number in its phrase: `one` is the whole phrase for exactly
+    // one, such as "1 file", and `many` the template for any other number.
+    public pure function count(shown: string, one: string, many: string) -> string {
+        if revision < 0 { return shown; }
+        return translate-count(shown, one, many);
+    }
     in-out property <int> theme: 0;
     out property <bool> dark: theme == 1;
     public function apply-theme(mode: int) {

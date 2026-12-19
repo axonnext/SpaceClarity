@@ -294,6 +294,10 @@ component GoalResults inherits Card {
 
 component Simulation inherits Card {
     private property <bool> show-totals: self.height >= 495px && self.width > 560px;
+    // Room for the longer of the two bar captions in the selected language.
+    private property <length> caption-width: max(84px, now-caption.preferred-width, projected-caption.preferred-width);
+    now-caption := Text { visible: false; text: Ui.tr("Free now"); font-size: 12px; }
+    projected-caption := Text { visible: false; text: Ui.tr("Projected"); font-size: 12px; }
     LabelText {
         x: 19px; y: 12px; height: 30px; width: parent.width - 38px;
         text: Ui.tr("Projected free space"); font-size: 19px; font-weight: 650;
@@ -319,11 +323,11 @@ component Simulation inherits Card {
             for projected in [false, true] : Rectangle {
                 y: projected ? 61px : 30px; height: 29px;
                 LabelText {
-                    x: 3px; width: 84px; text: projected ? Ui.tr("Projected") : Ui.tr("Free now");
+                    x: 3px; width: root.caption-width; text: projected ? Ui.tr("Projected") : Ui.tr("Free now");
                     font-size: 12px; color: Ui.muted;
                 }
                 Rectangle {
-                    x: 95px; width: parent.width - 202px; height: 10px;
+                    x: root.caption-width + 11px; width: parent.width - 118px - root.caption-width; height: 10px;
                     background: Ui.dark ? Ui.line : #e5edeb; border-radius: 5px;
                     Rectangle {
                         x: 0px; width: parent.width * (projected ? row.projected : row.current);

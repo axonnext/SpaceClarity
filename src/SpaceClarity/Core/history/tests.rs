@@ -17,6 +17,7 @@ fn read(at: u64, path: &str, bytes: u64, mapped: bool) -> Reading {
         label: "Cache".to_owned(),
         bytes,
         mapped,
+        literal: false,
     }
 }
 
@@ -113,6 +114,7 @@ fn history_caps_are_readable_under_the_axon_value_budget() {
             label: "Cache".into(),
             cleared: 100,
             remaining: 9,
+            literal: false,
         });
     }
     data.prune(at);
@@ -160,6 +162,28 @@ fn map_readings_exclude_nested_rows_and_skip_truncated_snapshots() {
             .iter()
             .all(|r| r.mapped && r.path.matches('\\').count() == 1)
     );
+}
+
+#[test]
+fn folders_with_unreadable_entries_are_left_out_of_map_readings() {
+    let mut map = crate::Core::demo::map();
+    map.skipped = 1;
+    map.unreadable = vec![crate::Core::spacemap::sample_gap(
+        r"C:\Users\Demo\AppData\Locked",
+    )];
+    let mut h = empty();
+    h.record_map(&map);
+    let recorded: Vec<_> = h.data.readings.iter().map(|r| r.label.as_str()).collect();
+    // Users contains the unreadable folder. Its siblings are reliable.
+    assert!(!recorded.contains(&"Users"));
+    for sibling in ["Program Files", "Windows", "Games", "ProgramData"] {
+        assert!(recorded.contains(&sibling), "{sibling}");
+    }
+    // Without saved paths for its gaps, no folder of the map is reliable.
+    map.unreadable.clear();
+    let mut h = empty();
+    h.record_map(&map);
+    assert!(h.data.readings.is_empty());
 }
 
 #[test]
@@ -325,6 +349,80 @@ fn retention_drops_serials_only_after_the_last_relevant_observation() {
 }
 
 #[test]
+fn found_names_stay_marked_through_history_and_older_entries_are_recognised() {
+    let key = "Scan my PC";
+    let game = r"C:\Steam\steamapps\common\Game";
+    let temp = r"C:\Users\Demo\AppData\Local\Temp";
+    let mut h = empty();
+    let mut report = Report::new(&[], None);
+    for (group, label, path) in [
+        ("Steam games", key, game),
+        ("Temporary", "User temporary files", temp),
+    ] {
+        report.findings.push(crate::Core::storage::ReportItem {
+            group: group.into(),
+            label: label.into(),
+            path: path.into(),
+            bytes: 10,
+            ..Default::default()
+        });
+    }
+    h.record_scan(&report, None);
+    let marked: Vec<_> = h
+        .data
+        .readings
+        .iter()
+        .map(|r| (r.path.as_str(), r.literal))
+        .collect();
+    assert!(marked.contains(&(game, true)) && marked.contains(&(temp, false)));
+    // Only a literal name writes the mark, and it survives a reload.
+    let text = storage::encode(&h.data, KIND, LIMIT).unwrap();
+    assert_eq!(text.matches("literal").count(), 1);
+    let loaded: Journal = storage::decode_doc(&text, KIND, LIMIT).unwrap();
+    assert!(loaded.readings.iter().any(|r| r.path == game && r.literal));
+    // A history written before the mark existed has no such field.
+    let older = text.replace("literal: true", "");
+    let older: Journal = storage::decode_doc(&older, KIND, LIMIT).unwrap();
+    assert!(older.readings.iter().all(|r| !r.literal));
+
+    // Changes and receipts carry the mark. An older download or app folder
+    // is recognised by its own name at the end of its path.
+    let downloaded = r"C:\Users\Demo\Downloads\Scan my PC";
+    let at = now();
+    h.data.readings.clear();
+    for (when, bytes) in [(at - 2 * DAY, 10), (at - DAY, 30)] {
+        for (path, literal) in [(game, true), (downloaded, false), (temp, false)] {
+            h.data.readings.push(Reading {
+                at: when,
+                path: path.into(),
+                label: key.into(),
+                bytes,
+                mapped: false,
+                literal,
+            });
+        }
+    }
+    let changes = h.changes(at - 3 * DAY, at);
+    let shown = |path: &str| changes.iter().find(|d| d.path == path).unwrap().literal;
+    assert!(shown(game) && shown(downloaded) && !shown(temp));
+    for (path, literal) in [(game, true), (downloaded, false), (temp, false)] {
+        h.data.receipts.push(Recovery {
+            at: at - 3 * DAY,
+            path: path.into(),
+            label: key.into(),
+            cleared: 10,
+            remaining: 0,
+            literal,
+        });
+    }
+    let regrowth = h.regrowth();
+    let shown = |path: &str| regrowth.iter().find(|r| r.path == path).unwrap().literal;
+    assert!(shown(game) && shown(downloaded) && !shown(temp));
+    assert!(literal_label(false, key, r"D:\Downloads\Scan my PC\"));
+    assert!(!literal_label(false, key, ""));
+}
+
+#[test]
 fn regrowth_priority_uses_the_same_case_matching_as_the_history_view() {
     let mut h = empty();
     h.data.receipts.push(Recovery {
@@ -333,6 +431,7 @@ fn regrowth_priority_uses_the_same_case_matching_as_the_history_view() {
         label: "Cache".into(),
         cleared: 30,
         remaining: 0,
+        literal: false,
     });
     let mut report = Report::new(&[], None);
     for i in 0..PER_SCAN {
@@ -360,7 +459,10 @@ fn stale_windows_commit_only_their_own_change_and_respect_current_history_option
     assert_eq!(admin.file.as_ref(), Some(&file));
     assert!(!file.exists());
 
+    // Each window saves in the background. Settle each change before the
+    // other window acts, as two people would.
     tray.set_periodic(true);
+    tray.settle();
     admin.update(|data| {
         data.receipts.push(Recovery {
             at: now(),
@@ -368,9 +470,11 @@ fn stale_windows_commit_only_their_own_change_and_respect_current_history_option
             label: "Cache".into(),
             cleared: 64,
             remaining: 10,
+            literal: false,
         });
         true
     });
+    admin.settle();
     assert!(admin.periodic(), "{}", admin.error);
     assert!(tray.data.receipts.is_empty());
     tray.update(|data| {
@@ -379,31 +483,38 @@ fn stale_windows_commit_only_their_own_change_and_respect_current_history_option
             .push(read(now() - 8 * DAY, r"C:\Old", 1, false));
         true
     });
+    tray.settle();
     assert_eq!(tray.data.receipts.len(), 1, "{}", tray.error);
 
     // The older snapshot lacks both readings. Shortening retention must
     // discard only the expired one and preserve the other writer's receipt.
     admin.set_retention(7);
+    admin.settle();
     assert_eq!(admin.data.readings.len(), 1, "{}", admin.error);
     assert_eq!(admin.data.readings[0].bytes, 15);
     tray.set_periodic(false);
+    tray.settle();
     assert_eq!(tray.retention(), 7);
     assert_eq!(tray.data.readings.len(), 1);
     assert!(admin.periodic());
 
     // A scheduled sample based on a stale option must not restart sampling.
     admin.record_capacity(Some((100, 200)));
+    admin.settle();
     assert!(!admin.periodic());
     assert!(admin.data.points.is_empty());
     assert_eq!(admin.data.receipts.len(), 1);
 
     admin.clear();
+    admin.settle();
     tray.set_periodic(true);
+    tray.settle();
     assert!(tray.data.readings.is_empty() && tray.data.receipts.is_empty());
     assert_eq!(tray.retention(), 7);
     assert!(tray.periodic());
 
     admin.set_retention(0);
+    admin.settle();
     tray.record_cleanup(
         &[Recovery {
             at: now(),
@@ -411,9 +522,11 @@ fn stale_windows_commit_only_their_own_change_and_respect_current_history_option
             label: "Another cache".into(),
             cleared: 10,
             remaining: 0,
+            literal: false,
         }],
         None,
     );
+    tray.settle();
     assert_eq!(tray.retention(), 0, "{}", tray.error);
     let reopened = History::open(false, false);
     assert!(reopened.error.is_empty(), "{}", reopened.error);
@@ -423,11 +536,81 @@ fn stale_windows_commit_only_their_own_change_and_respect_current_history_option
     assert!(reopened.data.readings.is_empty() && reopened.data.receipts.is_empty());
     // Recording can resume from the other window without reopening this one.
     admin.set_retention(30);
+    admin.settle();
     tray.record_map(&crate::Core::demo::map());
+    tray.settle();
     assert_eq!(tray.retention(), 30, "{}", tray.error);
     assert!(!tray.data.readings.is_empty());
     assert!(tray.data.receipts.is_empty());
     storage::in_user_scope(|| fs::remove_file(&file)).unwrap();
+}
+
+#[test]
+fn history_changes_wait_their_turn_without_holding_up_the_window() {
+    let mut h = empty();
+    h.queue = Some(Queue::start().unwrap());
+    let before = h.retention();
+    // The first change waits, as it would for a busy account lock or a slow
+    // drive. The caller carries on and the next change queues behind it.
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let (wait, mut first, mut second) = (gate.clone(), h.data.clone(), h.data.clone());
+    (first.days, second.days) = (7, 30);
+    h.submit(Box::new(move || {
+        wait.wait();
+        Ok(first)
+    }));
+    h.submit(Box::new(move || Ok(second)));
+    h.poll();
+    assert!(h.saving());
+    assert_eq!(h.retention(), before);
+    gate.wait();
+    h.settle();
+    // Results arrive in order, and the latest committed state is shown.
+    assert_eq!(h.retention(), 30);
+    assert!(h.error.is_empty());
+
+    // A requested setting shows while it waits. If it can't be saved, the
+    // last committed state returns with the reason.
+    h.file = Some(PathBuf::from("elsewhere").join("history.axn2"));
+    let wait = gate.clone();
+    let current = h.data.clone();
+    h.submit(Box::new(move || {
+        wait.wait();
+        Ok(current)
+    }));
+    h.set_retention(7);
+    h.set_periodic(true);
+    assert_eq!(h.retention(), 7);
+    gate.wait();
+    h.settle();
+    assert_eq!(h.retention(), 30);
+    assert!(h.error.contains("could not be saved"), "{}", h.error);
+}
+
+#[test]
+fn a_held_history_is_never_replaced_by_a_new_one() {
+    let dir =
+        std::env::temp_dir().join(format!("spaceclarity-history-held-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("history.axn2");
+    // An earlier version's history waits to be moved here.
+    storage::hold(&dir, &["history.axn2"]);
+    let recorded = Journal::transact(&dir, |data| {
+        data.readings.push(read(now(), r"C:\Held", 10, false));
+        true
+    })
+    .unwrap();
+    assert_eq!(recorded.readings.len(), 1);
+    assert!(!path.exists());
+    // Once nothing is held back, the journal is saved again.
+    storage::hold(&dir, &[]);
+    Journal::transact(&dir, |data| {
+        data.readings.push(read(now(), r"C:\Saved", 10, false));
+        true
+    })
+    .unwrap();
+    assert_eq!(Journal::load(&path).unwrap().readings.len(), 1);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -444,8 +627,8 @@ fn invalid_journal_is_preserved_if_changed_between_load_and_save() {
     let result = Journal::transact(&dir, |_| panic!("invalid document must not be edited"));
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "unreadable");
-    fs::remove_file(path).unwrap();
-    fs::remove_dir(dir).unwrap();
+    // The account's lock file stays in place.
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(windows)]
@@ -475,6 +658,5 @@ fn simultaneous_history_changes_are_serialised_before_loading() {
     assert_eq!(saved.readings.len(), 2);
     assert!(saved.readings.iter().any(|r| r.path == r"C:\First"));
     assert!(saved.readings.iter().any(|r| r.path == r"C:\Second"));
-    fs::remove_file(path).unwrap();
-    fs::remove_dir(dir).unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

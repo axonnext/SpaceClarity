@@ -1,6 +1,8 @@
 //! Resolve the effective account's data folder. Windows keeps it in the
 //! account's own profile, %LOCALAPPDATA%\SpaceClarity, where no other account
-//! can create, claim or hold it. Development builds keep it beside the executable.
+//! can create, claim or hold it. Every Windows build uses that folder, a
+//! development build included, so develop in a disposable account. Builds for
+//! other systems, which are for development only, keep it beside the executable.
 use super::*;
 
 #[cfg(windows)]
@@ -172,8 +174,8 @@ impl Location {
         // adopt or repair an existing folder that is not private.
         #[cfg(windows)]
         privacy::private_child(&dir, create)?;
-        // Development builds have no installer and keep the files below the
-        // executable.
+        // Builds for other systems have no installer and keep the files below
+        // the executable.
         #[cfg(not(windows))]
         {
             let container = root.join("Data");
@@ -210,7 +212,7 @@ impl Location {
 
 // Folders that 0.14.6 to 0.14.8 kept under the installation's Data folder.
 #[cfg(all(windows, not(test)))]
-fn legacy_folders(account: &str) -> io::Result<Vec<PathBuf>> {
+fn legacy_folders(account: &str) -> io::Result<recovery::Legacy> {
     Ok(recovery::legacy(&install_dir()?.join("Data"), account))
 }
 
@@ -220,12 +222,31 @@ pub(super) fn resolve() -> io::Result<PathBuf> {
         let location = Location::select(&root, true)?;
         // Move files from the old shared folder first. They can include the
         // marker that records a finished Desktop import from 0.14.5.
+        #[allow(unused_mut)]
+        let mut held: Vec<&str> = Vec::new();
         #[cfg(all(windows, not(test)))]
-        if let Ok(folders) = legacy_folders(&location.account) {
-            migration::import_installed(&folders, &location.dir);
+        match legacy_folders(&location.account) {
+            Ok(legacy) => {
+                held.extend(migration::import_installed(&legacy.folders, &location.dir));
+                if legacy.unresolved {
+                    held.extend(STATE_DOCUMENTS);
+                    migration::unresolved();
+                }
+            }
+            Err(_) => {
+                held.extend(STATE_DOCUMENTS);
+                migration::unresolved();
+            }
         }
-        migration::import_previous(&location.dir)?;
+        held.extend(migration::import_previous(&location.dir)?);
+        // Until a previous version's document has moved, or where its folder
+        // could not be checked, keep new ones from taking its place.
+        hold(&location.dir, &held);
+        let _ = recover_provisional(&location.dir);
         let _ = LOCATION.set(location);
+        // Reports, text copies and cards follow, without the settings lock.
+        #[cfg(all(windows, not(test)))]
+        migration::after_first();
     }
     let location = LOCATION
         .get()
@@ -235,6 +256,12 @@ pub(super) fn resolve() -> io::Result<PathBuf> {
     }
     location.validate()?;
     Ok(location.dir.clone())
+}
+
+/// The account's data folder as SpaceClarity resolves it in every session,
+/// without creating or checking anything.
+pub(super) fn folder() -> io::Result<PathBuf> {
+    Ok(account_dir(&data_root()?, &account_key()?))
 }
 
 pub(super) fn saved_display() -> io::Result<(String, String)> {
@@ -248,6 +275,7 @@ pub(super) fn saved_display() -> io::Result<(String, String)> {
         // display preferences kept in the old folder, without moving them.
         #[cfg(all(windows, not(test)))]
         Err(e) if e.kind() == io::ErrorKind::NotFound => legacy_folders(&account_key()?)?
+            .folders
             .first()
             .map(|dir| saved_display_in(dir))
             .ok_or(e),

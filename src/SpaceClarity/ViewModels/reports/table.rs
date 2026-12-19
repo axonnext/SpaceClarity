@@ -1,5 +1,10 @@
 use super::{Report, ReportRow, Tab, t};
-use crate::Core::{format_bytes, storage::Change};
+use crate::Core::{
+    catalog::{display_label, literal_group},
+    format_bytes,
+    spacemap::safe_display,
+    storage::Change,
+};
 use slint::{ModelExt, ModelRc, VecModel};
 use std::sync::Arc;
 
@@ -39,7 +44,11 @@ pub(super) fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str
                 .findings
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| matches(&r.path) || matches(&t(&r.label)) || matches(&t(&r.group)))
+                .filter(|(_, r)| {
+                    matches(&r.path)
+                        || matches(&label(&r.label, &r.group))
+                        || matches(&t(&r.group))
+                })
                 .map(|(i, _)| i)
                 .collect();
             rows.sort_unstable_by_key(|&i| (std::cmp::Reverse(report.findings[i].bytes), i));
@@ -108,17 +117,31 @@ pub(super) fn model(
     ModelRc::new(VecModel::from(indices).map(move |index| entry(&report, &changes, tab, index)))
 }
 
+// A saved name is shown as written, never as the interface text it may match.
+fn label(label: &str, group: &str) -> String {
+    if label.is_empty() {
+        t("Unknown location")
+    } else {
+        display_label(label, literal_group(group))
+    }
+}
+
+/// A report can come from anywhere. Directional and control characters in its
+/// names and paths must not change the apparent order of the text.
 pub(super) fn entry(report: &Report, changes: &[Change], tab: Tab, index: usize) -> ReportRow {
+    let mut row = record(report, changes, tab, index);
+    row.label = safe_display(&row.label).into();
+    row.category = safe_display(&row.category).into();
+    row.path = safe_display(&row.path).into();
+    row
+}
+
+fn record(report: &Report, changes: &[Change], tab: Tab, index: usize) -> ReportRow {
     match tab {
         Tab::Candidates => {
             let item = &report.findings[index];
             ReportRow {
-                label: t(if item.label.is_empty() {
-                    "Unknown location"
-                } else {
-                    &item.label
-                })
-                .into(),
+                label: label(&item.label, &item.group).into(),
                 category: t(&item.group).into(),
                 path: item.path.as_str().into(),
                 files: number(item.files.into()).into(),

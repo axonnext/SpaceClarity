@@ -1,7 +1,7 @@
 //! Read-only discovery. Only programme-defined actions can be produced by this catalogue.
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -74,6 +74,30 @@ impl Action {
 
     pub fn removes_files(self) -> bool {
         !self.inspect_only() && (self.directory() || self.is_download() || self == Self::File)
+    }
+}
+
+/// Groups whose item labels are names found on disk or in a Steam manifest.
+/// A saved report keeps the group, so it identifies these names after a scan.
+const LITERAL_GROUPS: [&str; 5] = [
+    "Old installers",
+    "Large downloads",
+    "Leftover app folders",
+    "Unverified app folders",
+    "Steam games",
+];
+
+pub(crate) fn literal_group(group: &str) -> bool {
+    LITERAL_GROUPS.contains(&group)
+}
+
+/// A literal name is never looked up as interface text, even if it matches a
+/// translated label. Characters that could hide or reorder it are made visible.
+pub(crate) fn display_label(label: &str, literal: bool) -> String {
+    if literal {
+        crate::Core::spacemap::safe_display(label)
+    } else {
+        crate::Core::localise::t(label)
     }
 }
 
@@ -200,6 +224,20 @@ impl Rule {
             && self.min_age_days == LEFTOVER_DAYS
             && self.min_bytes == LEFTOVER_BYTES
             && self.path.file_name().and_then(|s| s.to_str()) == Some(self.label.as_str())
+    }
+
+    /// The label is a name found on disk or in a Steam manifest, not interface text.
+    pub fn literal_label(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Installer | Action::LargeDownload | Action::Leftover | Action::Steam(_)
+        )
+    }
+
+    /// The label as the interface shows it. Never use it to locate anything:
+    /// every filesystem operation uses `path`.
+    pub fn display_label(&self) -> String {
+        display_label(&self.label, self.literal_label())
     }
 
     pub fn requires_review(&self) -> bool {
@@ -333,7 +371,7 @@ pub(crate) fn local_volume(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::path::{Component, Prefix};
+        use std::path::Prefix;
         use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
         let Some(Component::Prefix(prefix)) = path.components().next() else {
             return false;
@@ -1043,11 +1081,13 @@ impl Catalogue<'_> {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            // The later of the file's creation and last change on this PC. A
+            // copy or an edit restarts it, so it isn't a download date.
             let (group, action, detail) = if packaged {
                 (
                     "Old installers",
                     Action::Installer,
-                    format!("Downloaded {elapsed} days ago."),
+                    format!("Added or changed {elapsed} days ago."),
                 )
             } else {
                 (
@@ -1146,9 +1186,83 @@ struct InstalledApps {
     names: HashSet<String>,
     locations: HashSet<PathBuf>,
     partial: bool,
+    /// Variables an installation location may start with, and the verified
+    /// folders they stand for. Used only to exclude folders from cleanup.
+    tokens: Vec<(&'static str, PathBuf)>,
 }
 
 impl InstalledApps {
+    /// Folders that Windows reported for this account and computer.
+    fn add_tokens(&mut self, loc: &Locations) {
+        self.tokens.extend([
+            ("LOCALAPPDATA", loc.local.clone()),
+            ("APPDATA", loc.roaming.clone()),
+            ("PROGRAMDATA", loc.common.clone()),
+            ("ALLUSERSPROFILE", loc.common.clone()),
+            ("SYSTEMROOT", loc.windows.clone()),
+            ("WINDIR", loc.windows.clone()),
+        ]);
+        if let Some(drive) = loc.windows.ancestors().last()
+            && drive != loc.windows
+        {
+            self.tokens.push(("SYSTEMDRIVE", drive.to_owned()));
+        }
+        if let Some(profile) = &loc.profile {
+            self.tokens.push(("USERPROFILE", profile.clone()));
+        }
+    }
+
+    /// Place an InstallLocation value, for exclusion only. `None` means no
+    /// location. An error means a location SpaceClarity can't place, such as
+    /// an unknown variable or a relative path, which could contain any folder.
+    fn install_location(&self, value: &str) -> Option<Result<PathBuf, ()>> {
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value)
+            .trim();
+        if value.is_empty() {
+            return None;
+        }
+        let (mut path, rest) = match value.strip_prefix('%') {
+            Some(rest) => {
+                let Some((name, rest)) = rest.split_once('%') else {
+                    return Some(Err(()));
+                };
+                let Some((_, base)) = self
+                    .tokens
+                    .iter()
+                    .find(|(token, _)| token.eq_ignore_ascii_case(name))
+                else {
+                    return Some(Err(()));
+                };
+                (base.clone(), rest)
+            }
+            None => {
+                let path = Path::new(value);
+                // A later variable or a parent folder could point anywhere.
+                if !path.is_absolute()
+                    || value.contains('%')
+                    || path
+                        .components()
+                        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+                {
+                    return Some(Err(()));
+                }
+                return Some(Ok(path.to_owned()));
+            }
+        };
+        // Either separator. Never climb out of the folder it starts from.
+        for part in rest.split(['\\', '/']).filter(|p| !p.is_empty()) {
+            if matches!(part, "." | "..") || part.contains(['%', ':']) {
+                return Some(Err(()));
+            }
+            path.push(part);
+        }
+        Some(Ok(path))
+    }
+
     fn add_name(&mut self, label: &str) {
         let full = norm(label);
         if full.len() >= 3 {
@@ -1168,12 +1282,21 @@ impl InstalledApps {
         for field in ["DisplayName", "Publisher", "InstallLocation"] {
             match read(field) {
                 Ok(Some(value)) if field == "InstallLocation" => {
-                    let location = Path::new(value.trim().trim_matches('"'));
-                    if location.is_absolute() {
-                        self.locations.insert(location.to_owned());
+                    let place = self.install_location(&value);
+                    if let Some(Ok(location)) = &place {
+                        self.locations.insert(location.clone());
                     }
-                    if let Some(name) = location.file_name().and_then(|n| n.to_str()) {
-                        self.add_name(name);
+                    // A location that can't be placed may contain any folder,
+                    // so no folder is confirmed as a leftover.
+                    self.partial |= matches!(place, Some(Err(())));
+                    let last = value
+                        .trim()
+                        .trim_matches('"')
+                        .rsplit(['\\', '/'])
+                        .find(|p| !p.is_empty())
+                        .map(str::to_owned);
+                    if let Some(name) = last {
+                        self.add_name(&name);
                     }
                 }
                 Ok(Some(value)) => self.add_name(&value),
@@ -1308,16 +1431,26 @@ fn old_tree(path: &Path, now: SystemTime, stop: &AtomicBool) -> Option<u64> {
 }
 
 pub fn discover_scoped(stop: &AtomicBool, weekly: bool) -> Vec<Rule> {
-    discover(stop, weekly, Discovery::Recheck).unwrap_or_default()
+    discover(stop, weekly, Discovery::Recheck)
+        .map(|found| found.rules)
+        .unwrap_or_default()
+}
+
+/// The locations a scan can check.
+pub struct Discovered {
+    pub rules: Vec<Rule>,
+    /// An administrator window could not use the account's own access, so
+    /// only the system locations were found.
+    pub restricted: bool,
 }
 
 /// None means Windows discovery failed. An empty catalogue can be legitimate,
 /// for example when there are no elevated system locations to inspect.
-pub fn discover_for_scan(stop: &AtomicBool, weekly: bool) -> Option<Vec<Rule>> {
+pub fn discover_for_scan(stop: &AtomicBool, weekly: bool) -> Option<Discovered> {
     discover(stop, weekly, Discovery::Scan)
 }
 
-fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Vec<Rule>> {
+fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Discovered> {
     #[cfg(windows)]
     {
         let elevated = crate::Core::platform::elevation().ok()?;
@@ -1335,6 +1468,7 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Vec<Ru
             // must never turn them into ordinary user cache rules.
             c.system(elevated);
         }
+        let mut restricted = false;
         if !cancelled(stop) {
             let personal = with_user_access(|| {
                 c.routine();
@@ -1373,13 +1507,20 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Vec<Ru
             if personal.is_err() && !elevated {
                 return None;
             }
+            restricted = personal.is_err();
         }
-        Some(c.rules)
+        Some(Discovered {
+            rules: c.rules,
+            restricted,
+        })
     }
     #[cfg(not(windows))]
     {
         let _ = (stop, weekly, access);
-        Some(Vec::new())
+        Some(Discovered {
+            rules: Vec::new(),
+            restricted: false,
+        })
     }
 }
 
@@ -1552,7 +1693,7 @@ mod catalogue_fixtures {
             c.downloads();
             assert_eq!(c.rules.len(), 2);
             for (file, action, age) in [
-                ("setup.msi", Action::Installer, "Downloaded 31 days ago."),
+                ("setup.msi", Action::Installer, "Added or changed 31 days ago."),
                 (
                     "project/archive.zip",
                     Action::LargeDownload,
@@ -1567,6 +1708,33 @@ mod catalogue_fixtures {
             c.discard_downloads_since(0);
             assert!(c.rules.is_empty() && c.seen.is_empty());
         }
+    }
+
+    #[test]
+    fn an_installer_copied_here_is_as_old_as_its_copy() {
+        let (_fixture, loc) = fixture();
+        let root = loc.downloads.as_ref().unwrap();
+        fs::create_dir_all(root).unwrap();
+        let copy = root.join("setup.exe");
+        let file = fs::File::create(&copy).unwrap();
+        // The copy keeps the original's last change, 40 days before the copy.
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(40 * DAY))
+            .unwrap();
+        drop(file);
+        let stop = AtomicBool::new(false);
+        // Three days after the copy it is not an old installer, whatever the
+        // date of its last change.
+        let mut c = catalogue(&loc, &stop);
+        c.now += Duration::from_secs(3 * DAY);
+        c.downloads();
+        assert!(c.rules.is_empty());
+        let mut c = catalogue(&loc, &stop);
+        c.now += Duration::from_secs(31 * DAY + DAY / 2);
+        c.downloads();
+        let row = c.rules.iter().find(|r| r.path == copy).unwrap();
+        assert_eq!(row.detail, "Added or changed 31 days ago.");
+        // The threshold stays apart from the wording.
+        assert_eq!(row.min_age_days, 7);
     }
 
     #[test]
@@ -1791,6 +1959,10 @@ mod catalogue_fixtures {
                     .unwrap_or_else(|| panic!("Missing {label}: {path:?}"));
                 assert_eq!(row.group, group);
                 assert_eq!(row.label, label);
+                // Interface text, and never the last part of its own path. Older
+                // histories rely on that to recognise a name found on disk.
+                assert!(!row.literal_label() && !literal_group(&row.group));
+                assert_ne!(row.path.file_name().and_then(|n| n.to_str()), Some(label));
                 let profile = matches!(label, "Steam browser cache" | "Epic Games Launcher");
                 assert_eq!(row.auto_selectable(), !profile);
                 assert_eq!(row.weekly(), !profile && group != "Shader caches");
@@ -1939,6 +2111,89 @@ mod catalogue_fixtures {
         c.apps();
         assert!(!c.rules.iter().any(|r| r.path == cache));
     }
+    #[test]
+    fn names_found_on_disk_are_literal_and_interface_labels_never_match_a_path() {
+        let (fixture, loc) = fixture();
+        let stop = AtomicBool::new(false);
+        // Interface text that English already shows differently, so no
+        // language switch is needed to see a translation happen.
+        let key = "Scan my PC";
+        assert_ne!(crate::Core::localise::t(key), key);
+        let downloads = loc.downloads.as_ref().unwrap();
+        fs::create_dir_all(downloads).unwrap();
+        fs::write(downloads.join(format!("{key}.msi")), b"installer").unwrap();
+        fs::File::create(downloads.join(key))
+            .unwrap()
+            .set_len(250 * MIB)
+            .unwrap();
+        let folder = loc.local.join(key);
+        fs::create_dir_all(&folder).unwrap();
+        fs::File::create(folder.join("old.dat"))
+            .unwrap()
+            .set_len(LEFTOVER_BYTES)
+            .unwrap();
+        for rel in ["Temp", "CrashDumps", "Microsoft/Windows/WER", "D3DSCache"] {
+            fs::create_dir_all(loc.local.join(rel)).unwrap();
+        }
+        fs::create_dir(fixture.0.join("Windows.old")).unwrap();
+        fs::write(fixture.0.join("hiberfil.sys"), b"fixture").unwrap();
+        for rel in ["SoftwareDistribution/Download", "Temp", "Minidump"] {
+            fs::create_dir_all(loc.windows.join(rel)).unwrap();
+        }
+        fs::write(loc.windows.join("MEMORY.DMP"), b"fixture").unwrap();
+        let mut c = catalogue(&loc, &stop);
+        c.now += Duration::from_secs(120 * DAY);
+        c.downloads();
+        c.leftovers(&InstalledApps::default());
+        c.routine();
+        c.shaders();
+        c.system_at(&fixture.0, true);
+        let found: Vec<_> = c
+            .rules
+            .iter()
+            .filter(|r| r.literal_label())
+            .map(|r| (r.action, r.label.as_str()))
+            .collect();
+        assert_eq!(found.len(), 3);
+        for expected in [
+            (Action::Installer, "Scan my PC.msi"),
+            (Action::LargeDownload, key),
+            (Action::Leftover, key),
+        ] {
+            assert!(found.contains(&expected), "{expected:?}");
+        }
+        for rule in &c.rules {
+            // A saved report keeps only the group, which must agree.
+            assert_eq!(rule.literal_label(), literal_group(&rule.group), "{}", rule.label);
+            let leaf = rule.path.file_name().and_then(|n| n.to_str());
+            if rule.literal_label() {
+                assert_eq!(rule.display_label(), rule.label);
+                assert_eq!(leaf, Some(rule.label.as_str()));
+            } else {
+                assert_eq!(rule.display_label(), crate::Core::localise::t(&rule.label));
+                assert_ne!(leaf, Some(rule.label.as_str()), "{}", rule.label);
+            }
+        }
+        // Found names, temporary files and crash reports, a shader cache and
+        // the Windows locations.
+        assert_eq!(c.rules.len(), 3 + 3 + 1 + 6);
+        // A Steam game keeps its manifest name, slashes and all.
+        let mut game = c.rules[0].clone();
+        (game.action, game.group, game.label) =
+            (Action::Steam(70), "Steam games".into(), "Fate/Scan my PC".into());
+        assert!(game.literal_label() && literal_group(&game.group));
+        assert_eq!(game.display_label(), "Fate/Scan my PC");
+        // Characters that could hide an extension or reverse the name are shown.
+        for (name, shown) in [
+            ("invoice\u{202e}fdp.exe", "invoice\u{fffd}fdp.exe"),
+            ("a\u{2066}b\u{2069}c", "a\u{fffd}b\u{fffd}c"),
+            ("tab\tline\nbreak", "tab\u{fffd}line\u{fffd}break"),
+        ] {
+            game.label = name.into();
+            assert_eq!(game.display_label(), shown);
+        }
+    }
+
     #[test]
     fn steam_and_epic_offer_whole_profiles_once_and_recheck_the_exact_roots() {
         let (_fixture, loc) = fixture();
@@ -2291,6 +2546,64 @@ mod catalogue_fixtures {
         assert_eq!(old_tree(&root, now, &AtomicBool::new(true)), None);
         fs::hard_link(&data, loc.local.join("external.dat")).unwrap();
         assert_eq!(old_tree(&root, now, &stop), None);
+    }
+
+    #[test]
+    fn installation_locations_with_variables_or_quotes_exclude_their_folders() {
+        let (_fixture, loc) = fixture();
+        let stop = AtomicBool::new(false);
+        let location = loc.local.join("DifferentVendor/Tools/Product");
+        fs::create_dir_all(&location).unwrap();
+        fs::File::create(location.join("old.dat"))
+            .unwrap()
+            .set_len(LEFTOVER_BYTES)
+            .unwrap();
+        let leftovers = |value: &str| {
+            let mut installed = InstalledApps::default();
+            installed.add_tokens(&loc);
+            let value = value.to_owned();
+            installed.record("Product", move |key| {
+                Ok((key == "InstallLocation").then(|| value.clone()))
+            });
+            let mut c = catalogue(&loc, &stop);
+            c.now += Duration::from_secs(120 * DAY);
+            c.leftovers(&installed);
+            (installed.partial, c.rules)
+        };
+        // The folder that contains the installation is never a leftover, with
+        // either separator, any case and with or without quotes.
+        for value in [
+            r"%LOCALAPPDATA%\DifferentVendor\Tools\Product",
+            "\"%localappdata%/DifferentVendor/Tools/Product/\"",
+            &location.display().to_string(),
+        ] {
+            let (partial, rules) = leftovers(value);
+            assert!(!partial, "{value}");
+            assert!(rules.is_empty(), "{value}");
+        }
+        // A missing value names nothing.
+        let (partial, rules) = leftovers("  ");
+        assert!(!partial);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].group, "Leftover app folders");
+        // A location that can't be placed may contain the folder, so it is
+        // only offered for review, never confirmed as a leftover.
+        for value in [
+            r"%MYAPPS%\DifferentVendor",
+            r"Apps\DifferentVendor",
+            r"%LOCALAPPDATA%\..\Roaming\Vendor",
+            r"%LOCALAPPDATA%\Vendor\%VERSION%",
+            "%LOCALAPPDATA",
+        ] {
+            let (partial, rules) = leftovers(value);
+            assert!(partial, "{value}");
+            assert!(
+                rules
+                    .iter()
+                    .all(|r| r.group == "Unverified app folders" && !r.auto_selectable()),
+                "{value}"
+            );
+        }
     }
 
     #[test]

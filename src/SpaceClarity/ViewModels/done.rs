@@ -1,5 +1,6 @@
 //! Keep the private cleanup log separate from the shareable, aggregate-only receipt.
 use super::{DoneData, MainWindow, SkipRow};
+#[cfg(windows)]
 use crate::Core::localise::diagnostic;
 use crate::{
     Controls::card::{self, Receipt},
@@ -29,13 +30,8 @@ impl Model for SkipRows {
 
     fn row_data(&self, row: usize) -> Option<SkipRow> {
         let item = self.0.get(row)?;
-        let label = item
-            .name
-            .rsplit(['/', '\\'])
-            .find(|part| !part.is_empty())
-            .unwrap_or(&item.name);
         Some(SkipRow {
-            label: label.into(),
+            label: item.title.as_str().into(),
             name: item.name.as_str().into(),
             reason: t(item.reason).into(),
             advice: t(item.advice).into(),
@@ -89,10 +85,9 @@ impl DoneState {
         ui.set_removed(r.permanent_files.to_string().into());
         ui.set_recycled(
             format!(
-                "{}  ·  {} {}",
+                "{}  ·  {}",
                 format_bytes(r.recycled_bytes),
-                r.recycled_files,
-                t("files")
+                crate::Core::localise::file_count(r.recycled_files)
             )
             .into(),
         );
@@ -100,20 +95,9 @@ impl DoneState {
         ui.set_actions(r.system_actions.to_string().into());
         ui.set_skipped(r.skipped.to_string().into());
         ui.set_skip_rows(ModelRc::new(SkipRows(self.skips.clone())));
-        ui.set_messages(
-            self.messages
-                .iter()
-                .map(|m| {
-                    if let Some((label, detail)) = m.split_once(": ") {
-                        format!("{}: {}", t(label), diagnostic(detail))
-                    } else {
-                        diagnostic(m)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-                .into(),
-        );
+        // Cleanup writes each message in full, with names exactly as found.
+        // Nothing here may look a name up as interface text.
+        ui.set_messages(self.messages.join("\n\n").into());
         if ui.get_show_preview() {
             self.preview(w);
         }
@@ -201,11 +185,13 @@ mod tests {
     fn skipped_items_keep_their_own_paths_and_guidance() {
         let rows = SkipRows(Rc::new(vec![
             SkippedItem {
+                title: "a.tmp".into(),
                 name: r"C:\one\a.tmp".into(),
                 reason: "First reason",
                 advice: "First action",
             },
             SkippedItem {
+                title: "a.tmp".into(),
                 name: r"D:\two\a.tmp".into(),
                 reason: "Second reason",
                 advice: "Second action",

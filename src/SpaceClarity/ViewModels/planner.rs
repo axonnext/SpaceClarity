@@ -414,7 +414,7 @@ impl PlannerState {
                 };
                 PlanCandidate {
                     id: r.index as i32,
-                    label: t(&f.rule.label).into(),
+                    label: f.rule.display_label().into(),
                     note: note.into(),
                     size: if r.exclusion.is_none() || r.exclusion == Some(Exclusion::Protected) {
                         format_bytes(r.bytes).into()

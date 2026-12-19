@@ -67,12 +67,14 @@ pub(super) fn sample(now: u64) -> Journal {
             ),
             ("Footage", r"D:\Footage", 231_000_000_000 - day * 140 * mib),
         ] {
+            // Fictional names, some of them friendlier than a folder's own.
             data.readings.push(Reading {
                 at,
                 path: path.into(),
                 label: label.into(),
                 bytes,
                 mapped: true,
+                literal: false,
             });
         }
         for (i, item) in findings.iter().take(5).enumerate() {
@@ -89,6 +91,7 @@ pub(super) fn sample(now: u64) -> Journal {
                 label: item.rule.label.clone(),
                 bytes,
                 mapped: false,
+                literal: item.rule.literal_label(),
             });
         }
     }

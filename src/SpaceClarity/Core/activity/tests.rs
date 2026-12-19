@@ -275,6 +275,154 @@ fn axon_history_is_typed_bounded_and_preserves_unreadable_documents() {
     assert_eq!(fs::read_to_string(&path).unwrap(), other);
 }
 
+/// A session with `details` short observations and `rows` changed folders.
+fn detailed_session(number: usize, details: usize, rows: usize) -> InstallReport {
+    let mut report = sample_install_report();
+    report.simulated = false;
+    report.label = format!("Session {number}");
+    report.observations = (0..details)
+        .map(|i| Observation {
+            location: format!("{i}"),
+            reason: "r".into(),
+            stage: 1,
+            ..Default::default()
+        })
+        .collect();
+    report.locations = vec![LocationChange::default(); rows];
+    report
+}
+
+fn parses_within(text: &str, values: usize) -> bool {
+    let mut options = serde_axon::Options::default();
+    options.allow_header_profiles = false;
+    options.limits.max_input = text.len();
+    options.limits.max_values = values;
+    options.limits.max_depth = 16;
+    serde_axon::from_str_value_with(text, options).is_ok()
+}
+
+#[test]
+fn the_value_limit_covers_every_valid_history() {
+    // Every session with every permitted detail and changed folder needs
+    // more bytes than a history may have, but still fits the value limit.
+    let most = History {
+        schema: 1,
+        sessions: (0..HISTORY)
+            .map(|n| detailed_session(n, 4097, MAX_ROWS))
+            .collect(),
+    };
+    let text = crate::Core::storage::encode(&most, DOC_TYPE, 16 << 20).unwrap();
+    assert!(text.len() > DOC_LIMIT);
+    assert!(parses_within(&text, DOC_VALUES));
+    // The largest history the writer can save reopens, though the general
+    // limit refuses it.
+    let largest = History {
+        schema: 1,
+        sessions: (0..HISTORY).map(|n| detailed_session(n, 2600, 0)).collect(),
+    };
+    let text = crate::Core::storage::encode(&largest, DOC_TYPE, DOC_LIMIT).unwrap();
+    assert!(text.len() > DOC_LIMIT - DOC_LIMIT / 20);
+    assert!(!parses_within(&text, 64 * 1024));
+    validate_document(&text).unwrap();
+    let dir = Fixture::new();
+    let path = dir.0.join(FILE_NAME);
+    crate::Core::storage::atomic_write(&path, &text, true).unwrap();
+    let sessions = read_history(&path).unwrap();
+    assert_eq!(sessions.len(), HISTORY);
+    assert!(sessions.iter().all(|s| s.observations.len() == 2600));
+}
+
+#[test]
+fn every_saved_history_reopens_through_the_thirteenth_detailed_session() {
+    let dir = Fixture::new();
+    let path = dir.0.join(FILE_NAME);
+    let stop = AtomicBool::new(false);
+    for number in 1..=HISTORY + 1 {
+        let report = detailed_session(number, 3500, 0);
+        update_history(&path, &report, &stop).unwrap();
+        // The third and fourth writes used to save a history the reader refused.
+        let sessions = read_history(&path).unwrap();
+        assert_eq!(sessions.len(), number.min(HISTORY), "write {number}");
+        assert_eq!(sessions[0].label, report.label);
+        assert_eq!(sessions[0].locations, report.locations);
+        if number <= 4 {
+            assert!(sessions.iter().all(|s| s.observations.len() == 3500));
+        } else {
+            // Past the byte limit, details are shortened and marked as such.
+            assert!(
+                sessions
+                    .iter()
+                    .all(|s| s.observations.len() == 3500 || s.details_limited)
+            );
+        }
+    }
+    let sessions = read_history(&path).unwrap();
+    assert_eq!(sessions.last().unwrap().label, "Session 2");
+    assert!(sessions.iter().any(|s| s.details_limited));
+}
+
+#[test]
+fn a_history_the_previous_limit_refused_is_read_and_extended() {
+    // 0.14.9 could write this history, but not read it again.
+    let history = History {
+        schema: 1,
+        sessions: (0..3).map(|n| detailed_session(n, 3500, 0)).collect(),
+    };
+    let text = crate::Core::storage::encode(&history, DOC_TYPE, DOC_LIMIT).unwrap();
+    assert!(!parses_within(&text, 64 * 1024));
+    let dir = Fixture::new();
+    let path = dir.0.join(FILE_NAME);
+    crate::Core::storage::atomic_write(&path, &text, true).unwrap();
+    assert_eq!(read_history(&path).unwrap().len(), 3);
+    let report = detailed_session(9, 3500, 0);
+    update_history(&path, &report, &AtomicBool::new(false)).unwrap();
+    let sessions = read_history(&path).unwrap();
+    assert_eq!(sessions.len(), 4);
+    assert_eq!(sessions[0], report);
+}
+
+#[test]
+fn other_documents_keep_the_general_value_limit() {
+    let history = History {
+        schema: 1,
+        sessions: (0..3).map(|n| detailed_session(n, 3500, 0)).collect(),
+    };
+    let text = crate::Core::storage::encode(&history, DOC_TYPE, DOC_LIMIT).unwrap();
+    let unrelated = text.replace(DOC_TYPE, "spaceclarity/history");
+    let error =
+        crate::Core::storage::decode_doc::<History>(&unrelated, "spaceclarity/history", DOC_LIMIT)
+            .err()
+            .unwrap();
+    assert!(error.to_string().contains("too many values"), "{error}");
+}
+
+#[test]
+fn a_held_installation_history_is_never_replaced_by_a_new_one() {
+    let dir = Fixture::new();
+    let path = dir.0.join(FILE_NAME);
+    let stop = AtomicBool::new(false);
+    crate::Core::storage::hold(&dir.0, &["installations.axn2"]);
+    let error = update_history(&path, &detailed_session(1, 1, 0), &stop).unwrap_err();
+    assert!(error.to_string().contains("not been moved yet"), "{error}");
+    assert!(!path.exists());
+    crate::Core::storage::hold(&dir.0, &[]);
+    update_history(&path, &detailed_session(2, 1, 0), &stop).unwrap();
+    assert_eq!(read_history(&path).unwrap().len(), 1);
+}
+
+#[test]
+fn an_invalid_new_session_leaves_every_saved_detail_alone() {
+    let dir = Fixture::new();
+    let path = dir.0.join(FILE_NAME);
+    let stop = AtomicBool::new(false);
+    update_history(&path, &detailed_session(1, 3500, 0), &stop).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let mut invalid = detailed_session(2, 10, 0);
+    invalid.finished = invalid.started - 1;
+    assert!(update_history(&path, &invalid, &stop).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
 #[test]
 fn cancelled_failed_or_unobservable_installers_do_not_create_reports() {
     for outcome in [

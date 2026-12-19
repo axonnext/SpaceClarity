@@ -7,8 +7,7 @@ const FULL: &str = "Automatic report limit reached. Remove old automatic reports
 
 pub(super) fn publish(dir: &Path, stem: &str, encoded: &str) -> io::Result<PathBuf> {
     // Do not hold the preferences lock while writing a potentially large file.
-    let serial = dir.join("Auto-Reports");
-    settings_transaction(&serial, || {
+    reports_transaction(dir, || {
         // An unreadable settings file leaves the session on the default limit.
         // Use the same limit, so a settings error never stops automatic saves.
         let count = settings_from(dir)

@@ -3,7 +3,7 @@ import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
 import { Drives } from "home.slint";
 
 export struct CleanupRow {
-    group-id: int, item-id: int, bin-item: bool, is-folder: bool,
+    group-id: int, item-id: int, bin-item: bool, is-folder: bool, unknown-type: bool,
     title: string, detail: string, amount: string, icon: image,
     inspect-only: bool, caution: bool, expanded: bool, checked: bool, partial: bool, browse: bool,
 }
@@ -120,8 +120,8 @@ component CleanupEntry inherits Rectangle {
         }
         if root.entry.bin-item : Image {
             x: 53px; width: 20px; height: 20px;
-            colorize: Ui.dark ? (root.entry.is-folder ? Ui.teal : Ui.muted) : transparent;
-            source: root.entry.is-folder ? @image-url("../Controls/map-folder.svg") : @image-url("../Controls/map-file.svg");
+            colorize: root.entry.unknown-type ? Ui.amber : Ui.dark ? (root.entry.is-folder ? Ui.teal : Ui.muted) : transparent;
+            source: root.entry.unknown-type ? @image-url("../Controls/map-unknown.svg") : root.entry.is-folder ? @image-url("../Controls/map-folder.svg") : @image-url("../Controls/map-file.svg");
         }
         name := LabelText {
             x: root.heading ? 98px : root.entry.bin-item ? 84px : 52px;
@@ -147,7 +147,8 @@ component CleanupEntry inherits Rectangle {
         tag := Rectangle {
             visible: root.heading;
             x: amount.x - self.width - 14px;
-            width: min(140px, badge.preferred-width + 20px);
+            // Wide enough for each shipped translation of the label.
+            width: min(170px, badge.preferred-width + 20px);
             height: 24px; border-radius: 12px;
             background: root.entry.caution ? (Ui.dark ? Ui.warning : #fff2da) : Ui.soft;
             badge := LabelText {
@@ -284,7 +285,7 @@ export component CleanupConfirm inherits FocusScope {
         }
         LabelText {
             x: 24px; width: parent.width - 48px; y: 54px; height: 22px;
-            text: "\{CleanupData.selected-count} " + (CleanupData.selected-count == 1 ? Ui.tr("location selected") : Ui.tr("locations selected")) + "   ·   " + CleanupData.selected-size;
+            text: Ui.count("\{CleanupData.selected-count}", "1 location selected", "{} locations selected") + "   ·   " + CleanupData.selected-size;
             color: Ui.muted;
         }
         Rectangle { x: 24px; y: 87px; height: 1px; width: parent.width - 48px; background: Ui.line; }

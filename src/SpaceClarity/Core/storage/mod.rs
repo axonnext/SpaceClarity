@@ -1,8 +1,14 @@
 mod automatic;
 mod migration;
 mod user_data;
+pub(crate) use migration::Moving;
+#[cfg(windows)]
+pub(crate) use privacy::ACCOUNT_FOLDER_RECOVERY;
+pub(crate) use migration::defer as defer_old_documents;
 pub(crate) use migration::installed_pending as data_migration_pending;
 pub(crate) use migration::pending as migration_pending;
+pub(crate) use migration::start as start_moving_old_documents;
+pub(crate) use migration::unresolved_pending as unresolved_migration;
 mod pretty;
 mod saved;
 #[cfg(windows)]
@@ -76,7 +82,7 @@ fn privacy_candidate(path: &Path) -> bool {
     };
     if matches!(
         name,
-        "settings.axn2" | "history.axn2" | "installations.axn2"
+        "settings.axn2" | "history.axn2" | "installations.axn2" | PROVISIONAL
     ) {
         return true;
     }
@@ -131,11 +137,29 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
 #[cfg(test)]
 use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, SystemTime};
 
 const SETTINGS_TYPE: &str = "spaceclarity/settings";
+/// Preferences kept while a previous version's settings wait to be moved.
+const PROVISIONAL: &str = "settings.provisional.axn2";
+/// Documents a previous version keeps in its own folder. A new copy here
+/// would stop that one from moving, so none is created while it waits.
+pub(crate) const STATE_DOCUMENTS: [&str; 3] =
+    ["settings.axn2", "history.axn2", "installations.axn2"];
+// Held documents for each account folder resolved in this process.
+static HELD: std::sync::Mutex<Vec<(PathBuf, u8)>> = std::sync::Mutex::new(Vec::new());
+// Every read-modify-write of the account's documents, and of its automatic
+// report budget, holds one of these locks. They are files in the account's
+// private folder, so they cover every window, elevation level and Windows
+// session that can open it, and only those.
+const DOCUMENT_LOCK: &str = ".spaceclarity-lock";
+const REPORT_LOCK: &str = ".spaceclarity-reports-lock";
+/// Held while an earlier version's reports and copies move in, so that one
+/// window at a time does that work for the account.
+#[cfg(all(windows, not(test)))]
+const MOVING_LOCK: &str = ".spaceclarity-moving-lock";
 pub(crate) const REPORT_TYPE: &str = "spaceclarity/scan-report";
 #[cfg(test)]
 const APP_FOLDER: &str = "User";
@@ -424,7 +448,13 @@ pub(crate) fn decode_doc<T: DeserializeOwned>(
         let mut settings = serde_axon::Options::default();
         settings.allow_header_profiles = false;
         settings.limits.max_input = limit;
-        settings.limits.max_values = 64 * 1024;
+        // Installation history may hold thousands of details per session.
+        // Its writer and reader share one bound, and the writer checks it.
+        settings.limits.max_values = if kind == crate::Core::activity::DOC_TYPE {
+            crate::Core::activity::DOC_VALUES
+        } else {
+            64 * 1024
+        };
         settings
     };
     opts.limits.max_depth = 16;
@@ -473,6 +503,22 @@ pub(crate) fn in_user_scope<T>(run: impl FnOnce() -> io::Result<T>) -> io::Resul
 
 pub fn app_dir() -> io::Result<PathBuf> {
     user_data::resolve()
+}
+
+/// Where this account's documents are kept, for a message that tells the
+/// user where to look. Windows keeps them in the profile's own
+/// AppData\Local folder in every session, even where the Local AppData
+/// folder was moved elsewhere, so they are never split between two places.
+pub fn data_folder_display() -> String {
+    in_user_scope(user_data::folder)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| {
+            if cfg!(windows) {
+                r"%USERPROFILE%\AppData\Local\SpaceClarity".into()
+            } else {
+                "Data".into()
+            }
+        })
 }
 
 // Pin every component without denying a compatible writer on an ancestor
@@ -636,11 +682,157 @@ fn load_from_directory(dir: io::Result<PathBuf>) -> SettingsLoad {
         Ok(root) => root,
         Err(e) => return SettingsLoad::SessionOnly(e),
     };
-    match read_settings_in(&root) {
+    let path = match settings_file(&root) {
+        Ok(path) => path,
+        Err(e) => return SettingsLoad::Unreadable(e),
+    };
+    match read_settings_at(&path) {
         Ok(s) => SettingsLoad::Ready(s),
+        // Defaults stay in memory until the previous settings can move here.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && path.ends_with(PROVISIONAL) => {
+            SettingsLoad::Ready(Settings::default())
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => initialise_settings(&root),
         Err(e) => SettingsLoad::Unreadable(e),
     }
+}
+
+/// Mark which state documents a previous version still keeps for this
+/// account folder, or may keep where it could not be checked.
+pub(crate) fn hold(dir: &Path, names: &[&str]) {
+    let mask = STATE_DOCUMENTS
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| names.contains(name))
+        .fold(0u8, |mask, (bit, _)| mask | 1 << bit);
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|(path, _)| path != dir);
+    if mask != 0 {
+        held.push((dir.to_owned(), mask));
+    }
+}
+
+/// Whether creating `name` in the account folder now would stop the copy a
+/// previous version kept from moving here.
+pub(crate) fn held_back(dir: &Path, name: &str) -> io::Result<bool> {
+    let Some(bit) = STATE_DOCUMENTS.iter().position(|n| *n == name) else {
+        return Ok(false);
+    };
+    let held = HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(path, mask)| path == dir && mask & 1 << bit != 0);
+    if !held {
+        return Ok(false);
+    }
+    match fs::symlink_metadata(dir.join(name)) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// The settings document in use. Provisional settings take its place until
+/// the previous version's settings arrive.
+fn settings_file(dir: &Path) -> io::Result<PathBuf> {
+    Ok(dir.join(if held_back(dir, "settings.axn2")? {
+        PROVISIONAL
+    } else {
+        "settings.axn2"
+    }))
+}
+
+/// Combine settings recovered from a previous version with a provisional
+/// session's settings. A preference that session changed from its default
+/// wins, every other one is recovered, and the bytes it removed are added.
+fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
+    let base = Settings::default();
+    // List every field, so a new one must be considered here too.
+    let Settings {
+        schema: _,
+        tray: _,
+        startup: _,
+        startup_path: _,
+        low_space: _,
+        weekly: _,
+        recycle_downloads: _,
+        include_readonly_caches: _,
+        interval_minutes: _,
+        threshold_gb: _,
+        automatic_report_limit: _,
+        last_alert: _,
+        last_weekly: _,
+        next_weekly_retry: _,
+        snooze_until: _,
+        language: _,
+        theme: _,
+        lifetime_bytes: _,
+    } = &base;
+    let mut merged = recovered;
+    macro_rules! changed {
+        ($($field:ident),*) => {$(
+            if provisional.$field != base.$field {
+                merged.$field = provisional.$field.clone();
+            }
+        )*};
+    }
+    changed!(
+        tray,
+        startup,
+        startup_path,
+        low_space,
+        weekly,
+        recycle_downloads,
+        include_readonly_caches,
+        interval_minutes,
+        threshold_gb,
+        automatic_report_limit,
+        last_alert,
+        last_weekly,
+        next_weekly_retry,
+        snooze_until,
+        language,
+        theme
+    );
+    merged.lifetime_bytes = merged.lifetime_bytes.saturating_add(
+        provisional
+            .lifetime_bytes
+            .saturating_sub(base.lifetime_bytes),
+    );
+    merged
+}
+
+/// Once the previous settings have arrived, keep what changed in the
+/// provisional session. Once nothing is held back, the provisional settings
+/// become the settings. A file that can't be read is left for the user.
+pub(super) fn recover_provisional(dir: &Path) -> io::Result<()> {
+    settings_transaction(dir, || {
+        let provisional = dir.join(PROVISIONAL);
+        let changed = match read_settings_at(&provisional) {
+            Ok(settings) => settings,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        match read_settings_in(dir) {
+            Ok(recovered) => write_settings_at(
+                &dir.join("settings.axn2"),
+                &recovered_settings(recovered, &changed),
+            )?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if held_back(dir, "settings.axn2")? {
+                    return Ok(());
+                }
+                atomic_write(
+                    &dir.join("settings.axn2"),
+                    &encode(&changed, SETTINGS_TYPE, SETTINGS_LIMIT)?,
+                    false,
+                )?;
+            }
+            Err(e) => return Err(e),
+        }
+        fs::remove_file(&provisional)
+    })
 }
 
 // Publish defaults only on a normal first launch. The no-replace operation
@@ -660,8 +852,11 @@ fn initialise_settings(root: &Path) -> SettingsLoad {
 }
 
 fn read_settings_in(root: &Path) -> io::Result<Settings> {
-    let mut settings: Settings =
-        read_doc(&root.join("settings.axn2"), SETTINGS_TYPE, SETTINGS_LIMIT)?;
+    read_settings_at(&root.join("settings.axn2"))
+}
+
+fn read_settings_at(path: &Path) -> io::Result<Settings> {
+    let mut settings: Settings = read_doc(path, SETTINGS_TYPE, SETTINGS_LIMIT)?;
     // An existing automatic preference now resolves to a fixed Light theme.
     // Reading preferences in the standalone viewer must never modify them.
     if settings.theme == "auto" {
@@ -672,10 +867,33 @@ fn read_settings_in(root: &Path) -> io::Result<Settings> {
 }
 
 fn settings_from(root: &Path) -> io::Result<Settings> {
-    match read_settings_in(root) {
+    match read_settings_at(&settings_file(root)?) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
         result => result,
     }
+}
+
+/// The settings in use could not be read. Replacing them needs the user's
+/// explicit consent for that document.
+#[derive(Debug)]
+struct UnreadableSettings(io::Error);
+
+impl std::fmt::Display for UnreadableSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for UnreadableSettings {}
+
+fn unreadable(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), UnreadableSettings(error))
+}
+
+pub(crate) fn unreadable_settings(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<UnreadableSettings>())
 }
 
 // A standalone viewer may read existing display preferences without
@@ -689,89 +907,94 @@ fn saved_display_in(dir: &Path) -> (String, String) {
     (s.theme, s.language)
 }
 
-// The standard and elevated windows can overlap. Serialise updates across
-// processes, so a late preference save cannot roll the cleanup counter back.
+// The standard and elevated windows, and windows in other Windows sessions,
+// can overlap. Serialise updates, so a late preference save cannot roll the
+// cleanup counter back. A busy lock is reported, never treated as permission.
 pub(crate) fn settings_transaction<T>(
     dir: &Path,
     run: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
-    #[cfg(windows)]
-    {
-        use std::{
-            hash::{Hash, Hasher},
-            os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        };
-        use windows_sys::Win32::{
-            Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
-            System::Threading::{
-                CreateMutexExW, MUTEX_MODIFY_STATE, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE,
-                WaitForSingleObject,
-            },
-        };
-        struct Lock(OwnedHandle);
-        impl Drop for Lock {
-            fn drop(&mut self) {
-                // SAFETY: this thread acquired and still owns the mutex.
-                unsafe {
-                    ReleaseMutex(self.0.as_raw_handle());
-                }
-            }
-        }
-        let mut key = std::collections::hash_map::DefaultHasher::new();
-        dir.hash(&mut key);
-        let name: Vec<_> = format!("Local\\SpaceClarity-Settings-{:016x}\0", key.finish())
-            .encode_utf16()
-            .collect();
-        // SAFETY: the name is terminated. A successful creation/open returns
-        // an owned handle. Never treat a timeout as permission to write.
-        let _lock = unsafe {
-            let h = CreateMutexExW(
-                std::ptr::null(),
-                name.as_ptr(),
-                0,
-                SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
-            );
-            if h.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let handle = OwnedHandle::from_raw_handle(h);
-            match WaitForSingleObject(h, 750) {
-                WAIT_OBJECT_0 | WAIT_ABANDONED => Lock(handle),
-                WAIT_TIMEOUT => return Err(io::ErrorKind::WouldBlock.into()),
-                _ => return Err(io::Error::last_os_error()),
-            }
-        };
-        return run();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        run()
-    }
+    locked(dir, DOCUMENT_LOCK, run)
 }
 
+pub(crate) fn reports_transaction<T>(
+    dir: &Path,
+    run: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    locked(dir, REPORT_LOCK, run)
+}
+
+fn locked<T>(dir: &Path, name: &str, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hidden when created. Never follow a link.
+        options
+            .attributes(windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    // The file stays in place. Removing it could let two windows lock
+    // different files under the same name.
+    let lock = options.open(dir.join(name))?;
+    let deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    // Closing the handle releases the lock, also if the process ends.
+    run()
+}
+
+/// Save the preferences. The lifetime total is never taken from them: only
+/// receipts change it, under the lock. Settings that can't be read are
+/// never replaced without the user's consent.
 pub fn save_settings(settings: &Settings) -> io::Result<()> {
+    store_settings(settings, false)
+}
+
+/// Replace settings that could not be read, with the user's consent.
+pub fn replace_settings(settings: &Settings) -> io::Result<()> {
+    store_settings(settings, true)
+}
+
+fn store_settings(settings: &Settings, replace: bool) -> io::Result<()> {
     settings.validate()?;
     in_user_scope(|| {
         let dir = app_dir()?;
-        settings_transaction(&dir, || save_preferences(&dir, settings))
+        settings_transaction(&dir, || save_preferences(&dir, settings, replace))
     })
 }
 
-fn save_preferences(dir: &Path, settings: &Settings) -> io::Result<()> {
+fn save_preferences(dir: &Path, settings: &Settings, replace: bool) -> io::Result<()> {
+    let path = settings_file(dir)?;
     let mut merged = settings.clone();
-    if let Ok(current) = settings_from(dir) {
-        merged.lifetime_bytes = merged.lifetime_bytes.max(current.lifetime_bytes);
+    match read_settings_at(&path) {
+        Ok(current) => merged.lifetime_bytes = current.lifetime_bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound || replace => {}
+        Err(e) => return Err(unreadable(e)),
     }
-    write_settings_in(dir, &merged)
+    write_settings_at(&path, &merged)
 }
 
 fn add_removed_in(dir: &Path, delta: u64) -> io::Result<u64> {
     settings_transaction(dir, || {
-        let mut saved = settings_from(dir)?;
+        let path = settings_file(dir)?;
+        let mut saved = match read_settings_at(&path) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => return Err(unreadable(e)),
+        };
         if delta > 0 {
             saved.lifetime_bytes = saved.lifetime_bytes.saturating_add(delta);
-            write_settings_in(dir, &saved)?;
+            write_settings_at(&path, &saved)?;
         }
         Ok(saved.lifetime_bytes)
     })
@@ -787,9 +1010,14 @@ pub(crate) fn private_storage() -> bool {
     user_data::private_storage()
 }
 
+#[cfg(test)]
 fn write_settings_in(dir: &Path, settings: &Settings) -> io::Result<()> {
+    write_settings_at(&settings_file(dir)?, settings)
+}
+
+fn write_settings_at(path: &Path, settings: &Settings) -> io::Result<()> {
     atomic_write(
-        &dir.join("settings.axn2"),
+        path,
         &encode(settings, SETTINGS_TYPE, SETTINGS_LIMIT)?,
         true,
     )
@@ -821,7 +1049,12 @@ pub fn sample_report() -> io::Result<Report> {
     validate_report(report)
 }
 
-pub(crate) fn write_text_copy(path: &Path, text: &str) -> io::Result<PathBuf> {
+/// Write a new text copy in the account folder as it is produced, through
+/// a small buffer. A copy that fails part way is never published.
+pub(crate) fn write_text_with(
+    path: &Path,
+    write: impl Fn(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     in_user_scope(|| {
         if !path
             .extension()
@@ -830,8 +1063,20 @@ pub(crate) fn write_text_copy(path: &Path, text: &str) -> io::Result<PathBuf> {
             return Err(invalid("Choose a new .txt file name."));
         }
         let dest = user_data::text_destination(&app_dir()?, path)?;
-        atomic_write(&dest, text, false)?;
+        publish_text(&dest, &write)?;
         Ok(dest)
+    })
+}
+
+/// Publish a new private text file at `dest` as it is written.
+pub(crate) fn publish_text(
+    dest: &Path,
+    write: impl Fn(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    publish_with(dest, false, true, |file| {
+        let mut out = io::BufWriter::new(file);
+        write(&mut out)?;
+        out.flush()
     })
 }
 
@@ -856,7 +1101,7 @@ pub(crate) fn write_cli_report(path: &Path, report: &Report) -> io::Result<Repor
             .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
         {
             return Ok(ReportWrite {
-                path: write_text_copy(path, &crate::Core::document::report_text(report)?)?,
+                path: crate::Core::document::save_report_text(report, path)?,
                 detail: ReportDetail::Full,
             });
         }
@@ -1094,6 +1339,10 @@ fn check_destination(path: &Path, replace: bool) -> io::Result<()> {
 }
 
 pub(crate) fn temporary_lock(error: &io::Error) -> bool {
+    // Another window holds the account's document lock.
+    if error.kind() == io::ErrorKind::WouldBlock {
+        return true;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
@@ -1130,6 +1379,39 @@ pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8], replace: bool) -> io::Resu
     publish_bytes(path, bytes, replace, true)
 }
 
+/// Bytes copied at a time. Moving a large document never needs more memory.
+#[cfg(any(windows, test))]
+pub(crate) const COPY_BUFFER: usize = 64 * 1024;
+
+/// Publish exactly `length` bytes read from `source`, a buffer at a time,
+/// as a new private file. A source that ends early or holds more than
+/// `length` bytes has changed, and nothing is published.
+#[cfg(any(windows, test))]
+pub(crate) fn atomic_stream(
+    path: &Path,
+    mut source: impl Read,
+    length: u64,
+    replace: bool,
+) -> io::Result<()> {
+    publish_with(path, replace, true, |file| {
+        let mut buffer = vec![0u8; COPY_BUFFER];
+        let mut left = length;
+        while left > 0 {
+            let want = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            let read = source.read(&mut buffer[..want])?;
+            if read == 0 {
+                return Err(invalid("Document changed during migration"));
+            }
+            file.write_all(&buffer[..read])?;
+            left -= read as u64;
+        }
+        if source.read(&mut buffer[..1])? != 0 {
+            return Err(invalid("Document changed during migration"));
+        }
+        Ok(())
+    })
+}
+
 // Only the public, bundled icon inherits the export folder's permissions.
 // This path never accepts user data or overwrites an existing file.
 pub(crate) fn export_bundled_icon(path: &Path) -> io::Result<()> {
@@ -1142,6 +1424,15 @@ pub(crate) fn export_bundled_icon(path: &Path) -> io::Result<()> {
 }
 
 fn publish_bytes(path: &Path, bytes: &[u8], replace: bool, private_file: bool) -> io::Result<()> {
+    publish_with(path, replace, private_file, |file| file.write_all(bytes))
+}
+
+fn publish_with(
+    path: &Path,
+    replace: bool,
+    private_file: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| invalid("file has no parent directory"))?;
@@ -1184,7 +1475,7 @@ fn publish_bytes(path: &Path, bytes: &[u8], replace: bool, private_file: bool) -
         }
     };
     let result = (|| {
-        file.write_all(bytes)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         publish(&guards, &temp, path, replace)?;
@@ -1323,6 +1614,29 @@ pub(crate) fn comparable_maps(a: &SpaceMap, b: &SpaceMap) -> bool {
     !a.truncated && !b.truncated && !a.root.is_empty() && map_key(&a.root) == map_key(&b.root)
 }
 
+/// What a folder comparison leaves out when a map could not read everything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Uncertainty {
+    /// Both maps read every entry.
+    None,
+    /// Folders that contain an unreadable entry in either map are left out,
+    /// with every folder above them, and so are folders found in only one.
+    Excluded,
+    /// A report from an earlier version does not say which folders could not
+    /// be read. Only its root and folders found in one map are left out.
+    Unlocated,
+}
+
+pub(crate) fn comparison_uncertainty(a: &SpaceMap, b: &SpaceMap) -> Uncertainty {
+    if a.skipped == 0 && b.skipped == 0 {
+        Uncertainty::None
+    } else if a.gaps_located() && b.gaps_located() {
+        Uncertainty::Excluded
+    } else {
+        Uncertainty::Unlocated
+    }
+}
+
 /// Folder totals describe the same subtree at two times, so ancestor and descendant
 /// deltas overlap. Category-only scans use the rule ID and path as the stable identity.
 pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
@@ -1332,6 +1646,9 @@ pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
             // Missing data on a partial walk is not proof that a folder was
             // added or removed. Keep the last original spelling for display.
             let partial = a.skipped != 0 || b.skipped != 0;
+            // A folder that contains an entry either map could not read, and
+            // every folder above it, may only seem to have shrunk or grown.
+            let (gaps_a, gaps_b) = (a.gaps(), b.gaps());
             let mut folders = BTreeMap::new();
             for (side, sign, map) in [(1u8, -1i128, a), (2, 1, b)] {
                 for folder in &map.folders {
@@ -1349,7 +1666,11 @@ pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
             }
             let mut changes: Vec<_> = folders
                 .into_values()
-                .filter(|(sides, delta, _)| *delta != 0 && (!partial || *sides == 3))
+                .filter(|(sides, delta, path)| {
+                    *delta != 0
+                        && (!partial
+                            || (*sides == 3 && !gaps_a.contains(path) && !gaps_b.contains(path)))
+                })
                 .map(|(_, delta, path)| Change {
                     path: path.to_owned(),
                     delta,
@@ -1410,6 +1731,37 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn streamed_copies_are_exact_and_never_replace_a_file() {
+        let folder = Fixture::new();
+        let path = folder.0.join("streamed.axn2");
+        // Longer than one buffer, so the copy takes several reads.
+        let data: Vec<u8> = (0..COPY_BUFFER * 2 + 7).map(|i| (i % 251) as u8).collect();
+        atomic_stream(&path, &data[..], data.len() as u64, false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), data);
+        // A source that ends early or runs on has changed. Nothing is published.
+        let short = folder.0.join("short.axn2");
+        assert!(atomic_stream(&short, &data[..10], 11, false).is_err());
+        assert!(!short.exists());
+        let long = folder.0.join("long.axn2");
+        assert!(atomic_stream(&long, &data[..12], 11, false).is_err());
+        assert!(!long.exists());
+        // An existing file is never replaced.
+        assert_eq!(
+            atomic_stream(&path, &b"other"[..], 5, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&path).unwrap(), data);
+        // No temporary file is left behind.
+        let names: Vec<_> = fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("streamed.axn2")]);
     }
 
     #[test]
@@ -1900,13 +2252,177 @@ mod tests {
         assert_eq!(add_removed_in(&dir, 23).unwrap(), 123);
         s.lifetime_bytes = 123;
         assert_eq!(settings_from(&dir).unwrap(), s);
-        save_preferences(&dir, &stale).unwrap();
+        save_preferences(&dir, &stale, false).unwrap();
         assert_eq!(settings_from(&dir).unwrap(), s);
         assert_eq!(add_removed_in(&dir, u64::MAX).unwrap(), u64::MAX);
         let path = dir.join("settings.axn2");
         fs::write(&path, b"unreadable").unwrap();
         assert!(add_removed_in(&dir, 5).is_err());
         assert_eq!(fs::read(path).unwrap(), b"unreadable");
+    }
+
+    #[test]
+    fn settings_that_became_unreadable_are_replaced_only_with_consent() {
+        let tmp = Fixture::new();
+        let settings = Settings {
+            threshold_gb: 42,
+            lifetime_bytes: 4_000,
+            ..Settings::default()
+        };
+        write_fixture_settings(&tmp.0, &settings).unwrap();
+        let dir = tmp.0.join(APP_FOLDER);
+        let path = dir.join("settings.axn2");
+        fs::write(&path, b"damaged after launch").unwrap();
+        // Neither a preference change nor a cleanup receipt replaces them.
+        let error = save_preferences(&dir, &settings, false).unwrap_err();
+        assert!(unreadable_settings(&error));
+        let error = add_removed_in(&dir, 5).unwrap_err();
+        assert!(unreadable_settings(&error));
+        assert_eq!(fs::read(&path).unwrap(), b"damaged after launch");
+        // The user's explicit replacement does.
+        save_preferences(&dir, &settings, true).unwrap();
+        assert_eq!(settings_from(&dir).unwrap(), settings);
+        // Ordinary failures, such as a busy lock, are not unreadable settings.
+        assert!(!unreadable_settings(&io::ErrorKind::WouldBlock.into()));
+        assert!(temporary_lock(&io::ErrorKind::WouldBlock.into()));
+    }
+
+    #[test]
+    fn concurrent_receipts_are_all_counted() {
+        let tmp = Fixture::new();
+        write_fixture_settings(&tmp.0, &Settings::default()).unwrap();
+        let dir = tmp.0.join(APP_FOLDER);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        // Another window may hold the lock for a moment.
+                        while let Err(e) = add_removed_in(&dir, 1) {
+                            assert!(temporary_lock(&e), "{e}");
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(settings_from(&dir).unwrap().lifetime_bytes, 100);
+    }
+
+    #[test]
+    fn a_held_account_lock_reports_busy_and_changes_nothing() {
+        let tmp = Fixture::new();
+        write_fixture_settings(&tmp.0, &Settings::default()).unwrap();
+        let dir = tmp.0.join(APP_FOLDER);
+        let before = fs::read(dir.join("settings.axn2")).unwrap();
+        // Another window, possibly in another Windows session, holds the lock.
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(DOCUMENT_LOCK))
+            .unwrap();
+        holder.lock().unwrap();
+        let started = Instant::now();
+        let error = add_removed_in(&dir, 9).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() >= Duration::from_millis(700));
+        assert_eq!(fs::read(dir.join("settings.axn2")).unwrap(), before);
+        // Automatic reports keep their own lock.
+        assert_eq!(reports_transaction(&dir, || Ok(7)).unwrap(), 7);
+        drop(holder);
+        assert_eq!(add_removed_in(&dir, 9).unwrap(), 9);
+    }
+
+    #[test]
+    fn defaults_stay_provisional_until_previous_settings_arrive() {
+        let tmp = Fixture::new();
+        let dir = ensure_child_dir(&tmp.0, APP_FOLDER).unwrap();
+        // An earlier version's settings are locked, or its folder unknown.
+        hold(&dir, &["settings.axn2", "history.axn2"]);
+        let SettingsLoad::Ready(loaded) = load_from_directory(Ok(dir.clone())) else {
+            panic!("expected provisional defaults");
+        };
+        assert_eq!(loaded, Settings::default());
+        assert!(!dir.join("settings.axn2").exists());
+        assert!(!dir.join(PROVISIONAL).exists());
+        assert!(held_back(&dir, "history.axn2").unwrap());
+        assert!(!held_back(&dir, "installations.axn2").unwrap());
+        // An intentional change and a cleanup in that session are kept.
+        let changed = Settings {
+            threshold_gb: 37,
+            theme: "dark".into(),
+            ..Settings::default()
+        };
+        save_preferences(&dir, &changed, false).unwrap();
+        assert_eq!(add_removed_in(&dir, 100).unwrap(), 100);
+        assert!(!dir.join("settings.axn2").exists());
+        // Unrelated reports still save.
+        let (encoded, _) =
+            pretty::encode_snapshot(&sample_report().unwrap(), true, REPORT_LIMIT).unwrap();
+        let report = automatic::publish(&dir, "Auto-Cleanup-Scan-1-Finding", &encoded).unwrap();
+        assert!(report.exists());
+        // Nothing has arrived yet, so the provisional settings stay.
+        recover_provisional(&dir).unwrap();
+        assert!(dir.join(PROVISIONAL).exists());
+        // A later launch moves the previous settings here.
+        let previous = Settings {
+            threshold_gb: 20,
+            language: "fr-CA".into(),
+            weekly: true,
+            lifetime_bytes: 4_000,
+            ..Settings::default()
+        };
+        atomic_write(
+            &dir.join("settings.axn2"),
+            &encode(&previous, SETTINGS_TYPE, SETTINGS_LIMIT).unwrap(),
+            false,
+        )
+        .unwrap();
+        hold(&dir, &[]);
+        recover_provisional(&dir).unwrap();
+        assert!(!dir.join(PROVISIONAL).exists());
+        let recovered = settings_from(&dir).unwrap();
+        assert_eq!(
+            recovered,
+            Settings {
+                threshold_gb: 37,
+                theme: "dark".into(),
+                language: "fr-CA".into(),
+                weekly: true,
+                lifetime_bytes: 4_100,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn provisional_settings_become_the_settings_when_nothing_was_left_behind() {
+        let tmp = Fixture::new();
+        let dir = ensure_child_dir(&tmp.0, APP_FOLDER).unwrap();
+        // The profile was unloaded, so an alternate folder could not be ruled out.
+        hold(&dir, &STATE_DOCUMENTS);
+        let changed = Settings {
+            interval_minutes: 60,
+            ..Settings::default()
+        };
+        save_preferences(&dir, &changed, false).unwrap();
+        // After signing in, no earlier settings exist.
+        hold(&dir, &[]);
+        recover_provisional(&dir).unwrap();
+        assert!(!dir.join(PROVISIONAL).exists());
+        assert_eq!(read_settings_in(&dir).unwrap(), changed);
+        // An unreadable provisional file is kept for the user.
+        hold(&dir, &["settings.axn2"]);
+        fs::remove_file(dir.join("settings.axn2")).unwrap();
+        fs::write(dir.join(PROVISIONAL), b"unreadable").unwrap();
+        assert!(matches!(
+            load_from_directory(Ok(dir.clone())),
+            SettingsLoad::Unreadable(_)
+        ));
+        hold(&dir, &[]);
+        assert!(recover_provisional(&dir).is_err());
+        assert_eq!(fs::read(dir.join(PROVISIONAL)).unwrap(), b"unreadable");
+        assert!(!dir.join("settings.axn2").exists());
     }
 
     fn write_fixture_settings(root: &Path, settings: &Settings) -> io::Result<()> {
@@ -2243,6 +2759,92 @@ mod tests {
         assert_eq!(map_key(r"c:\"), "C:/");
         assert_ne!(map_key("C:"), map_key("C:/"));
         assert_ne!(map_key("/tmp/a\\b"), map_key("/tmp/a/b"));
+    }
+
+    #[test]
+    fn lost_or_regained_access_never_looks_like_a_change() {
+        // Nothing on disk changes except a real 100-byte addition to Music.
+        // Docs/Private holds 1,000 bytes that the second map could not read.
+        let map = |rows: &[(&str, u64)], gaps: &[&str]| {
+            Report::new(
+                &[],
+                Some(SpaceMap {
+                    root: r"C:\Users\Ann".into(),
+                    folders: rows
+                        .iter()
+                        .map(|&(path, bytes)| Folder {
+                            path: path.into(),
+                            bytes,
+                            files: 1,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    skipped: gaps.len() as u64,
+                    unreadable: gaps
+                        .iter()
+                        .map(|path| crate::Core::spacemap::sample_gap(path))
+                        .collect(),
+                    ..Default::default()
+                }),
+            )
+        };
+        let readable = map(
+            &[
+                (r"C:\Users\Ann", 1_600),
+                (r"C:\Users\Ann\Docs", 1_100),
+                (r"C:\Users\Ann\Docs\Private", 1_000),
+                (r"C:\Users\Ann\Docs\Notes", 100),
+                (r"C:\Users\Ann\Music", 500),
+            ],
+            &[],
+        );
+        let locked = map(
+            &[
+                (r"C:\Users\Ann", 700),
+                (r"C:\Users\Ann\Docs", 100),
+                (r"C:\Users\Ann\Docs\Notes", 100),
+                (r"C:\Users\Ann\Music", 600),
+            ],
+            &[r"C:\Users\Ann\Docs\Private"],
+        );
+        let music = |delta| {
+            vec![Change {
+                path: r"C:\Users\Ann\Music".into(),
+                delta,
+            }]
+        };
+        // Losing access, then regaining it. Neither the parent nor the drive
+        // root reports the unreadable 1,000 bytes, and the sibling still does.
+        assert_eq!(compare(&readable, &locked), music(100));
+        assert_eq!(compare(&locked, &readable), music(-100));
+        let (Some(a), Some(b)) = (&readable.space_map, &locked.space_map) else {
+            unreachable!()
+        };
+        assert_eq!(comparison_uncertainty(a, b), Uncertainty::Excluded);
+        assert_eq!(comparison_uncertainty(a, a), Uncertainty::None);
+        // A folder whose own listing stopped part-way is uncertain as well,
+        // however its saved path is spelt.
+        let mut stopped = locked.clone();
+        let m = stopped.space_map.as_mut().unwrap();
+        m.unreadable
+            .push(crate::Core::spacemap::sample_gap("C:/Users/Ann/Music/"));
+        m.skipped = 2;
+        assert!(compare(&readable, &stopped).is_empty());
+        assert!(compare(&stopped, &readable).is_empty());
+        // A report from an earlier version counts its gaps without saying
+        // where. Only its root is known to be affected, so the result is
+        // qualified rather than precise.
+        let mut earlier = locked.clone();
+        earlier.space_map.as_mut().unwrap().unreadable.clear();
+        let (Some(a), Some(b)) = (&readable.space_map, &earlier.space_map) else {
+            unreachable!()
+        };
+        assert_eq!(comparison_uncertainty(a, b), Uncertainty::Unlocated);
+        let shown: Vec<_> = compare(&readable, &earlier)
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(shown, [r"C:\Users\Ann\Docs", r"C:\Users\Ann\Music"]);
     }
 
     #[test]

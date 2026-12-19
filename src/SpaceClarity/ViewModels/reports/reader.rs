@@ -58,13 +58,15 @@ pub(in crate::ViewModels) fn plain_page(
     (text.into(), page, pages)
 }
 
+/// Each label is put together only for the rows on screen.
 pub(super) fn other(doc: Arc<Document>) -> ModelRc<ReportRow> {
-    ModelRc::new(doc.rows.len().map(move |index| {
-        let (label, value) = &doc.rows[index as usize];
+    ModelRc::new(doc.len().map(move |index| {
+        let index = index as usize;
+        let value = doc.text(index);
         ReportRow {
             section: value.is_empty(),
-            label: label.as_str().into(),
-            path: value.as_str().into(),
+            label: doc.label(index).into(),
+            path: value.into(),
             ..Default::default()
         }
     }))

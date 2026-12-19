@@ -85,6 +85,30 @@ struct App {
     scan_return: Option<i32>,
     job: Option<jobs::Job>,
     exit_requested: bool,
+    old_documents: Option<OldDocuments>,
+}
+
+/// Documents still moving from a folder an earlier version used, and the
+/// progress text last shown for them.
+struct OldDocuments {
+    moving: std::sync::Arc<storage::Moving>,
+    shown: String,
+}
+
+/// What an earlier version's folder still holds once nothing more moves
+/// from it in this session.
+fn old_documents_notice() -> Option<String> {
+    if storage::migration_pending() {
+        return Some(t(
+            "Some documents remain in the old Desktop folder. Check for conflicting, unreadable or encrypted files and files with alternate data streams.",
+        ));
+    }
+    if storage::data_migration_pending() {
+        return Some(t(
+            "Some documents remain in your old folder inside SpaceClarity’s Data folder. Check for conflicting, unreadable or encrypted files and files with alternate data streams.",
+        ));
+    }
+    None
 }
 
 enum Event {
@@ -177,6 +201,34 @@ impl App {
             done: shared(done::DoneState::default()),
             job: None,
             exit_requested: false,
+            old_documents: None,
+        }
+    }
+
+    /// Show how many documents have moved from an earlier version's folder,
+    /// unless the notice was closed or replaced, then what remains.
+    fn old_documents(&mut self, w: &MainWindow) {
+        let Some(old) = &mut self.old_documents else {
+            return;
+        };
+        let current = w.get_notice().to_string();
+        let ours = current == old.shown;
+        if old.moving.finished() {
+            if ours || current.is_empty() {
+                w.set_notice(old_documents_notice().unwrap_or_default().into());
+            }
+            self.old_documents = None;
+            return;
+        }
+        let (done, total) = old.moving.progress();
+        if ours && total > 0 {
+            let text = t("Moving documents from an earlier version: {} of {}")
+                .replacen("{}", &done.to_string(), 1)
+                .replacen("{}", &total.to_string(), 1);
+            if text != current {
+                w.set_notice(text.as_str().into());
+            }
+            old.shown = text;
         }
     }
 
@@ -369,31 +421,8 @@ impl App {
         // memory, so the simulated Home and Settings totals agree as well.
         {
             let mut p = self.prefs.borrow_mut();
-            let local = p.settings.lifetime_bytes.saturating_add(result.bytes);
-            if self.demo || p.session_only || w.global::<SettingsData>().get_blocked() {
-                p.settings.lifetime_bytes = local;
-                p.refresh(w);
-            } else {
-                match storage::add_removed(result.bytes) {
-                    Ok(total) => p.settings.lifetime_bytes = total,
-                    Err(e) => {
-                        p.settings.lifetime_bytes = local;
-                        if !platform::standard_session_blocked() {
-                            p.save(w);
-                        } else {
-                            w.set_notice(
-                                format!(
-                                    "{} {}",
-                                    t("Could not update the lifetime total."),
-                                    diagnostic(e)
-                                )
-                                .into(),
-                            );
-                        }
-                    }
-                }
-                p.refresh(w);
-            }
+            p.add_removed(w, result.bytes);
+            p.refresh(w);
         }
         let receipt = Receipt {
             removed_bytes: result.bytes,
@@ -532,15 +561,38 @@ impl App {
         if let Some(job) = &self.job {
             job.cancel();
         }
+        // Finish the document in hand. The rest moves at the next launch.
+        if let Some(old) = &self.old_documents {
+            old.moving.stop();
+        }
     }
     fn ready_to_exit(&self) -> bool {
         self.exit_requested
             && self.job.is_none()
+            && self
+                .old_documents
+                .as_ref()
+                .is_none_or(|old| old.moving.finished())
             && !self.prefs.borrow().save_pending()
             && !self.reports.borrow().writing()
+            && !self.history.borrow().saving()
+    }
+    // History changes are saved in the background. Show the saved state on
+    // any page that displays it.
+    fn history_saved(&self, w: &MainWindow) {
+        match w.get_page() {
+            HOME => self.drives(w),
+            INSIGHTS if matches!(w.get_section(), REWIND | REGROWTH | FORECAST) => {
+                self.timeline.borrow().redraw(w)
+            }
+            _ => {}
+        }
     }
     fn tick(&mut self, w: &MainWindow) {
         self.reports.borrow_mut().tick(w);
+        if self.history.borrow_mut().poll() {
+            self.history_saved(w);
+        }
         if let Some(outcome) = self.job.as_mut().and_then(|j| j.tick(w)) {
             self.job = None;
             w.set_busy(false);
@@ -578,6 +630,7 @@ impl App {
             }
             return;
         }
+        self.old_documents(w);
         self.map.borrow_mut().tick(w, &self.history);
         if self.standalone {
             return;
@@ -670,6 +723,9 @@ impl App {
             }};
         }
         w.global::<Ui>().on_translate(|s| t(s.as_str()).into());
+        w.global::<Ui>().on_translate_count(|shown, one, many| {
+            localise::count_shown(shown == "1", &shown, &one, &many).into()
+        });
         w.set_version(env!("CARGO_PKG_VERSION").into());
         w.set_licence(env!("CARGO_PKG_LICENSE").into());
         w.on_open_licence(|| {
@@ -777,6 +833,8 @@ fn launch(
 ) -> Result<(), String> {
     let standalone = report.is_some();
     let isolated = demo || standalone;
+    // This window moves an earlier version's reports itself, after it opens.
+    storage::defer_old_documents();
     let loaded = if isolated {
         let mut defaults = Settings::default();
         if let Some((theme, language)) = display {
@@ -813,19 +871,14 @@ fn launch(
             return t("Only Windows locations are available. Reopen as the signed-in user to scan personal files.");
         }
         if session_only {
-            format!("{} {}", t(settings::SESSION_NOTICE), diagnostic(e))
+            format!("{} {}", settings::session_notice(), diagnostic(e))
         } else {
             format!("{} {}", t("Could not read settings."), diagnostic(e))
         }
     });
-    if !isolated && notice.is_empty() && storage::migration_pending() {
+    if !isolated && notice.is_empty() && storage::unresolved_migration() {
         notice = t(
-            "Some documents remain in the old Desktop folder. Check for conflicting or unreadable files.",
-        );
-    }
-    if !isolated && notice.is_empty() && storage::data_migration_pending() {
-        notice = t(
-            "Some documents remain in your old folder inside SpaceClarity’s Data folder. Check for conflicting or unreadable files.",
+            "SpaceClarity could not check the folder that an earlier version used. Until it can, your settings are kept separately and no new history is saved. Reopen SpaceClarity from Start.",
         );
     }
     let tray = if !isolated && s.tray {
@@ -850,6 +903,26 @@ fn launch(
     let mut app = App::new(demo, standalone, s, tray, error.is_some() && !session_only);
     app.prefs.borrow_mut().session_only = session_only;
     let rx = app.bind(&w);
+    // Settings and history have moved already. Reports, text copies and cards
+    // follow while the window is open.
+    let moving = if isolated {
+        None
+    } else {
+        storage::start_moving_old_documents()
+    };
+    match &moving {
+        Some(moving) => {
+            // Progress appears only while the notice bar is free.
+            app.old_documents = Some(OldDocuments {
+                moving: moving.clone(),
+                shown: String::new(),
+            })
+        }
+        None if notice.is_empty() && !isolated => {
+            notice = old_documents_notice().unwrap_or_default();
+        }
+        None => {}
+    }
     w.set_notice(notice.into());
     if let Some((report, path)) = report {
         match report {
@@ -867,14 +940,23 @@ fn launch(
     if let Some(dir) = dir {
         return shots::capture(&mut app, &w, &dir);
     }
-    crate::MainWindow::run_event_loop(&w, hidden, move |w| {
+    let result = crate::MainWindow::run_event_loop(&w, hidden, move |w| {
         for event in rx.try_iter() {
             if let Err(e) = app.event(w, event) {
                 w.set_notice(diagnostic(e).into());
             }
         }
         app.tick(w);
-    })
+    });
+    // Restarting as administrator ends the loop at once. Never leave a
+    // document half copied.
+    if let Some(moving) = moving {
+        moving.stop();
+        while !moving.finished() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    result
 }
 
 #[cfg(test)]

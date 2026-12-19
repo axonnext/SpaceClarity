@@ -85,7 +85,7 @@ component Summary inherits Rectangle {
         border-width: 1px; border-radius: 13px;
         LabelText {
             x: 18px; width: inspect.x - self.x - 10px; height: parent.height;
-            text: DoneData.skipped + " " + Ui.tr("skipped");
+            text: Ui.count(DoneData.skipped, "1 skipped", "{} skipped");
             font-size: 18px; font-weight: 700; color: Ui.dark ? Ui.amber : #86520b;
         }
         inspect := Btn {

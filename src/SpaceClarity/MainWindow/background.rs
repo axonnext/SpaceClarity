@@ -34,7 +34,17 @@ struct Job {
     stop: Arc<AtomicBool>,
     started: Instant,
     timed_out: bool,
-    result: mpsc::Receiver<u64>,
+    /// The bytes found by a complete scan. Anything else is retried later.
+    result: mpsc::Receiver<Option<u64>>,
+}
+
+/// Only a complete scan counts as this week's review.
+fn weekly_total(scan: engine::Scan) -> Option<u64> {
+    (scan.status == engine::ScanStatus::Complete).then(|| {
+        scan.findings
+            .iter()
+            .fold(0u64, |n, f| n.saturating_add(f.bytes))
+    })
 }
 
 pub struct Background {
@@ -125,11 +135,15 @@ impl Background {
                 job.stop.store(true, Ordering::Release);
             }
             match job.result.try_recv() {
-                Ok(bytes) => {
+                Ok(result) => {
                     if job.stop.load(Ordering::Acquire) {
                         let timed_out = job.timed_out;
                         self.defer_weekly(settings, time, timed_out);
-                    } else {
+                    } else if result.is_none() {
+                        // A scan that could not check every location never
+                        // counts as zero. Keep this week's review due.
+                        self.defer_weekly(settings, time, true);
+                    } else if let Some(bytes) = result {
                         self.weekly_failures = 0;
                         settings.last_weekly = time;
                         settings.next_weekly_retry = 0;
@@ -228,10 +242,7 @@ impl Background {
                             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)
                         };
                     }
-                    let bytes = engine::scan_weekly(&token)
-                        .iter()
-                        .fold(0u64, |n, f| n.saturating_add(f.bytes));
-                    let _ = send.send(bytes);
+                    let _ = send.send(weekly_total(engine::scan_weekly(&token)));
                 });
             if started.is_err() {
                 self.defer_weekly(settings, time, true);
@@ -297,6 +308,44 @@ mod tests {
             bg.update_space_policy(&s);
             assert!(bg.next_space.is_none());
         }
+    }
+
+    #[test]
+    fn only_a_complete_weekly_scan_counts_and_others_stay_due() {
+        let findings = crate::Core::demo::findings();
+        let total = findings.iter().map(|f| f.bytes).sum::<u64>();
+        let scan = |status| engine::Scan {
+            findings: findings.clone(),
+            status,
+        };
+        assert_eq!(
+            weekly_total(scan(engine::ScanStatus::Complete)),
+            Some(total)
+        );
+        assert_eq!(
+            weekly_total(engine::Scan {
+                findings: vec![],
+                status: engine::ScanStatus::Complete
+            }),
+            Some(0)
+        );
+        for status in [
+            engine::ScanStatus::Partial,
+            engine::ScanStatus::Failed,
+            engine::ScanStatus::Cancelled,
+        ] {
+            assert_eq!(weekly_total(scan(status)), None);
+        }
+        // A failed review leaves the week due and backs off.
+        let mut bg = Background::new();
+        let mut s = Settings {
+            weekly: true,
+            last_weekly: 100,
+            ..Settings::default()
+        };
+        bg.defer_weekly(&mut s, 1_000, true);
+        assert_eq!(s.last_weekly, 100);
+        assert_eq!(s.next_weekly_retry, 1_000 + FAILURE_DELAYS[0]);
     }
 
     #[test]

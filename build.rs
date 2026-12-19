@@ -11,7 +11,62 @@ fn main() {
     }
 }
 
+// Setup packaging accepts only an executable that carries the identity of
+// the build it packages. installer/build.ps1 reads it from the version
+// resource without running the executable.
+fn build_id() -> io::Result<String> {
+    println!("cargo:rerun-if-env-changed=SPACECLARITY_BUILD_ID");
+    let id = env::var("SPACECLARITY_BUILD_ID").unwrap_or_default();
+    if id.len() > 100
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(io::Error::other(
+            "SPACECLARITY_BUILD_ID may contain only letters, digits, dots, underscores and hyphens, up to 100 characters",
+        ));
+    }
+    Ok(id)
+}
+
+// The dictionaries Setup installs, read from its manifest. The tests load
+// every one of them, so a language added there is tested without a code
+// change.
+fn shipped_languages() -> io::Result<()> {
+    const MANIFEST: &str = "installer/SpaceClarity.nsi";
+    println!("cargo:rerun-if-changed={MANIFEST}");
+    let root = std::path::PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR")
+            .ok_or_else(|| io::Error::other("Cargo did not supply CARGO_MANIFEST_DIR"))?,
+    );
+    let script = std::fs::read_to_string(root.join(MANIFEST))?;
+    let mut list = String::from("&[\n");
+    for line in script.lines() {
+        let Some(name) = line
+            .trim()
+            .strip_prefix(r#"!insertmacro ${action} "Languages" ""#)
+            .and_then(|rest| rest.strip_suffix('"'))
+            .filter(|name| name.ends_with(".axn2"))
+        else {
+            continue;
+        };
+        let path = root.join("Languages").join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let path = path
+            .to_str()
+            .ok_or_else(|| io::Error::other("Expected a Unicode source path"))?;
+        list.push_str(&format!("    ({name:?}, include_str!({path:?})),\n"));
+    }
+    list.push_str("]\n");
+    let out = std::path::PathBuf::from(
+        env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("Cargo did not supply OUT_DIR"))?,
+    );
+    std::fs::write(out.join("shipped_languages.rs"), list)
+}
+
 fn build() -> Result<(), Box<dyn std::error::Error>> {
+    let build_id = build_id()?;
+    shipped_languages()?;
     println!("cargo:rerun-if-changed=assets/logo.png");
     println!("cargo:rerun-if-changed=assets/logo.svg");
     println!("cargo:rerun-if-changed=assets/axon-next.png");
@@ -39,6 +94,9 @@ fn build() -> Result<(), Box<dyn std::error::Error>> {
         .set("OriginalFilename", "spaceclarity.exe")
         .set_icon("assets/spaceclarity.ico")
         .set_manifest_file("assets/spaceclarity.manifest");
+    if !build_id.is_empty() {
+        res.set("SpecialBuild", &build_id);
+    }
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") && !cfg!(windows) {
         let arch = env::var("CARGO_CFG_TARGET_ARCH")?;
         let prefix = format!("{arch}-w64-mingw32");
