@@ -249,10 +249,10 @@ pub fn create(path: &Path, policy: &str) -> Check {
     Ok(())
 }
 
-/// Replace the DACL of a checked Data folder held open with WRITE_DAC.
-/// SetKernelObjectSecurity changes this directory only, so Windows never
-/// walks into the account folders below it.
-pub fn lock(file: &File, path: &Path, policy: &str) -> Check {
+/// Apply a fixed SDDL policy to an object held open with the access the
+/// requested parts need. SetKernelObjectSecurity changes this object only,
+/// so Windows never walks into anything below it.
+fn apply(file: &File, policy: &str, parts: u32) -> bool {
     let mut raw = null_mut();
     // SAFETY: use a fixed SDDL policy and keep the descriptor alive through the call.
     unsafe {
@@ -263,18 +263,94 @@ pub fn lock(file: &File, path: &Path, policy: &str) -> Check {
             null_mut(),
         ) == 0
         {
-            return Err(Reason::DataAcl.at(path));
+            return false;
         }
         let sd = Descriptor(raw);
-        // DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
-        if SetKernelObjectSecurity(file.as_raw_handle(), 0x8000_0004, sd.0) == 0 {
-            return Err(Reason::DataAcl.at(path));
-        }
+        SetKernelObjectSecurity(file.as_raw_handle(), parts, sd.0) != 0
     }
-    permissions(file, path, Role::LockedData)
+}
+
+/// The DACL an object had before Setup changed it, with its protection.
+struct Saved {
+    sd: Descriptor,
+    parts: u32,
+}
+
+fn saved_dacl(file: &File) -> Option<Saved> {
+    let mut raw = null_mut();
+    // SAFETY: GetSecurityInfo returns a self-relative descriptor that this
+    // function owns and frees through Descriptor.
+    unsafe {
+        if GetSecurityInfo(
+            file.as_raw_handle(),
+            1,
+            4, // DACL_SECURITY_INFORMATION
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut raw,
+        ) != 0
+            || raw.is_null()
+        {
+            return None;
+        }
+        let sd = Descriptor(raw);
+        let (mut control, mut revision) = (0u16, 0u32);
+        if GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) == 0 {
+            return None;
+        }
+        // SE_DACL_PROTECTED selects PROTECTED_ rather than
+        // UNPROTECTED_DACL_SECURITY_INFORMATION.
+        let protection = if control & 0x1000 != 0 {
+            0x8000_0000
+        } else {
+            0x2000_0000
+        };
+        Some(Saved {
+            sd,
+            parts: 4 | protection,
+        })
+    }
+}
+
+/// Replace the DACL of a checked Data folder held open with WRITE_DAC. If the
+/// new permissions can't be confirmed, the folder gets its previous DACL back.
+pub fn lock(file: &File, path: &Path, policy: &str) -> Check {
+    let saved = saved_dacl(file).ok_or_else(|| Reason::DataAcl.at(path))?;
+    // DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+    let result = if apply(file, policy, 0x8000_0004) {
+        permissions(file, path, Role::LockedData)
+    } else {
+        Err(Reason::DataAcl.at(path))
+    };
+    if result.is_err() {
+        // SAFETY: the saved descriptor stays alive through the call.
+        unsafe { SetKernelObjectSecurity(file.as_raw_handle(), saved.parts, saved.sd.0) };
+    }
+    result
+}
+
+/// Give a file Setup has just written its own owner and protected DACL,
+/// held open with WRITE_DAC and WRITE_OWNER, then check the result. The
+/// file no longer depends on what its folder passes on, or on which
+/// account Windows makes the owner of new files.
+pub fn protect(file: &File, path: &Path, policy: &str) -> Check {
+    // OWNER, DACL and PROTECTED_DACL_SECURITY_INFORMATION
+    if !apply(file, policy, 0x8000_0005) {
+        return Err(Reason::Protect.at(path));
+    }
+    permissions(file, path, Role::Installed)
 }
 
 pub fn permissions(file: &File, path: &Path, role: Role) -> Check {
+    // Name what failed in terms of the object being checked.
+    let (owner_reason, rights_reason, usable_reason) = match role {
+        Role::Data | Role::LockedData => (Reason::Owner, Reason::DataAcl, Reason::DataAcl),
+        Role::Installed => (Reason::Protect, Reason::Protect, Reason::Protect),
+        Role::Kept => (Reason::Item, Reason::Item, Reason::Item),
+        _ => (Reason::Owner, Reason::Rights, Reason::Unusable),
+    };
     let (mut owner, mut acl, mut raw) = (null_mut(), null_mut(), null_mut());
     // SAFETY: SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
     // GetSecurityInfo owns the returned SID and ACL inside the local descriptor.
@@ -294,15 +370,13 @@ pub fn permissions(file: &File, path: &Path, role: Role) -> Check {
             return Err(Reason::Access.at(path));
         }
         let sd = Descriptor(raw);
-        if owner.is_null()
-            || IsValidSid(owner) == 0
-            || !guard_policy::trusted(std::slice::from_raw_parts(
-                owner.cast(),
-                GetLengthSid(owner) as usize,
-            ))
-        {
-            return Err(Reason::Owner.at(path));
+        if owner.is_null() || IsValidSid(owner) == 0 {
+            return Err(owner_reason.at(path));
         }
+        let owner_trusted = guard_policy::trusted(std::slice::from_raw_parts(
+            owner.cast(),
+            GetLengthSid(owner) as usize,
+        ));
         let (mut control, mut revision) = (0u16, 0u32);
         if acl.is_null()
             || IsValidAcl(acl) == 0
@@ -325,14 +399,20 @@ pub fn permissions(file: &File, path: &Path, role: Role) -> Check {
             return Err(Reason::Access.at(path));
         }
         let count = info[0] as u16;
-        let bytes = std::slice::from_raw_parts(acl.cast::<u8>(), info[1] as usize);
-        if !guard_policy::permitted(&bytes[8..], count, role, control & 0x1000 != 0) {
-            let why = if matches!(role, Role::Data | Role::LockedData) {
-                Reason::DataAcl
-            } else {
-                Reason::Rights
-            };
-            return Err(why.at(path));
+        let entries = &std::slice::from_raw_parts(acl.cast::<u8>(), info[1] as usize)[8..];
+        // A kept item may belong to the administrator who added it, as long as
+        // OWNER RIGHTS stops that account changing its permissions. Everything
+        // else must belong to a trusted account.
+        if !owner_trusted && !(role == Role::Kept && guard_policy::owner_limited(entries, count)) {
+            return Err(owner_reason.at(path));
+        }
+        if !guard_policy::permitted(entries, count, role, control & 0x1000 != 0) {
+            return Err(rights_reason.at(path));
+        }
+        if let Some(folder) = role.usable()
+            && !guard_policy::usable(entries, count, folder)
+        {
+            return Err(usable_reason.at(path));
         }
     }
     Ok(())

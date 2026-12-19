@@ -126,6 +126,9 @@ Var ExistingDisplayVersion
 Var SetupMode
 Var DirError
 Var GuardMode
+; The registration exactly as it was read under the setup lock.
+Var RegisteredLocation
+Var RegisteredVersion
 
 ;--------------------------------
 ; Helper functions
@@ -137,6 +140,8 @@ Function ResolveInstallDir
   !insertmacro SetNativeRegistryView
   ReadRegStr $ExistingInstallLocation HKLM "${UNINST_KEY}" "InstallLocation"
   ReadRegStr $ExistingDisplayVersion HKLM "${UNINST_KEY}" "DisplayVersion"
+  StrCpy $RegisteredLocation $ExistingInstallLocation
+  StrCpy $RegisteredVersion $ExistingDisplayVersion
   ${If} $ExistingInstallLocation != ""
     StrCpy $INSTDIR $ExistingInstallLocation
   ${ElseIf} $INSTDIR == ""
@@ -294,6 +299,15 @@ Function ${prefix}CheckProgramFolder
     ${Case} 26
       StrCpy $DirError "$(GuardCreate)"
       ${Break}
+    ${Case} 27
+      StrCpy $DirError "$(GuardUnusable)"
+      ${Break}
+    ${Case} 28
+      StrCpy $DirError "$(GuardItem)"
+      ${Break}
+    ${Case} 29
+      StrCpy $DirError "$(GuardProtect)"
+      ${Break}
     ${Default}
       StrCpy $DirError "$(FolderCheckFailed)"
       ${If} $0 == "error"
@@ -336,16 +350,27 @@ Function ${prefix}CheckProgramFolder
       ${Case} 17
         StrCpy $DirError "$(GuardRegisteredLocation)"
         ${Break}
+      ${Case} 27
+        StrCpy $DirError "$(GuardInstalledUnusable)"
+        ${Break}
     ${EndSwitch}
     ${If} $0 == 13
     ${OrIf} $0 == 15
     ${OrIf} $0 == 16
+    ${OrIf} $0 == 27
       ${If} $GuardMode == "Remove"
         StrCpy $DirError "$DirError$\r$\n$(RestoreBeforeRemoval)"
       ${Else}
         StrCpy $DirError "$DirError$\r$\n$(RestoreBeforeUpdate)"
       ${EndIf}
     ${EndIf}
+  ${EndIf}
+  ; After the files are written, any failure means one of them could not be
+  ; protected. Setup has registered the copy, so it can be removed or repaired.
+  ${If} $GuardMode == "Confirm"
+  ${AndIf} $0 >= 10
+  ${AndIf} $0 <= 29
+    StrCpy $DirError "$(GuardProtect)"
   ${EndIf}
   ${If} $DirDetail != ""
   ${AndIf} $0 != 18
@@ -381,6 +406,37 @@ Function VerifySelectedDirectory
   !insertmacro CheckProgramFolder Verify
 FunctionEnd
 
+; One Setup or uninstaller at a time on this PC, in every session, so two of
+; them never act on what each read before the other changed it. Windows
+; releases the lock when the process ends, however it ends.
+!macro SetupLock un
+Function ${un}TakeSetupLock
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Global\SpaceClarity-Setup") p .r0 ?e'
+  Pop $1
+  ${If} $0 P= 0
+  ${OrIf} $1 = 183 ; ERROR_ALREADY_EXISTS
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SetupBusy)" /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Read the registration again just before changing any file. A program that
+; doesn't take the lock, such as an earlier Setup, may have changed it.
+Function ${un}CheckRegistration
+  !insertmacro SetNativeRegistryView
+  ReadRegStr $0 HKLM "${UNINST_KEY}" "InstallLocation"
+  ReadRegStr $1 HKLM "${UNINST_KEY}" "DisplayVersion"
+  ${If} $0 != $RegisteredLocation
+  ${OrIf} $1 != $RegisteredVersion
+    SetErrorLevel 1
+    Abort "$(SetupChanged)"
+  ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro SetupLock ""
+!insertmacro SetupLock "un."
+
 !macro RequireAdministrator
   UserInfo::GetAccountType
   Pop $0
@@ -391,10 +447,100 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Whether a shortcut opens exactly the given program, with no arguments.
+; Push the shortcut, then the program. Leaves 1 or 0 on the stack. A missing
+; or unreadable shortcut gives 0.
+!macro OwnShortcut un
+Function ${un}OwnShortcut
+  Exch $1
+  Exch
+  Exch $0
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  StrCpy $6 0
+  ${If} ${FileExists} "$0"
+    ; CLSID_ShellLink and IID_IShellLinkW
+    System::Call "ole32::CoCreateInstance(g '{00021401-0000-0000-C000-000000000046}', p 0, i 1, g '{000214F9-0000-0000-C000-000000000046}', *p .r2) i .r5"
+    ${If} $5 = 0
+      ; IID_IPersistFile, then Load with STGM_READ
+      System::Call "$2->0(g '{0000010B-0000-0000-C000-000000000046}', *p .r3) i .r5"
+      ${If} $5 = 0
+        System::Call "$3->5(w r0, i 0) i .r5"
+        ${If} $5 = 0
+          ; IShellLinkW::GetPath, then GetArguments
+          System::Call "$2->3(w .r4, i ${NSIS_MAX_STRLEN}, p 0, i 0) i .r5"
+          ${If} $5 = 0
+          ${AndIf} $4 != ""
+            GetFullPathName $4 "$4"
+            GetFullPathName $5 "$1"
+            ${If} $4 == $5
+              System::Call "$2->10(w .r4, i ${NSIS_MAX_STRLEN}) i .r5"
+              ${If} $5 = 0
+              ${AndIf} $4 == ""
+                StrCpy $6 1
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        System::Call "$3->2()"
+      ${EndIf}
+      System::Call "$2->2()"
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $6
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Exch
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro OwnShortcut ""
+!insertmacro OwnShortcut "un."
+
+; Create or refresh a shortcut only if it is missing or already opens this
+; program, so a shortcut someone else made under the same name stays as it
+; is. Records whether Setup owns it. Push the shortcut, program and record.
+Function PlaceShortcut
+  Exch $2
+  Exch
+  Exch $1
+  Exch 2
+  Exch $0
+  Push $3
+  StrCpy $3 1
+  ${If} ${FileExists} "$0"
+    Push $0
+    Push $1
+    Call OwnShortcut
+    Pop $3
+  ${EndIf}
+  ${If} $3 = 1
+    CreateShortCut "$0" "$1" "" "$1" 0
+  ${EndIf}
+  WriteRegDWORD HKLM "${UNINST_KEY}" "$2" $3
+  Pop $3
+  Pop $0
+  Pop $2
+  Pop $1
+FunctionEnd
+
 Function CreateAppShortcuts
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
-  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
-  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
+  Push "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  Push "$INSTDIR\${EXE_NAME}"
+  Push "ShortcutStartMenu"
+  Call PlaceShortcut
+  Push "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk"
+  Push "$INSTDIR\uninstall.exe"
+  Push "ShortcutUninstall"
+  Call PlaceShortcut
 FunctionEnd
 
 Function WriteArpEntries
@@ -455,18 +601,100 @@ FunctionEnd
 Function un.RemoveInstallArtifacts
   !insertmacro RemoveResource "." "${EXE_NAME}"
   !insertmacro ResourceFiles RemoveResource
-  Delete "$INSTDIR\uninstall.exe"
+FunctionEnd
+
+; Stop, with SpaceClarity still registered and its uninstaller in place, if
+; a file can't be removed. Running the uninstaller again then finishes.
+!macro RemoveOrStop path
+  ClearErrors
+  Delete "${path}"
+  ${If} ${Errors}
+  ${OrIf} ${FileExists} "${path}"
+    MessageBox MB_OK|MB_ICONSTOP "$(CannotRemove)$\r$\n$\r$\n${path}" /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
+; The uninstaller goes last of the files, so anything left before this
+; point can still be removed by running it again. A copy that runs in place
+; can't remove itself; Windows removes it at the next restart, and Setup
+; replaces it if SpaceClarity is installed again first.
+Function un.RemoveUninstaller
+  ${If} ${FileExists} "$INSTDIR\uninstall.exe"
+    GetFullPathName $0 "$EXEPATH"
+    GetFullPathName $1 "$INSTDIR\uninstall.exe"
+    ${If} $0 == $1
+      Delete /REBOOTOK "$INSTDIR\uninstall.exe"
+    ${Else}
+      !insertmacro RemoveOrStop "$INSTDIR\uninstall.exe"
+    ${EndIf}
+  ${EndIf}
   RMDir "$INSTDIR\Languages"
   ; Each account's files stay in its own profile. Leave a Data folder kept
-  ; from an earlier version, and any old account files in it, in place.
+  ; from an earlier version, any old account files in it and any added
+  ; languages in place.
   RMDir "$INSTDIR"
 FunctionEnd
 
+; Windows lists SpaceClarity until its registration is gone. If it can't be
+; removed, say so and how to finish.
+Function un.RemoveRegistration
+  ClearErrors
+  DeleteRegKey HKLM "${UNINST_KEY}"
+  ClearErrors
+  ReadRegStr $0 HKLM "${UNINST_KEY}" "InstallLocation"
+  ${IfNot} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "$(StillListed)" /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Remove a shortcut only if Setup's record says Setup made it and it still
+; opens this program. Push the shortcut, the program and the record.
+Function un.RemoveShortcut
+  Exch $2
+  Exch
+  Exch $1
+  Exch 2
+  Exch $0
+  Push $3
+  ClearErrors
+  ReadRegDWORD $3 HKLM "${UNINST_KEY}" "$2"
+  ${If} ${Errors}
+    StrCpy $3 0
+  ${EndIf}
+  ${If} $3 = 1
+    Push $0
+    Push $1
+    Call un.OwnShortcut
+    Pop $3
+    ${If} $3 = 1
+      !insertmacro RemoveOrStop "$0"
+    ${EndIf}
+  ${EndIf}
+  Pop $3
+  Pop $0
+  Pop $2
+  Pop $1
+FunctionEnd
+
 Function un.RemoveShortcuts
-  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
-  Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk"
+  Push "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  Push "$INSTDIR\${EXE_NAME}"
+  Push "ShortcutStartMenu"
+  Call un.RemoveShortcut
+  Push "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk"
+  Push "$INSTDIR\uninstall.exe"
+  Push "ShortcutUninstall"
+  Call un.RemoveShortcut
+  ; Only an empty folder is removed.
   RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
-  Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+  Push "$DESKTOP\${PRODUCT_NAME}.lnk"
+  Push "$INSTDIR\${EXE_NAME}"
+  Push "ShortcutDesktop"
+  Call un.RemoveShortcut
 FunctionEnd
 
 ;--------------------------------
@@ -479,6 +707,8 @@ Function .onInit
     Abort
   ${EndIf}
   !insertmacro RequireAdministrator
+  ; Take the lock before reading anything about the installed copy.
+  Call TakeSetupLock
   SetShellVarContext all
   !insertmacro SetNativeRegistryView
   Call ResolveInstallDir
@@ -487,9 +717,12 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro RequireAdministrator
+  Call un.TakeSetupLock
   SetShellVarContext all
   !insertmacro SetNativeRegistryView
   ReadRegStr $ExistingInstallLocation HKLM "${UNINST_KEY}" "InstallLocation"
+  ReadRegStr $RegisteredVersion HKLM "${UNINST_KEY}" "DisplayVersion"
+  StrCpy $RegisteredLocation $ExistingInstallLocation
   ${If} $ExistingInstallLocation == ""
     MessageBox MB_ICONEXCLAMATION|MB_OK "$(MissingRegistration)" /SD IDOK
     SetErrorLevel 1
@@ -508,6 +741,7 @@ FunctionEnd
 ; Install
 Section "SpaceClarity" SecApp
   SectionIn RO
+  Call CheckRegistration
   ${If} $ExistingInstallLocation != ""
     GetFullPathName $0 "$INSTDIR"
     GetFullPathName $1 "$ExistingInstallLocation"
@@ -534,28 +768,60 @@ Section "SpaceClarity" SecApp
   SetOverwrite on
   File "/oname=${EXE_NAME}" "${APP_EXE}"
   !insertmacro ResourceFiles InstallResource
+  ; Replacing a file keeps its permissions, and a new file takes whatever
+  ; its folder passes on. Give every installed file its own protected
+  ; permissions, then check them, before anything points at it.
+  !insertmacro CheckProgramFolder Confirm
   SetOutPath "$INSTDIR"
   ClearErrors
   Call CreateAppShortcuts
   Call WriteArpEntries
+  ; A new installation without the desktop option records that Setup made
+  ; no desktop shortcut. The option's own section records it otherwise.
+  ${If} $ExistingInstallLocation == ""
+    WriteRegDWORD HKLM "${UNINST_KEY}" "ShortcutDesktop" 0
+  ${EndIf}
   ${If} ${Errors}
     SetErrorLevel 1
     Abort "$(RegisterFailed)"
   ${EndIf}
 SectionEnd
 
-; A new installation offers the shared shortcut by default. An upgrade or
-; repair preserves a user's decision to remove or decline the shortcut.
+; A new installation offers the shared shortcut by default, unless a shortcut
+; with the same name already opens something else. An update keeps it only
+; while Setup's record says Setup made it and it still opens this program,
+; so a declined, removed or retargeted shortcut stays as the user left it.
 Section "$(DesktopOption)" SecDesktop
-  ${If} $ExistingInstallLocation == ""
-  ${OrIf} ${FileExists} "$DESKTOP\${PRODUCT_NAME}.lnk"
+  StrCpy $0 "$DESKTOP\${PRODUCT_NAME}.lnk"
+  StrCpy $1 1
+  ${If} $ExistingInstallLocation != ""
     ClearErrors
-    CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+    ReadRegDWORD $1 HKLM "${UNINST_KEY}" "ShortcutDesktop"
+    ${If} ${Errors}
+      ; Versions before 0.15.0 kept no record. The shortcut they made opens
+      ; this program, which is checked below.
+      StrCpy $1 1
+    ${EndIf}
+    ${IfNot} ${FileExists} "$0"
+      StrCpy $1 0
+    ${EndIf}
+  ${EndIf}
+  ${If} $1 = 1
+  ${AndIf} ${FileExists} "$0"
+    Push $0
+    Push "$INSTDIR\${EXE_NAME}"
+    Call OwnShortcut
+    Pop $1
+  ${EndIf}
+  ${If} $1 = 1
+    ClearErrors
+    CreateShortCut "$0" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
     ${If} ${Errors}
       SetErrorLevel 1
       Abort "$(ShortcutFailed)"
     ${EndIf}
   ${EndIf}
+  WriteRegDWORD HKLM "${UNINST_KEY}" "ShortcutDesktop" $1
 SectionEnd
 
 ; Remove only commands pointing at this installation. Never load an offline
@@ -590,9 +856,14 @@ FunctionEnd
 ;--------------------------------
 ; Uninstall
 Section "Uninstall"
+  ; The confirmation page may have been open for a while. Check the
+  ; registration and that the app isn't running just before removing files.
+  Call un.CheckRegistration
+  !insertmacro CheckProgramFolder Remove
   Call un.RemoveInstallArtifacts
   Call un.RemoveShortcuts
   Call un.RemoveStartupEntries
+  Call un.RemoveUninstaller
   !insertmacro SetNativeRegistryView
-  DeleteRegKey HKLM "${UNINST_KEY}"
+  Call un.RemoveRegistration
 SectionEnd

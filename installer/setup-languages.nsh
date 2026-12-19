@@ -117,6 +117,14 @@
   "Đóng các chương trình đang dùng tệp này, sau đó chạy lại trình gỡ cài đặt." \
   "请关闭正在使用此文件的程序，然后重新运行卸载程序。"
 
+!insertmacro SetupString StillListed \
+  "SpaceClarity was removed, but Windows still lists it under Settings → Apps. Run SpaceClarity Setup to restore the entry, then uninstall SpaceClarity again." \
+  "SpaceClarity a été supprimé, mais Windows l’affiche encore dans Paramètres → Applications. Exécutez l’installation de SpaceClarity pour rétablir l’entrée, puis désinstallez de nouveau SpaceClarity." \
+  "O SpaceClarity foi removido, mas o Windows ainda o mostra em Configurações → Aplicativos. Execute a instalação do SpaceClarity para restaurar a entrada e desinstale o SpaceClarity novamente." \
+  "SpaceClarity удалён, но Windows всё ещё показывает его в разделе «Параметры → Приложения». Запустите установку SpaceClarity, чтобы восстановить запись, а затем снова удалите SpaceClarity." \
+  "SpaceClarity đã được gỡ bỏ, nhưng Windows vẫn liệt kê ứng dụng trong Cài đặt → Ứng dụng. Hãy chạy trình cài đặt SpaceClarity để khôi phục mục này, rồi gỡ cài đặt SpaceClarity lần nữa." \
+  "SpaceClarity 已删除，但 Windows 仍在“设置 → 应用”中列出它。请运行 SpaceClarity 安装程序以恢复该条目，然后再次卸载 SpaceClarity。"
+
 !insertmacro SetupString NeedWindows \
   "SpaceClarity requires 64-bit Windows 10 or later." \
   "SpaceClarity nécessite Windows 10 ou une version ultérieure, en 64 bits." \
@@ -262,12 +270,12 @@
   "无法识别正在运行的程序副本。请退出所有 Windows 会话中的 SpaceClarity，然后重试。"
 
 !insertmacro SetupString GuardUnexpected \
-  "Move this item elsewhere before reinstalling. Only Data and Languages can remain in the program folder." \
-  "Déplacez cet élément avant la réinstallation. Seuls les dossiers Data et Languages peuvent rester dans le dossier du programme." \
-  "Mova este item antes de reinstalar. Somente as pastas Data e Languages podem permanecer na pasta do programa." \
-  "Переместите этот объект перед повторной установкой. В папке программы можно оставить только Data и Languages." \
-  "Di chuyển mục này trước khi cài đặt lại. Chỉ được giữ hai thư mục Data và Languages trong thư mục chương trình." \
-  "重新安装前请移走此项。程序文件夹中只能保留 Data 和 Languages 文件夹。"
+  "Move this item elsewhere before reinstalling. Apart from SpaceClarity’s own files, only Data and Languages can remain in the program folder." \
+  "Déplacez cet élément avant la réinstallation. En dehors des fichiers de SpaceClarity, seuls les dossiers Data et Languages peuvent rester dans le dossier du programme." \
+  "Mova este item antes de reinstalar. Além dos arquivos do próprio SpaceClarity, somente as pastas Data e Languages podem permanecer na pasta do programa." \
+  "Переместите этот объект перед повторной установкой. Кроме файлов SpaceClarity, в папке программы можно оставить только Data и Languages." \
+  "Di chuyển mục này trước khi cài đặt lại. Ngoài các tệp của SpaceClarity, chỉ được giữ hai thư mục Data và Languages trong thư mục chương trình." \
+  "重新安装前请移走此项。除 SpaceClarity 自身的文件外，程序文件夹中只能保留 Data 和 Languages 文件夹。"
 
 !insertmacro SetupString GuardDataAcl \
   "The Data folder permissions have changed. Ask an administrator to check them before reinstalling." \
@@ -309,6 +317,30 @@
   "Không thể tạo thư mục được bảo vệ tại đây. Hãy kiểm tra quyền truy cập ổ đĩa và thư mục." \
   "无法在此处创建受保护的文件夹。请检查驱动器和文件夹的权限。"
 
+!insertmacro SetupString GuardUnusable \
+  "Standard user accounts must be able to open this folder and read and run the files Setup puts in it. Choose a protected location under Program Files." \
+  "Les comptes d’utilisateur standard doivent pouvoir ouvrir ce dossier, ainsi que lire et exécuter les fichiers que le programme d’installation y place. Choisissez un emplacement protégé dans Program Files." \
+  "As contas de usuário padrão precisam conseguir abrir esta pasta e ler e executar os arquivos que o instalador coloca nela. Escolha um local protegido em Arquivos de Programas." \
+  "Обычные учётные записи должны иметь возможность открывать эту папку, а также читать и запускать файлы, которые в неё помещает установщик. Выберите защищённую папку в Program Files." \
+  "Tài khoản người dùng tiêu chuẩn phải mở được thư mục này, đồng thời đọc và chạy được các tệp mà trình cài đặt đặt vào đó. Hãy chọn vị trí được bảo vệ trong Program Files." \
+  "标准用户账户必须能够打开此文件夹，并能读取和运行安装程序放入其中的文件。请选择 Program Files 下受保护的位置。"
+
+!insertmacro SetupString GuardItem \
+  "Other accounts may be able to change this item in the SpaceClarity folder, or it is a link. Move it elsewhere, or ask an administrator to restore its permissions." \
+  "D’autres comptes pourraient modifier cet élément du dossier SpaceClarity, ou il s’agit d’un lien. Déplacez-le ailleurs ou demandez à un administrateur de rétablir ses autorisations." \
+  "Outras contas podem alterar este item da pasta do SpaceClarity, ou ele é um link. Mova-o para outro local ou peça a um administrador para restaurar as permissões dele." \
+  "Другие учётные записи могут изменить этот объект в папке SpaceClarity, или это ссылка. Переместите его в другое место или попросите администратора восстановить права доступа к нему." \
+  "Các tài khoản khác có thể thay đổi mục này trong thư mục SpaceClarity, hoặc đây là một liên kết. Hãy di chuyển mục này đi nơi khác hoặc nhờ quản trị viên khôi phục quyền truy cập của mục." \
+  "其他账户可能有权更改 SpaceClarity 文件夹中的此项，或者此项是链接。请将其移到别处，或让管理员恢复其权限。"
+
+!insertmacro SetupString GuardProtect \
+  "Setup copied the files but could not protect this one so that only administrators can change it. Ask an administrator to check the SpaceClarity folder, then run Setup again." \
+  "Le programme d’installation a copié les fichiers, mais n’a pas pu protéger celui-ci pour que seuls les administrateurs puissent le modifier. Demandez à un administrateur de vérifier le dossier SpaceClarity, puis relancez l’installation." \
+  "O instalador copiou os arquivos, mas não conseguiu proteger este para que somente administradores possam alterá-lo. Peça a um administrador para verificar a pasta do SpaceClarity e execute o instalador novamente." \
+  "Установщик скопировал файлы, но не смог защитить этот файл так, чтобы изменять его могли только администраторы. Попросите администратора проверить папку SpaceClarity и снова запустите установку." \
+  "Trình cài đặt đã sao chép các tệp nhưng không thể bảo vệ tệp này để chỉ quản trị viên mới thay đổi được. Hãy nhờ quản trị viên kiểm tra thư mục SpaceClarity rồi chạy lại trình cài đặt." \
+  "安装程序已复制文件，但无法保护此文件，使其只能由管理员更改。请让管理员检查 SpaceClarity 文件夹，然后重新运行安装程序。"
+
 ; Updates and removal cannot choose another folder. These replace the
 ; choose-a-folder advice for the registered installation.
 !insertmacro SetupString GuardRegisteredLocation \
@@ -343,6 +375,14 @@
   "Các tài khoản khác hiện có thể thay đổi thư mục cài đặt SpaceClarity, nội dung bên trong hoặc một thư mục cấp trên." \
   "其他账户现在可能有权更改 SpaceClarity 安装文件夹、其中的内容或其上级文件夹。"
 
+!insertmacro SetupString GuardInstalledUnusable \
+  "Standard user accounts can no longer open the SpaceClarity installation folder or read and run the files in it." \
+  "Les comptes d’utilisateur standard ne peuvent plus ouvrir le dossier d’installation de SpaceClarity, ni lire et exécuter les fichiers qu’il contient." \
+  "As contas de usuário padrão não conseguem mais abrir a pasta de instalação do SpaceClarity nem ler e executar os arquivos dela." \
+  "Обычные учётные записи больше не могут открыть папку установки SpaceClarity или читать и запускать файлы в ней." \
+  "Tài khoản người dùng tiêu chuẩn không còn mở được thư mục cài đặt SpaceClarity hoặc không đọc và chạy được các tệp trong đó." \
+  "标准用户账户已无法打开 SpaceClarity 安装文件夹，或无法读取和运行其中的文件。"
+
 !insertmacro SetupString RestoreBeforeUpdate \
   "An administrator must undo this change before SpaceClarity can be updated." \
   "Un administrateur doit annuler cette modification avant la mise à jour de SpaceClarity." \
@@ -358,3 +398,19 @@
   "Администратор должен отменить это изменение, прежде чем SpaceClarity можно будет удалить." \
   "Quản trị viên cần hoàn tác thay đổi này trước khi có thể gỡ cài đặt SpaceClarity." \
   "管理员必须先撤销此更改，才能卸载 SpaceClarity。"
+
+!insertmacro SetupString SetupBusy \
+  "Another SpaceClarity Setup or uninstaller is already running on this PC. Finish or close it, then try again." \
+  "Un autre programme d’installation ou de désinstallation de SpaceClarity est déjà en cours sur ce PC. Terminez-le ou fermez-le, puis réessayez." \
+  "Outro instalador ou desinstalador do SpaceClarity já está em execução neste PC. Conclua ou feche-o e tente novamente." \
+  "На этом ПК уже запущена другая программа установки или удаления SpaceClarity. Завершите или закройте её и повторите попытку." \
+  "Một trình cài đặt hoặc gỡ cài đặt SpaceClarity khác đang chạy trên máy này. Hãy hoàn tất hoặc đóng nó rồi thử lại." \
+  "此电脑上已有另一个 SpaceClarity 安装或卸载程序正在运行。请完成或关闭它，然后重试。"
+
+!insertmacro SetupString SetupChanged \
+  "SpaceClarity was installed, updated or removed while this window was open. Nothing was changed. Close this window and start again." \
+  "SpaceClarity a été installé, mis à jour ou supprimé pendant que cette fenêtre était ouverte. Rien n’a été modifié. Fermez cette fenêtre et recommencez." \
+  "O SpaceClarity foi instalado, atualizado ou removido enquanto esta janela estava aberta. Nada foi alterado. Feche esta janela e comece de novo." \
+  "SpaceClarity был установлен, обновлён или удалён, пока это окно было открыто. Ничего не изменено. Закройте это окно и начните заново." \
+  "SpaceClarity đã được cài đặt, cập nhật hoặc gỡ bỏ trong lúc cửa sổ này đang mở. Không có gì bị thay đổi. Hãy đóng cửa sổ này và bắt đầu lại." \
+  "此窗口打开期间，SpaceClarity 已被安装、更新或卸载。未进行任何更改。请关闭此窗口并重新开始。"

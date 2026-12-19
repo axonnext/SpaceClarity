@@ -6,7 +6,10 @@ param(
     [string] $PayloadDirectory = (Join-Path $PSScriptRoot '..'),
     [string] $CompilerPath,
     [string] $SetupGuard,
-    [version] $RequiredNsisSeries
+    [version] $RequiredNsisSeries,
+    # The identity of the build to package. Set SPACECLARITY_BUILD_ID before
+    # building the application and pass the same value, or leave it set.
+    [string] $BuildId = $env:SPACECLARITY_BUILD_ID
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,112 +29,41 @@ $version = $Matches[1]
 if ($manifest.assembly.assemblyIdentity.version -ne "$version.0") {
     throw 'The application manifest version differs from Cargo.toml.'
 }
-
-function Assert-Amd64Image([string]$Path) {
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "Expected a regular x64 file at $Path."
+# Package only files from one build of this source, never a file left over
+# from an earlier or failed build. Both executables record the build's
+# identity, which this script reads without running either of them.
+if ($BuildId -cnotmatch '\A[A-Za-z0-9._-]{1,100}\z') {
+    throw 'Set SPACECLARITY_BUILD_ID to letters, digits, dots, underscores or hyphens before building SpaceClarity, then package with the same value.'
+}
+function Assert-ApplicationBuild([string]$Path) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.ProductName -cne 'SpaceClarity' -or $info.OriginalFilename -cne 'spaceclarity.exe' -or
+        $info.FileVersion -cne $version -or $info.ProductVersion -cne $version) {
+        throw "$Path is not SpaceClarity $version. Build it again from this source."
     }
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($item.FullName))
-    try {
-        $stream = $reader.BaseStream
-        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid PE image at $Path." }
-        $stream.Position = 0x3c
-        $offset = $reader.ReadUInt32()
-        if ($offset -gt ($stream.Length - 26)) { throw "Invalid PE offset at $Path." }
-        $stream.Position = $offset
-        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-            throw "Expected an AMD64 image at $Path."
-        }
-        $stream.Position = $offset + 24
-        if ($reader.ReadUInt16() -ne 0x20b) { throw "Expected a PE32+ image at $Path." }
-    } finally {
-        $reader.Dispose()
+    if ($info.SpecialBuild -cne $BuildId) {
+        throw "$Path comes from build '$($info.SpecialBuild)', not '$BuildId'. Build it again from this source."
     }
 }
-
-# Windows does not include the Visual C++ Redistributable. Both executables
-# link the C runtime statically (.cargo/config.toml and the helper's rustc
-# options), so reject any image that still imports a Visual C++ runtime DLL.
-# Call after Assert-Amd64Image, which establishes a PE32+ image.
-function Assert-StaticRuntime([string]$Path) {
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Get-Item -LiteralPath $Path -Force).FullName))
-    try {
-        $stream = $reader.BaseStream
-        $stream.Position = 0x3c
-        $header = [long]$reader.ReadUInt32()
-        $stream.Position = $header + 6
-        $sectionCount = $reader.ReadUInt16()
-        $stream.Position = $header + 20
-        $optionalSize = $reader.ReadUInt16()
-        $optional = $header + 24
-        if ($optionalSize -lt 128 -or $optional + $optionalSize + 40 * $sectionCount -gt $stream.Length) {
-            throw "Invalid PE headers at $Path."
+function Assert-HelperBuild([string]$Path) {
+    $expected = [Text.Encoding]::ASCII.GetBytes("SPACECLARITY-BUILD:$BuildId`0")
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $found = $false
+    for ($at = [Array]::IndexOf($bytes, $expected[0]); $at -ge 0 -and !$found; $at = [Array]::IndexOf($bytes, $expected[0], $at + 1)) {
+        if ($at + $expected.Length -gt $bytes.Length) { break }
+        $found = $true
+        for ($i = 1; $i -lt $expected.Length; $i++) {
+            if ($bytes[$at + $i] -ne $expected[$i]) { $found = $false; break }
         }
-        $sections = @()
-        for ($index = 0; $index -lt $sectionCount; $index++) {
-            $stream.Position = $optional + $optionalSize + 40 * $index + 8
-            $virtualSize = [long]$reader.ReadUInt32()
-            $virtualAddress = [long]$reader.ReadUInt32()
-            $rawSize = [long]$reader.ReadUInt32()
-            $rawPointer = [long]$reader.ReadUInt32()
-            $sections += [pscustomobject]@{
-                Address = $virtualAddress
-                Size = [Math]::Max($virtualSize, $rawSize)
-                Pointer = $rawPointer
-            }
-        }
-        # Translate a relative virtual address into a file offset.
-        $offsetOf = {
-            param([long]$Rva)
-            foreach ($section in $sections) {
-                if ($Rva -ge $section.Address -and $Rva -lt $section.Address + $section.Size) {
-                    return $Rva - $section.Address + $section.Pointer
-                }
-            }
-            throw "Invalid import table at $Path."
-        }
-        $imports = [Collections.Generic.List[string]]::new()
-        # PE32+ keeps the number of data directories at offset 108 and the
-        # import directory, entry 1, at offset 120 of the optional header.
-        $stream.Position = $optional + 108
-        if ($reader.ReadUInt32() -gt 1) {
-            $stream.Position = $optional + 120
-            $table = [long]$reader.ReadUInt32()
-            if ($table) {
-                $descriptor = & $offsetOf $table
-                $count = 0
-                while ($true) {
-                    if ($count -ge 4096) { throw "Invalid import table at $Path." }
-                    # Each 20-byte descriptor holds the DLL name's address at
-                    # offset 12. A zero name ends the table.
-                    $stream.Position = $descriptor + 20 * $count + 12
-                    $nameRva = [long]$reader.ReadUInt32()
-                    if (!$nameRva) { break }
-                    $stream.Position = & $offsetOf $nameRva
-                    $name = [Text.StringBuilder]::new()
-                    while ($true) {
-                        $byte = $reader.ReadByte()
-                        if ($byte -eq 0) { break }
-                        if ($name.Length -ge 256) { throw "Invalid import name at $Path." }
-                        [void]$name.Append([char]$byte)
-                    }
-                    $imports.Add($name.ToString())
-                    $count++
-                }
-            }
-        }
-    } finally {
-        $reader.Dispose()
     }
-    $runtime = @($imports | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vccorlib)\d' })
-    if ($runtime.Count) {
-        throw "$Path imports $($runtime -join ', '). Link the C runtime statically (target-feature=+crt-static)."
-    }
+    if (!$found) { throw "The setup helper at $Path doesn't come from build '$BuildId'. Build it again from this source." }
 }
+
+. (Join-Path $PSScriptRoot 'pe-image.ps1')
 
 Assert-Amd64Image $exe.FullName
 Assert-StaticRuntime $exe.FullName
+Assert-ApplicationBuild $exe.FullName
 if (!$CompilerPath) {
     $command = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) {
@@ -176,12 +108,19 @@ try {
     $env:NSISDIR = $compilerRoot
     if (!$SetupGuard) {
         $SetupGuard = $temporaryGuard
-        & rustc --edition=2024 --target x86_64-pc-windows-msvc -C opt-level=s -C panic=abort -C strip=symbols `
-            -C target-feature=+crt-static (Join-Path $PSScriptRoot 'setup_guard.rs') -o $SetupGuard
-        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the native setup helper.' }
+        $originalBuildId = $env:SPACECLARITY_BUILD_ID
+        try {
+            $env:SPACECLARITY_BUILD_ID = $BuildId
+            & rustc --edition=2024 --target x86_64-pc-windows-msvc -C opt-level=s -C panic=abort -C strip=symbols `
+                -C target-feature=+crt-static (Join-Path $PSScriptRoot 'setup_guard.rs') -o $SetupGuard
+            if ($LASTEXITCODE -ne 0) { throw 'Could not compile the native setup helper.' }
+        } finally {
+            $env:SPACECLARITY_BUILD_ID = $originalBuildId
+        }
     }
     Assert-Amd64Image $SetupGuard
     Assert-StaticRuntime $SetupGuard
+    Assert-HelperBuild $SetupGuard
     $guardPath = (Get-Item -LiteralPath $SetupGuard).FullName
     $options = @(
         '/V3', '/WX', "/DAPP_VERSION=$version", "/DAPP_EXE=$($exe.FullName)", "/DSETUP_GUARD=$guardPath",

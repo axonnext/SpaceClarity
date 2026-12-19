@@ -33,6 +33,9 @@ enum Reason {
     Dictionary = 24,
     Conflict = 25,
     Create = 26,
+    Unusable = 27,
+    Item = 28,
+    Protect = 29,
 }
 
 impl Reason {
@@ -56,6 +59,8 @@ enum Mode {
     Install,
     Repair,
     Remove,
+    // After Setup has written its files: protect each one and check it.
+    Confirm,
 }
 
 const PROGRAM_ACL: &str =
@@ -63,6 +68,10 @@ const PROGRAM_ACL: &str =
 // Signed-in accounts may still list a Data folder kept from an earlier
 // version and open their own old folder in it, but never add a folder.
 const DATA_ACL: &str = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;AU)";
+// Each installed file gets the rights its folder gives new files, explicitly:
+// only administrators and Windows may change it, and every user may read
+// and run it.
+const INSTALLED_ACL: &str = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;RC;;;OW)";
 const BUILT_IN: [&str; 6] = [
     "en.axn2",
     "fr-CA.axn2",
@@ -71,6 +80,47 @@ const BUILT_IN: [&str; 6] = [
     "vi.axn2",
     "zh-CN.axn2",
 ];
+// Every file Setup writes. Match ResourceFiles, EXE_NAME and the
+// uninstaller in SpaceClarity.nsi.
+const PROGRAM_FILES: [&str; 7] = [
+    "spaceclarity.exe",
+    "uninstall.exe",
+    "demo-sample_report.axn2",
+    "ThirdParty.txt",
+    "SpaceClarity-Help.html",
+    "LICENSE",
+    "GPLv3.html",
+];
+const GUIDE: &str = "SpaceClarity-Translation-Guide.html";
+
+// The build this helper belongs to. installer/build.ps1 finds it in the file
+// without running the helper and requires the same build as the application.
+const BUILD_ID: &str = match option_env!("SPACECLARITY_BUILD_ID") {
+    Some(id) => id,
+    None => "",
+};
+static BUILD_MARK: [u8; 128] = build_mark(BUILD_ID.as_bytes());
+
+const fn build_mark(id: &[u8]) -> [u8; 128] {
+    const PREFIX: &[u8] = b"SPACECLARITY-BUILD:";
+    let mut mark = [0; 128];
+    let mut i = 0;
+    while i < PREFIX.len() {
+        mark[i] = PREFIX[i];
+        i += 1;
+    }
+    let mut j = 0;
+    // Keep a terminating zero. installer/build.ps1 rejects a longer value.
+    while j < id.len() && i + j < mark.len() - 1 {
+        mark[i + j] = id[j];
+        j += 1;
+    }
+    mark
+}
+
+fn named(list: &[&str], name: &std::ffi::OsStr) -> bool {
+    list.iter().any(|item| name.eq_ignore_ascii_case(item))
+}
 
 fn exists(path: &Path) -> Check<bool> {
     match fs::symlink_metadata(path) {
@@ -110,43 +160,140 @@ fn directory(path: &Path, role: Role) -> Check<File> {
     Ok(file)
 }
 
-fn retained_layout(path: &Path) -> Check {
+// Returns whether the folder still holds an earlier copy's program files.
+fn retained_layout(path: &Path) -> Check<bool> {
+    let mut earlier = false;
     for entry in fs::read_dir(path).map_err(|_| Reason::Access.at(path))? {
         let entry = entry.map_err(|_| Reason::Access.at(path))?;
-        match entry.file_name().to_str() {
-            Some("Data" | "Languages") => (),
-            _ => return Err(Reason::Unexpected.at(&entry.path())),
+        let (item, name) = (entry.path(), entry.file_name());
+        match name.to_str() {
+            // A file, link or junction cannot stand in for a retained directory.
+            Some("Data" | "Languages") => drop(checked_handle(&item, true)?),
+            // An uninstaller run in place can't remove itself. Setup replaces
+            // it and protects it like every file it installs.
+            _ if name.eq_ignore_ascii_case(PROGRAM_FILES[1]) => replaced(&item)?,
+            // A copy that Windows no longer lists, for example because its
+            // registration was deleted. Setup replaces its files as an update
+            // would, then protects them and registers the copy again.
+            _ if named(&PROGRAM_FILES, &name) => {
+                replaced(&item)?;
+                earlier = true;
+            }
+            _ => return Err(Reason::Unexpected.at(&item)),
         }
-        // A file, link or junction cannot stand in for a retained directory.
-        checked_handle(&entry.path(), true)?;
     }
-    Ok(())
+    Ok(earlier)
 }
 
-fn retained_languages(path: &Path) -> Check {
+// An extra dictionary must be an ordinary file that only trusted accounts
+// can change, because SpaceClarity shows its text to every account.
+fn dictionary(item: &Path) -> Check {
+    if !item
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("axn2"))
+    {
+        return Err(Reason::Dictionary.at(item));
+    }
+    let file =
+        checked_handle_with(item, false, 0x20000).map_err(|_| Reason::Dictionary.at(item))?; // READ_CONTROL
+    guard_win::permissions(&file, item, Role::Kept)
+}
+
+// In an earlier copy, the bundled dictionaries and the guide are its own and
+// are replaced. After a removal, a file with a bundled name is someone's own.
+fn retained_languages(path: &Path, earlier: bool) -> Check {
     for entry in fs::read_dir(path).map_err(|_| Reason::Access.at(path))? {
         let item = entry.map_err(|_| Reason::Access.at(path))?.path();
         let Some(name) = item.file_name() else {
             return Err(Reason::Dictionary.at(&item));
         };
-        if !item
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("axn2"))
-            || checked_handle(&item, false).is_err()
-        {
-            return Err(Reason::Dictionary.at(&item));
+        if earlier && (named(&BUILT_IN, name) || name.eq_ignore_ascii_case(GUIDE)) {
+            replaced(&item)?;
+            continue;
         }
-        if BUILT_IN.iter().any(|b| name.eq_ignore_ascii_case(b)) {
+        if named(&BUILT_IN, name) && checked_handle(&item, false).is_ok() {
             return Err(Reason::Conflict.at(&item));
         }
+        dictionary(&item)?;
+    }
+    Ok(())
+}
+
+// A file Setup is about to replace must be an ordinary file with a single
+// name. Replacing it keeps its permissions, so Confirm then protects it.
+fn replaced(item: &Path) -> Check {
+    checked_handle(item, false)
+        .map(drop)
+        .map_err(|_| Reason::Item.at(item))
+}
+
+// Anything else in the folder stays as it is, so check it now. A link or
+// junction can't stand in for a file or folder.
+fn kept(item: &Path) -> Check {
+    let meta = fs::symlink_metadata(item).map_err(|_| Reason::Access.at(item))?;
+    if meta.file_attributes() & 0x400 != 0 {
+        return Err(Reason::Item.at(item));
+    }
+    let directory = meta.is_dir();
+    let handle = checked_handle_with(item, directory, if directory { 0 } else { 0x20000 })
+        .map_err(|_| Reason::Item.at(item))?;
+    guard_win::permissions(&handle, item, Role::Kept)
+}
+
+// An update replaces the installed files in place. Check everything else
+// it leaves in the folder first.
+fn repair_layout(path: &Path) -> Check {
+    for entry in fs::read_dir(path).map_err(|_| Reason::Access.at(path))? {
+        let entry = entry.map_err(|_| Reason::Access.at(path))?;
+        let (item, name) = (entry.path(), entry.file_name());
+        match name.to_str() {
+            // Each is checked in full below.
+            Some("Data" | "Languages") => drop(checked_handle(&item, true)?),
+            _ if named(&PROGRAM_FILES, &name) => replaced(&item)?,
+            _ => kept(&item)?,
+        }
+    }
+    Ok(())
+}
+
+fn repair_languages(path: &Path) -> Check {
+    for entry in fs::read_dir(path).map_err(|_| Reason::Access.at(path))? {
+        let entry = entry.map_err(|_| Reason::Access.at(path))?;
+        let (item, name) = (entry.path(), entry.file_name());
+        if named(&BUILT_IN, &name) || name.eq_ignore_ascii_case(GUIDE) {
+            replaced(&item)?;
+        } else {
+            dictionary(&item)?;
+        }
+    }
+    Ok(())
+}
+
+// Every file Setup wrote gets its protected permissions, which are then
+// checked. The folders themselves were checked before anything was written.
+fn protect_installed(path: &Path) -> Check {
+    let languages = path.join("Languages");
+    let files = PROGRAM_FILES.iter().map(|name| path.join(name)).chain(
+        BUILT_IN
+            .iter()
+            .chain([&GUIDE])
+            .map(|name| languages.join(name)),
+    );
+    for file in files {
+        // READ_CONTROL, WRITE_DAC and WRITE_OWNER
+        let handle =
+            checked_handle_with(&file, false, 0xe0000).map_err(|_| Reason::Protect.at(&file))?;
+        guard_win::protect(&handle, &file, INSTALLED_ACL)?;
     }
     Ok(())
 }
 
 // Each account keeps its data in its own profile, so Setup never creates
 // Data. A Data folder kept from 0.14.6 to 0.14.8 holds old account folders
-// until each account moves its files. Check it, then stop every account
-// adding a folder there.
+// until each account moves its files. Every check before writing files
+// only reads it: the earlier version still needs accounts to add folders.
+// Once the new files are written and protected, stop every account adding
+// a folder there.
 fn check_data(path: &Path, lock: bool) -> Check {
     if !exists(path)? {
         return Ok(());
@@ -200,40 +347,156 @@ fn check(mode: Mode, raw: &str) -> Check {
         guard_win::check_running(&path.join("spaceclarity.exe"))?;
     }
     if !existing {
-        if matches!(mode, Mode::Remove | Mode::Verify) {
-            return Ok(());
+        match mode {
+            Mode::Remove | Mode::Verify => return Ok(()),
+            Mode::Confirm => return Err(Reason::Protect.at(path)),
+            Mode::Install | Mode::Repair => guard_win::create(path, PROGRAM_ACL)?,
         }
-        guard_win::create(path, PROGRAM_ACL)?;
     }
-    let _program = directory(path, Role::Program)?;
+    // Removal only needs the folder itself to stay protected. Everything
+    // else needs a folder whose new files are protected and usable.
+    let role = if mode == Mode::Remove {
+        Role::Removal
+    } else {
+        Role::Program
+    };
+    let _program = directory(path, role)?;
     let reuse = existing && matches!(mode, Mode::Install | Mode::Verify);
-    if reuse {
-        retained_layout(path)?;
+    let earlier = if reuse { retained_layout(path)? } else { false };
+    if earlier {
+        // Setup is about to replace the earlier copy's program.
+        guard_win::check_running(&path.join("spaceclarity.exe"))?;
     }
-    if mode != Mode::Remove {
-        // Never let a directory-page check change a folder.
-        check_data(&path.join("Data"), mode != Mode::Verify)?;
+    if mode == Mode::Repair {
+        repair_layout(path)?;
+    }
+    if matches!(mode, Mode::Verify | Mode::Install | Mode::Repair) {
+        // Read only. A later check or a failed copy can still leave the
+        // earlier version installed.
+        check_data(&path.join("Data"), false)?;
     }
     let languages = path.join("Languages");
     if !exists(&languages)? {
-        if matches!(mode, Mode::Remove | Mode::Verify) {
-            return Ok(());
+        match mode {
+            Mode::Remove | Mode::Verify => return Ok(()),
+            Mode::Confirm => return Err(Reason::Protect.at(&languages)),
+            Mode::Install | Mode::Repair => guard_win::create(&languages, PROGRAM_ACL)?,
         }
-        guard_win::create(&languages, PROGRAM_ACL)?;
     }
-    let _languages = directory(&languages, Role::Program)?;
+    let _languages = directory(&languages, role)?;
     if reuse {
-        retained_languages(&languages)?;
+        retained_languages(&languages, earlier)?;
+    }
+    if mode == Mode::Repair {
+        repair_languages(&languages)?;
+    }
+    if mode == Mode::Confirm {
+        protect_installed(path)?;
+        // The new version is in place, so the earlier one no longer needs
+        // to add folders to Data.
+        check_data(&path.join("Data"), true)?;
     }
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_build_identity_is_recorded_with_a_terminating_zero() {
+        let mark = build_mark(b"abc-1.2_3");
+        assert!(mark.starts_with(b"SPACECLARITY-BUILD:abc-1.2_3\0"));
+        let long = build_mark(&[b'x'; 200]);
+        assert_eq!(long[127], 0);
+        assert_eq!(build_mark(b"")[..20], *b"SPACECLARITY-BUILD:\0");
+    }
+
+    // Confirm protects exactly the files the installer writes.
+    #[test]
+    fn protected_files_match_the_installer_manifest() {
+        let script = include_str!("SpaceClarity.nsi");
+        let quoted = |line: &str| -> Vec<String> {
+            line.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let mut root = vec![];
+        let mut languages = vec![];
+        for line in script.lines().map(str::trim) {
+            if line.starts_with("!insertmacro ${action} ") {
+                match quoted(line).as_slice() {
+                    [dir, file] if dir == "." => root.push(file.clone()),
+                    [dir, file] if dir == "Languages" => languages.push(file.clone()),
+                    other => panic!("unexpected resource line {other:?}"),
+                }
+            } else if line.starts_with("!define EXE_NAME ") {
+                root.push(quoted(line)[0].clone());
+            } else if line.starts_with("WriteUninstaller ") {
+                let target = quoted(line)[0].clone();
+                root.push(target.trim_start_matches("$INSTDIR\\").to_string());
+            }
+        }
+        let sorted = |mut list: Vec<String>| {
+            list.sort_by_key(|n| n.to_ascii_lowercase());
+            list
+        };
+        let expected_root = sorted(PROGRAM_FILES.iter().map(|n| n.to_string()).collect());
+        let expected_languages = sorted(
+            BUILT_IN
+                .iter()
+                .chain([&GUIDE])
+                .map(|n| n.to_string())
+                .collect(),
+        );
+        assert_eq!(sorted(root), expected_root);
+        assert_eq!(sorted(languages), expected_languages);
+    }
+
+    // A copy that Windows no longer lists is replaced in place. Anything that
+    // isn't SpaceClarity's still stops Setup, and after a removal a file with
+    // a bundled dictionary's name is still someone's own.
+    #[test]
+    fn an_earlier_copy_is_replaced_and_anything_else_still_stops_setup() {
+        let made = std::env::temp_dir().join(format!("spaceclarity-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&made);
+        fs::create_dir(&made).unwrap();
+        // The checks compare each path with the one Windows reports for it.
+        let full = fs::canonicalize(&made).unwrap();
+        let root = Path::new(full.to_str().unwrap().trim_start_matches(r"\\?\")).to_path_buf();
+        let languages = root.join("Languages");
+        fs::create_dir(&languages).unwrap();
+        let write = |path: &Path| fs::write(path, b"x").unwrap();
+        // A folder kept after a removal, with an uninstaller that ran in place.
+        write(&root.join("uninstall.exe"));
+        assert_eq!(retained_layout(&root), Ok(false));
+        write(&languages.join("en.axn2"));
+        assert_eq!(retained_languages(&languages, false).unwrap_err().0, Reason::Conflict);
+        // The rest of an earlier copy.
+        for name in PROGRAM_FILES {
+            write(&root.join(name));
+        }
+        write(&languages.join(GUIDE));
+        assert_eq!(retained_layout(&root), Ok(true));
+        assert_eq!(retained_languages(&languages, true), Ok(()));
+        let stray = root.join("version.dll");
+        write(&stray);
+        assert_eq!(retained_layout(&root), Err(Reason::Unexpected.at(&stray)));
+        fs::remove_dir_all(&made).unwrap();
+    }
+}
+
 fn main() {
+    // Keep the build identity in the file.
+    std::hint::black_box(&BUILD_MARK);
     let mode = match std::env::args().nth(1).as_deref() {
         Some("Verify") => Mode::Verify,
         Some("Install") => Mode::Install,
         Some("Repair") => Mode::Repair,
         Some("Remove") => Mode::Remove,
+        Some("Confirm") => Mode::Confirm,
         _ => std::process::exit(1),
     };
     let path = std::env::var("SPACECLARITY_SETUP_DEST").unwrap_or_default();
