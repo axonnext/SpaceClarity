@@ -194,7 +194,7 @@ serde 1.0.229 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a
 serde_axon 1.2.0 | MIT OR Apache-2.0 | ad229d1bc6b9, 5969a66d6d79
 serde_core 1.0.229 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a
 serde_derive 1.0.229 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a
-serde_json 1.0.154 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a
+serde_json 1.0.157 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a
 sha2 0.10.9 | MIT OR Apache-2.0 | e8541ea93f02, 4031faf6212e
 simd-adler32 0.3.10 | MIT | 627eff66d6c4
 simplecss 0.2.2 | Apache-2.0 OR MIT | 98e243d996fc, 954f335b8baf, c1ecaa7721a2

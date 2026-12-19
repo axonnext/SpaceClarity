@@ -14,16 +14,19 @@ For a downloadable release, provide the complete corresponding source for that b
 
 ## Prepare the native x64 compiler
 
-From the repository root, run `./tests/check-release-inputs.ps1` in PowerShell 7 before submitting a source update. It checks the installer recipe, native helper, both workflows, their scripts and malformed release fixtures.
+From the repository root, run `./tests/check-release-inputs.ps1` in PowerShell 7 before submitting a source update. It checks the installer recipe, native helper, both workflows, their scripts and malformed release fixtures. The build and signing jobs pass file hashes in list order, so every file list they use must match the installer’s list in the same order, not just contain the same names. `.cargo/config.toml` must exist and link the C runtime statically for `x86_64-pc-windows-msvc`. Fixtures that differ only in order, or lack that setting, must fail.
 
 The Windows build uses NSIS 3.13 with the `amd64-unicode` target. The standard Windows distribution needs additional x64 resources. With 7-Zip in its standard Program Files directory, prepare an isolated compiler with the same steps as CI.
 
 ```powershell
+# PowerShell 7, from the repository root, in one window.
+$env:SPACECLARITY_BUILD_ID = "local-$(Get-Date -Format yyyyMMdd-HHmmss)"
+cargo build --release --locked
 $compiler = ./.github/workflows/prepare-nsis.ps1
 ./installer/build.ps1 -CompilerPath $compiler
 ```
 
-Run `cargo build --release --locked` first. The packaging script compiles the helper using the x64 MSVC Rust toolchain. It checks the PE machine type of the application, native helper, NSIS stubs, required plug-ins and finished installer. Missing or 32-bit components stop the build.
+Use a new build identity for every build. The application records it in its version resource, and the packaging script compiles the helper with the same identity. Before packaging, the script reads the application’s product name, version and build identity, and the helper’s build identity, without running either file. A file from an earlier or failed build, or from another source revision, stops the build. The script compiles the helper using the x64 MSVC Rust toolchain. It checks the PE machine type of the application, native helper, NSIS stubs, required plug-ins and finished installer. Missing or 32-bit components stop the build. It also reads the application’s and the helper’s import tables, both the ordinary one and the one for DLLs loaded on first use, without running either file. An import of a Visual C++ runtime DLL in either table, a missing import table, or a table or name outside the file’s data stops the build. `tests/check-release-inputs.ps1` tests this check against small images built for the purpose. In CI, the build and signing jobs use the commit, run and attempt as the identity, so the signing job repackages only the files of the tested build.
 
 The [compiler preparation script](../.github/workflows/prepare-nsis.ps1) verifies SHA-256 digests before extracting the NSIS 3.13 Windows distribution from Chocolatey and the matching Windows x64 stubs and plug-ins from Debian’s `nsis-common` package. Debian’s main archive removes a package version once a newer one replaces it, so the script then downloads the same file from its permanent copy on `snapshot.debian.org`. Neither package installer runs. To prepare a signing machine offline, supply a new administrator-controlled directory with `-Destination` and a folder containing `nsis.install.3.13.0.nupkg` and `nsis-common_3.13-1_all.deb` with `-PackageDirectory`. Keep copies of both packages under the project’s control for this purpose. The script checks the same digests whichever source you use. Put the directory containing the returned `makensis.exe` first on the signing runner’s PATH. Keep compiler provisioning separate from the protected signing job.
 
@@ -49,10 +52,10 @@ A fresh hosted Windows runner checks the signed installer against the expected p
 On Windows, open the downloaded setup file’s **Properties → Digital Signatures**, select its signature, and open **Details**. Check the signature status and timestamp. Compare the signer’s certificate fingerprint with the value provided by the publisher through an independent channel. In PowerShell 7, these commands display the signature status, signer and SHA-256 fingerprint.
 
 ```powershell
-$sig = Get-AuthenticodeSignature -LiteralPath '.\SpaceClarity-0.14.9-Windows-x64-Setup.exe'
+$sig = Get-AuthenticodeSignature -LiteralPath '.\SpaceClarity-0.15.1-Windows-x64-Setup.exe'
 $sig | Select-Object Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Expected a valid timestamped signature.' }
 $sig.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256)
 ```
 
-After verifying Setup, run it and approve the administrator prompt. Open SpaceClarity from Start or the desktop shortcut as your usual Windows account. **About → Open Help** opens the installed offline guide. The licence link opens the local GPLv3 HTML page. Settings, history and saved reports remain in the current account’s private folder under `Data` in the installation directory.
+After verifying Setup, run it and approve the administrator prompt. Open SpaceClarity from Start or the desktop shortcut as your usual Windows account. **About → Open Help** opens the installed offline guide. The licence link opens the local GPLv3 HTML page. Each Windows account keeps its own settings, history and saved reports in its `%USERPROFILE%\AppData\Local\SpaceClarity` folder, which SpaceClarity creates at the account’s first launch. Setup doesn’t create, change or remove those folders.

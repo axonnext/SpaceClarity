@@ -5,11 +5,13 @@ Set-StrictMode -Version Latest
 # A fresh source checkout must include the full release chain, including the
 # protected signer and the scripts used only on a signed release.
 $required = @(
+    '.cargo/config.toml',
     '.github/workflows/windows.yml', '.github/workflows/sign-windows.yml',
     '.github/workflows/check-bindings.ps1', '.github/workflows/prepare-nsis.ps1',
     '.github/workflows/extract-installer-payload.ps1', '.github/workflows/verify-release.ps1',
-    '.github/workflows/test-installer.ps1', 'tests/check-dependencies.ps1',
-    'tests/check-release-inputs.ps1', 'installer/build.ps1', 'installer/SpaceClarity.nsi',
+    '.github/workflows/test-installer.ps1', '.github/workflows/standard-session-tests.ps1',
+    'tests/check-dependencies.ps1',
+    'tests/check-release-inputs.ps1', 'installer/build.ps1', 'installer/pe-image.ps1', 'installer/SpaceClarity.nsi',
     'installer/setup-languages.nsh', 'installer/setup_guard.rs', 'installer/guard_policy.rs',
     'installer/guard_win.rs'
 )
@@ -19,6 +21,28 @@ $missing = @($required | Where-Object {
 })
 if ($missing.Count) { throw "Missing or invalid Windows workflow files: $($missing -join ', ')" }
 Write-Host 'PASS required workflow and installer files'
+# Windows does not include the Visual C++ Redistributable. Both executables
+# must link the C runtime statically for the MSVC target that releases use.
+function Assert-StaticRuntimeConfig([string]$Text) {
+    $section = [regex]::Match($Text, '(?ms)^\[target\.x86_64-pc-windows-msvc\][ \t]*\r?\n(.*?)(?=^\[|\z)')
+    if (!$section.Success -or
+        $section.Groups[1].Value -cnotmatch '(?m)^rustflags[ \t]*=[ \t]*\[[^\]\r\n]*"-C",[ \t]*"target-feature=\+crt-static"[^\]\r\n]*\][ \t]*(?:#[^\r\n]*)?\r?$') {
+        throw '.cargo/config.toml must link the C runtime statically for x86_64-pc-windows-msvc.'
+    }
+}
+Assert-StaticRuntimeConfig (Get-Content -LiteralPath .cargo/config.toml -Raw)
+foreach ($config in @(
+    '',
+    "[target.x86_64-pc-windows-msvc]`nrustflags = []`n",
+    "[target.x86_64-pc-windows-gnu]`nrustflags = [`"-C`", `"target-feature=+crt-static`"]`n",
+    "[target.x86_64-pc-windows-msvc]`n# rustflags = [`"-C`", `"target-feature=+crt-static`"]`n",
+    "[target.x86_64-pc-windows-msvc]`n[build]`nrustflags = [`"-C`", `"target-feature=+crt-static`"]`n"
+)) {
+    $accepted = $true
+    try { Assert-StaticRuntimeConfig $config } catch { $accepted = $false }
+    if ($accepted) { throw "A configuration without the static runtime for the MSVC target passed: $config" }
+}
+Write-Host 'PASS the MSVC target links the C runtime statically'
 # Check the paths given to the artifact action in both release workflows.
 # A directory, wildcard or standalone application would expose loose payload files.
 foreach ($workflow in '.github/workflows/windows.yml', '.github/workflows/sign-windows.yml') {
@@ -70,29 +94,43 @@ function Get-PayloadList([string]$Path, [string]$Pattern) {
     if ($found.Count -ne 1) { throw "Expected one installed file list in $Path." }
     @([regex]::Matches($found[0].Groups[1].Value, '[''"]([^''"\r\n]+)[''"]') | ForEach-Object { $_.Groups[1].Value })
 }
-function Assert-Payload([string]$Place, [string[]]$Found, [string[]]$Expected) {
-    $foundText = (@($Found) | Sort-Object -CaseSensitive) -join ', '
-    $expectedText = (@($Expected) | Sort-Object -CaseSensitive) -join ', '
+# The release workflows pass file hashes between jobs in list order, so the
+# lists that feed them must match in order too. Other lists are sets.
+function Assert-Payload([string]$Place, [string[]]$Found, [string[]]$Expected, [switch]$Ordered) {
+    if ($Ordered) {
+        $foundText = @($Found) -join ', '
+        $expectedText = @($Expected) -join ', '
+    } else {
+        $foundText = (@($Found) | Sort-Object -CaseSensitive) -join ', '
+        $expectedText = (@($Expected) | Sort-Object -CaseSensitive) -join ', '
+    }
     if ($foundText -cne $expectedText) {
         throw "The installed file list in $Place differs from ResourceFiles. Expected $expectedText. Found $foundText."
     }
 }
+# Two lists that differ only in order are rejected when the order matters.
+$swapped = @('fr-CA.axn2', 'en.axn2')
+$rejected = $false
+try { Assert-Payload 'an order-only fixture' $swapped @('en.axn2', 'fr-CA.axn2') -Ordered } catch { $rejected = $true }
+if (!$rejected) { throw 'Lists that differ in order passed an ordered comparison.' }
+Assert-Payload 'an order-only fixture' $swapped @('en.axn2', 'fr-CA.axn2')
 $executables = @('spaceclarity.exe', 'setup-guard.exe')
 $rootPattern = '(?m)^[ \t]*\$rootFiles = @\(([^)\r\n]*)\)'
 $languagePattern = '(?m)^[ \t]*\$languageFiles = @\(([^)\r\n]*)\)'
 foreach ($path in '.github/workflows/windows.yml', '.github/workflows/sign-windows.yml',
     '.github/workflows/verify-release.ps1', 'tests/check-release-inputs.ps1') {
-    Assert-Payload "`$rootFiles in $path" (Get-PayloadList $path $rootPattern) ($executables + $payloadRoot)
-    Assert-Payload "`$languageFiles in $path" (Get-PayloadList $path $languagePattern) $payloadLanguages
+    Assert-Payload "`$rootFiles in $path" (Get-PayloadList $path $rootPattern) ($executables + $payloadRoot) -Ordered
+    Assert-Payload "`$languageFiles in $path" (Get-PayloadList $path $languagePattern) $payloadLanguages -Ordered
 }
 # Extraction adds both executables separately.
 $extract = '.github/workflows/extract-installer-payload.ps1'
-Assert-Payload "`$rootFiles in $extract" (Get-PayloadList $extract $rootPattern) $payloadRoot
-Assert-Payload "`$languageFiles in $extract" (Get-PayloadList $extract $languagePattern) $payloadLanguages
+Assert-Payload "`$rootFiles in $extract" (Get-PayloadList $extract $rootPattern) $payloadRoot -Ordered
+Assert-Payload "`$languageFiles in $extract" (Get-PayloadList $extract $languagePattern) $payloadLanguages -Ordered
 $installed = '.github/workflows/test-installer.ps1'
 Assert-Payload "`$assets in $installed" (Get-PayloadList $installed '(?m)^\$assets = @\(([^)]*)\)') `
     ($payloadRoot + @($payloadLanguages | ForEach-Object { "Languages/$_" }))
-# Setup reports a retained dictionary with a bundled name as a conflict.
+# In a folder kept after removal, Setup reports a dictionary with a bundled
+# name as a conflict. In a copy that Windows no longer lists, it replaces it.
 $guard = 'installer/setup_guard.rs'
 Assert-Payload "BUILT_IN in $guard" (Get-PayloadList $guard '(?s)const BUILT_IN: \[&str; \d+\] = \[(.*?)\];') `
     @($payloadLanguages | Where-Object { $_ -clike '*.axn2' })
@@ -148,12 +186,12 @@ try {
     foreach ($file in $languagePaths) {
         $path = Join-Path $folder $file
         Remove-Item -LiteralPath $path
-        Expect-Rejection 'Expected six language files and the translation guide.'
+        Expect-Rejection 'Expected each listed language file and the translation guide.'
         [IO.File]::WriteAllText($path, 'dummy')
     }
     $extra = Join-Path $languageDir 'extra.axn2'
     [IO.File]::WriteAllText($extra, 'dummy')
-    Expect-Rejection 'Expected six language files and the translation guide.'
+    Expect-Rejection 'Expected each listed language file and the translation guide.'
     $english = Join-Path $languageDir 'en.axn2'
     Remove-Item -LiteralPath $english
     Expect-Rejection 'Unexpected language entry: extra.axn2'
@@ -183,4 +221,89 @@ try {
     Write-Host 'PASS malformed release inputs'
 } finally {
     Remove-Item -LiteralPath $folder -Recurse -Force
+}
+
+# The runtime check reads both import tables of an image, the ordinary one
+# and the delay-load one, and rejects an image whose tables it can't read in
+# full. Small PE32+ images, built here and never run, exercise it.
+. ./installer/pe-image.ps1
+# One section of data at relative address 0x1000, stored at file offset
+# 0x200: import descriptors at 0x1000, delay-load descriptors at 0x1080 and
+# DLL names from 0x1100.
+function New-PeImage([string[]]$Imports = @(), [string[]]$Delayed = @(), [long]$ImportTable = 0x1000) {
+    $image = [byte[]]::new(0x400)
+    $put = {
+        param([long]$At, [long]$Value, [int]$Size)
+        [Array]::Copy([BitConverter]::GetBytes([uint64]$Value), 0, $image, $At, $Size)
+    }
+    $stored = { param([long]$Rva) $Rva - 0x1000 + 0x200 }
+    & $put 0 0x5a4d 2
+    & $put 0x3c 0x40 4
+    & $put 0x40 0x4550 4
+    & $put 0x44 0x8664 2
+    & $put 0x46 1 2
+    & $put 0x54 240 2
+    $optional = 0x58
+    & $put $optional 0x20b 2
+    & $put ($optional + 108) 16 4
+    $section = $optional + 240
+    & $put ($section + 8) 0x200 4
+    & $put ($section + 12) 0x1000 4
+    & $put ($section + 16) 0x200 4
+    & $put ($section + 20) 0x200 4
+    $name = 0x1100
+    $write = {
+        param([string]$Text)
+        $bytes = [Text.Encoding]::ASCII.GetBytes($Text)
+        [Array]::Copy($bytes, 0, $image, (& $stored $name), $bytes.Length)
+    }
+    if ($Imports.Count) {
+        & $put ($optional + 112 + 8) $ImportTable 4
+        & $put ($optional + 112 + 12) (20 * ($Imports.Count + 1)) 4
+        for ($i = 0; $i -lt $Imports.Count; $i++) {
+            & $put ((& $stored 0x1000) + 20 * $i + 12) $name 4
+            & $write $Imports[$i]
+            $name += $Imports[$i].Length + 1
+        }
+    }
+    if ($Delayed.Count) {
+        & $put ($optional + 112 + 8 * 13) 0x1080 4
+        & $put ($optional + 112 + 8 * 13 + 4) (32 * ($Delayed.Count + 1)) 4
+        for ($i = 0; $i -lt $Delayed.Count; $i++) {
+            & $put ((& $stored 0x1080) + 32 * $i) 1 4
+            & $put ((& $stored 0x1080) + 32 * $i + 4) $name 4
+            & $write $Delayed[$i]
+            $name += $Delayed[$i].Length + 1
+        }
+    }
+    , $image
+}
+$images = Join-Path ([IO.Path]::GetTempPath()) ('spaceclarity-pe-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $images
+try {
+    $cases = @(
+        @{ Name = 'ordinary'; Accepted = $true; Image = New-PeImage -Imports 'KERNEL32.dll' },
+        @{ Name = 'delay-loaded system DLL'; Accepted = $true; Image = New-PeImage -Imports 'KERNEL32.dll' -Delayed 'USER32.dll' },
+        @{ Name = 'runtime import'; Accepted = $false; Image = New-PeImage -Imports 'KERNEL32.dll', 'VCRUNTIME140.dll' },
+        @{ Name = 'delay-loaded runtime'; Accepted = $false; Image = New-PeImage -Imports 'KERNEL32.dll' -Delayed 'VCRUNTIME140.dll' },
+        @{ Name = 'missing import table'; Accepted = $false; Image = New-PeImage },
+        @{ Name = 'import table outside the image'; Accepted = $false; Image = New-PeImage -Imports 'KERNEL32.dll' -ImportTable 0x5000 }
+    )
+    foreach ($case in $cases) {
+        $file = Join-Path $images 'image.exe'
+        [IO.File]::WriteAllBytes($file, $case.Image)
+        Assert-Amd64Image $file
+        $accepted = $true
+        try {
+            Assert-StaticRuntime $file
+        } catch {
+            $accepted = $false
+        }
+        if ($accepted -ne $case.Accepted) {
+            throw "The runtime import check $(if ($accepted) { 'accepted' } else { 'rejected' }) an image with a $($case.Name)."
+        }
+    }
+    Write-Host 'PASS runtime imports are checked in both import tables'
+} finally {
+    Remove-Item -LiteralPath $images -Recurse -Force
 }
