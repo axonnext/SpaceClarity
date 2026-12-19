@@ -17,6 +17,10 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
+    env:
+      # Recorded in the application and the setup helper. installer/build.ps1
+      # packages only files from this build. The signing job uses the same value.
+      SPACECLARITY_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     outputs:
       unsigned_hashes: ${{ steps.payload.outputs.hashes }}
       version: ${{ steps.payload.outputs.version }}
@@ -53,13 +57,29 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: |
-          cargo +1.100.1-x86_64-pc-windows-msvc test --locked --all-targets -- --color never --format pretty |
+          cargo +1.100.1-x86_64-pc-windows-msvc test --locked --all-targets -- --color never --format pretty --show-output |
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { throw 'Native Windows tests failed.' }
           foreach ($case in 'volatile_registry_round_trip_and_rollback', 'native_token_matches_session_policy') {
             $expected = "test Core::platform::startup::native::tests::$case ... ok"
             if ($results -cnotcontains $expected) { throw "Missing Windows test result for $case." }
           }
+          # A test that needs a standard session says so in this elevated run.
+          # Collect each one to run again as a standard user.
+          $current = $null
+          $inconclusive = foreach ($line in $results) {
+            if ($line -match '^---- (\S+) stdout ----$') { $current = $Matches[1] }
+            elseif ($line -like 'INCONCLUSIVE:*' -and $current) { $current }
+          }
+          Set-Content -LiteralPath "$env:RUNNER_TEMP/inconclusive-tests.txt" -Value @($inconclusive | Sort-Object -Unique)
+      - name: Run the tests that need a standard session as a standard user
+        run: |
+          $messages = cargo +1.100.1-x86_64-pc-windows-msvc test --locked --bin spaceclarity --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows test binary.' }
+          $tests = @($messages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.target.name -eq 'spaceclarity' -and $_.executable })
+          if ($tests.Count -ne 1) { throw 'Expected one SpaceClarity test executable.' }
+          ./.github/workflows/standard-session-tests.ps1 -TestExecutable $tests[0].executable -List "$env:RUNNER_TEMP/inconclusive-tests.txt"
       - name: Exercise native recycling with a synthetic file and a whole folder
         if: github.event_name == 'workflow_dispatch' && (inputs.sign_release || inputs.run_recycle_fixture)
         timeout-minutes: 10

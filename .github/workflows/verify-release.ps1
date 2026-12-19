@@ -27,7 +27,7 @@ foreach ($entry in $entries) {
 }
 $languageDir = Join-Path $root.FullName 'Languages'
 $entries = @(Get-ChildItem -LiteralPath $languageDir -Force | Select-Object -First ($languageFiles.Count + 1))
-if ($entries.Count -ne $languageFiles.Count) { throw 'Expected six language files and the translation guide.' }
+if ($entries.Count -ne $languageFiles.Count) { throw 'Expected each listed language file and the translation guide.' }
 foreach ($entry in $entries) {
     if ($entry.Name -cnotin $languageFiles -or $entry.PSIsContainer -or
         ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

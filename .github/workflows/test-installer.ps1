@@ -26,15 +26,91 @@ $registration = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Space
 foreach ($entry in @($appDir, $registration, $shortcut, $uninstallShortcut, $desktopShortcut)) {
     if (Test-Path -LiteralPath $entry) { throw "Expected a clean runner but found an existing entry: $entry" }
 }
+# The final line claims only what this run established. A case whose
+# precondition couldn't be met is reported as inconclusive instead.
+$script:inconclusive = @()
+$cases = @('installation without a shared Data folder', 'protected installed files', 'private storage in each profile',
+    'the profile folder with Local AppData moved elsewhere', 'launch without a loaded profile', 'move and lock of a 0.14.8 Data folder', 'a recorded alternate account folder and its settings',
+    'an unchanged earlier installation after a refused or failed update', 'one Setup at a time',
+    'an account data folder created by another owner', 'Desktop migration', 'repair',
+    'refusal of unprotected kept items and reused folders', 'shortcut ownership', 'shortcut and language preservation',
+    'uninstallation and reinstallation', 'a held uninstaller and a registration that cannot be removed',
+    'a copy that Windows no longer lists')
+function Get-Summary([string[]]$Inconclusive) {
+    'PASS ' + (@($cases | Where-Object { $_ -notin $Inconclusive }) -join ', ')
+    foreach ($case in $Inconclusive) { "INCONCLUSIVE $case. Its precondition could not be established on this runner." }
+}
+# A run that couldn't establish a precondition must never print a full pass.
+if ((Get-Summary @('launch without a loaded profile'))[0] -match 'without a loaded profile') {
+    throw 'The summary would claim a case that did not run.'
+}
 function Run-Setup([string]$Path) {
     $process = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "$Path exited with code $($process.ExitCode)." }
+}
+# The uninstaller copies itself to the temporary folder and runs the copy,
+# which may stop. Wait for the copy too, whatever its result.
+function Invoke-Uninstaller {
+    $process = Start-Process -FilePath $uninstall -ArgumentList '/S' -PassThru
+    $process.WaitForExit()
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)" |
+        ForEach-Object { Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    Wait-SetupLock $false
 }
 function Assert-ReinstallBlocked([string]$Reason) {
     $process = Start-Process -FilePath $setupPath -ArgumentList '/S' -PassThru -Wait
     if ($process.ExitCode -ne 1 -or (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $app)) {
         throw "Setup failed to reject $Reason before writing program files."
     }
+}
+function Assert-RepairBlocked([string]$Reason) {
+    $process = Start-Process -FilePath $setupPath -ArgumentList '/S' -PassThru -Wait
+    if ($process.ExitCode -ne 1 -or !(Test-Path -LiteralPath $registration) -or !(Test-Path -LiteralPath $app)) {
+        throw "Setup failed to refuse an update with $Reason."
+    }
+}
+# Replace only the permissions, never the owner.
+function Set-Dacl([string]$Path, [string]$Sddl) {
+    $acl = Get-Acl -LiteralPath $Path
+    $acl.SetSecurityDescriptorSddlForm($Sddl, 'Access')
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+# Every installed file belongs to Administrators. Only administrators and
+# Windows may change it, every user may read and run it, and it no longer
+# depends on what its folder passes on.
+function Assert-InstalledFilesProtected {
+    $expected = @(
+        'S-1-3-4|131072|Allow|False',
+        'S-1-5-18|2032127|Allow|False',
+        'S-1-5-32-544|2032127|Allow|False',
+        'S-1-5-32-545|1179817|Allow|False'
+    ) | Sort-Object
+    foreach ($name in @('spaceclarity.exe', 'uninstall.exe') + $assets) {
+        $acl = Get-Acl -LiteralPath (Join-Path $appDir $name)
+        $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
+            '{0}|{1}|{2}|{3}' -f $_.IdentityReference.Value, [int]$_.FileSystemRights, $_.AccessControlType, $_.IsInherited
+        } | Sort-Object)
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544' -or
+            !$acl.AreAccessRulesProtected -or ($rules -join ';') -cne ($expected -join ';')) {
+            throw "Setup did not protect the installed file $name : $($acl.Sddl)"
+        }
+    }
+}
+# Everything an update that stops must leave as it was: registration, the
+# installed files and their permissions, and the folders' permissions.
+function Get-InstallState {
+    $entry = Get-ItemProperty -LiteralPath $registration
+    $lines = @(foreach ($name in 'DisplayName', 'DisplayVersion', 'InstallLocation', 'UninstallString', 'QuietUninstallString') {
+        '{0}={1}' -f $name, $entry.$name
+    })
+    foreach ($name in @('spaceclarity.exe', 'Uninstall.exe') + $assets) {
+        $path = Join-Path $appDir $name
+        $lines += '{0}={1}|{2}' -f $name, (Get-FileHash -LiteralPath $path).Hash, (Get-Acl -LiteralPath $path).Sddl
+    }
+    foreach ($folder in $appDir, (Join-Path $appDir 'Languages'), $dataRoot) {
+        if (Test-Path -LiteralPath $folder) { $lines += '{0}={1}' -f $folder, (Get-Acl -LiteralPath $folder).Sddl }
+    }
+    $lines -join "`n"
 }
 # Windows records every profile folder for the whole PC.
 function Get-ProfileFolder([Security.Principal.SecurityIdentifier]$Sid) {
@@ -88,6 +164,21 @@ foreach ($path in $links.Keys) {
         throw "Missing or incorrect all-users shortcut: $path"
     }
 }
+# Setup records each shortcut it made, so removal never goes by name alone.
+function Assert-ShortcutRecords([int]$Desktop, [int]$StartMenu, [int]$Uninstaller) {
+    $entry = Get-ItemProperty -LiteralPath $registration
+    if ($entry.ShortcutDesktop -ne $Desktop -or $entry.ShortcutStartMenu -ne $StartMenu -or $entry.ShortcutUninstall -ne $Uninstaller) {
+        throw "Setup recorded shortcuts $($entry.ShortcutDesktop), $($entry.ShortcutStartMenu), $($entry.ShortcutUninstall) instead of $Desktop, $StartMenu, $Uninstaller."
+    }
+}
+# Point a shortcut at another program, as a person or another app might.
+function Set-ShortcutTarget([string]$Path, [string]$Target) {
+    $link = $shell.CreateShortcut($Path)
+    $link.TargetPath = $Target
+    $link.Save()
+}
+$notepad = Join-Path $env:SystemRoot 'System32\notepad.exe'
+Assert-ShortcutRecords 1 1 1
 
 $assets = @('demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html',
     'Languages/en.axn2', 'Languages/fr-CA.axn2', 'Languages/ru.axn2', 'Languages/vi.axn2',
@@ -99,13 +190,49 @@ foreach ($name in @('spaceclarity.exe') + $assets) {
         throw "Installed file differs from the build: $name"
     }
 }
+Assert-InstalledFilesProtected
 $reportedVersion = & $app --version | Out-String
 if ($LASTEXITCODE -ne 0 -or $reportedVersion.Trim() -ne "SpaceClarity $Version") {
     throw "Installed application returned an unexpected version: $reportedVersion"
 }
+# One Setup or uninstaller at a time on the PC. Another Setup window stops
+# before it reads or changes anything.
+$setupLock = 'Global\SpaceClarity-Setup'
+function Wait-SetupLock([bool]$Held) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ($true) {
+        $handle = $null
+        $exists = [Threading.Mutex]::TryOpenExisting($setupLock, [ref]$handle)
+        if ($handle) { $handle.Dispose() }
+        if ($exists -eq $Held) { return }
+        if ([DateTime]::UtcNow -gt $deadline) { throw "The setup lock was not $(if ($Held) { 'taken' } else { 'released' })." }
+        Start-Sleep -Milliseconds 100
+    }
+}
+$before = Get-InstallState
+$otherWindow = [Threading.Mutex]::new($false, $setupLock)
+try {
+    Assert-RepairBlocked 'another Setup window open'
+} finally {
+    $otherWindow.Dispose()
+}
+if ((Get-InstallState) -cne $before) { throw 'Setup changed the installation while another Setup window was open.' }
+# The uninstaller holds the lock while its confirmation page is open.
+$removal = Start-Process -FilePath $uninstall -PassThru
+try {
+    Wait-SetupLock $true
+    Assert-RepairBlocked 'the uninstaller open'
+} finally {
+    # The uninstaller runs from a copy that it starts in the temporary folder.
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$($removal.Id)" |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Process -Id $removal.Id -Force -ErrorAction SilentlyContinue
+}
+Wait-SetupLock $false
+if ((Get-InstallState) -cne $before) { throw 'Setup or the stopped uninstaller changed the installation.' }
 # Run the installed application as real standard users. An elevated runner alone
 # cannot verify directory access for the people who will actually use the app.
-function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','Legacy','Seed','Upgrade','Occupied','Recovered','Installed','Unloaded','Removed')][string]$Phase, [Security.Principal.SecurityIdentifier]$PeerSid) {
+function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','Legacy','Seed','Unlocked','Upgrade','Occupied','Recovered','Installed','Redirected','Unloaded','Removed')][string]$Phase, [Security.Principal.SecurityIdentifier]$PeerSid) {
     $check = {
         param([string]$Phase, [string]$PeerSid)
         $ErrorActionPreference = 'Stop'
@@ -135,6 +262,9 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
         $data = Get-DataFolder $sid
         if ($Phase -eq 'Unloaded') {
             # Started like runas /noprofile, without the account's registry hive.
+            # If Windows still has the hive loaded from an earlier launch, this
+            # launch can't show what happens without it: say so and stop.
+            if (Test-Path -LiteralPath "Registry::HKEY_USERS\$sid") { exit 3 }
             # Skip profile folders. The account's existing data folder must hold the report.
             $testName = 'ci-unloaded-' + [guid]::NewGuid().ToString('N') + '.axn2'
             & $app --scan-report $testName --demo | Out-Host
@@ -144,8 +274,45 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
             Remove-Item -LiteralPath $saved
             exit 0
         }
+        if ($Phase -eq 'Redirected') {
+            # Moving the account's Local AppData folder elsewhere doesn't move
+            # SpaceClarity's documents. Every launch, with or without the loaded
+            # profile, uses the profile's own folder, so they are never split.
+            $folders = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+            $moved = Join-Path $env:USERPROFILE ('ci-moved-' + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $moved
+            $previous = (Get-Item -LiteralPath $folders).GetValue('Local AppData', $null, 'DoNotExpandEnvironmentNames')
+            Set-ItemProperty -LiteralPath $folders -Name 'Local AppData' -Value $moved -Type ExpandString
+            try {
+                $testName = 'ci-redirected-' + [guid]::NewGuid().ToString('N') + '.axn2'
+                & $app --scan-report $testName --demo | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "SpaceClarity --scan-report exited with code $LASTEXITCODE with Local AppData moved." }
+                $saved = Join-Path $data $testName
+                if (!(Test-Path -LiteralPath $saved -PathType Leaf)) { throw "Missing saved report at '$saved'." }
+                if (Test-Path -LiteralPath (Join-Path $moved 'SpaceClarity')) { throw 'SpaceClarity used the moved Local AppData folder.' }
+                Remove-Item -LiteralPath $saved
+            } finally {
+                if ($null -eq $previous) {
+                    Remove-ItemProperty -LiteralPath $folders -Name 'Local AppData'
+                } else {
+                    Set-ItemProperty -LiteralPath $folders -Name 'Local AppData' -Value $previous -Type ExpandString
+                }
+                Remove-Item -LiteralPath $moved -Recurse -Force
+            }
+            exit 0
+        }
         $local = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SpaceClarity'
         if ($local -ne $data) { throw "The data folder '$data' is not '$local'." }
+        if ($Phase -eq 'Unlocked') {
+            # The earlier version still works for an account that has never
+            # used it: the account can add its own folder to Data.
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)')
+            $probe = Join-Path $oldRoot ('ci-' + [guid]::NewGuid().ToString('N'))
+            $null = [IO.Directory]::CreateDirectory($probe, $acl)
+            Remove-Item -LiteralPath $probe
+            exit 0
+        }
         if ($Phase -eq 'Seed') {
             # Recreate the account folder that 0.14.6 to 0.14.8 made under Data.
             $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -154,6 +321,42 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
             [IO.File]::WriteAllBytes((Join-Path $old 'ci-previous.axn2'), [IO.File]::ReadAllBytes((Join-Path $dir 'demo-sample_report.axn2')))
             [IO.File]::WriteAllText((Join-Path $old 'ci-copy.txt'), 'text copy')
             [IO.File]::WriteAllBytes((Join-Path $old 'ci-card.png'), [byte[]](137, 80, 78, 71, 13, 10, 26, 10))
+            # 0.14.8 used an alternate folder when another account had taken the
+            # usual one. It recorded the folder in the account's profile, under
+            # the identity of the Data folder. That folder holds the newest files.
+            Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class CiFolderIdentity {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Serial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    // Volume, file index and creation time, as SpaceClarity names the folder.
+    public static string Of(string path) {
+        using (SafeFileHandle file = CreateFileW(path, 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            Info info;
+            if (file.IsInvalid || !GetFileInformationByHandle(file, out info)) throw new Win32Exception();
+            return String.Format("{0:x8}-{1:x8}{2:x8}-{3:x8}{4:x8}", info.Serial, info.IndexHigh, info.IndexLow, info.CreatedHigh, info.CreatedLow);
+        }
+    }
+}
+'@
+            $token = [byte[]](1..16)
+            $alternate = Join-Path $oldRoot ("$sid-" + (($token | ForEach-Object { $_.ToString('x2') }) -join ''))
+            $null = [IO.Directory]::CreateDirectory($alternate, $acl)
+            [IO.File]::WriteAllText((Join-Path $alternate 'settings.axn2'),
+                "axondoc{`n  document_type: `"spaceclarity/settings`"`n  data: {`n    schema: 1`n    automatic_report_limit: 7`n  }`n}`n")
+            $record = 'HKCU:\Software\SpaceClarity\DataFolders'
+            $null = New-Item -Path $record -Force
+            $null = New-ItemProperty -Path $record -Name ([CiFolderIdentity]::Of($oldRoot)) -PropertyType Binary -Value $token -Force
             exit 0
         }
         $profileDir = [Environment]::GetFolderPath('UserProfile')
@@ -227,6 +430,13 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
                 throw 'A file from the old account folder is missing or changed.'
             }
             if (Test-Path -LiteralPath (Join-Path $oldRoot $sid)) { throw 'The emptied account folder is still in Data.' }
+            # The settings saved in the recorded alternate folder are the ones in use.
+            if ((Get-Content -Raw -LiteralPath (Join-Path $data 'settings.axn2')) -notmatch 'automatic_report_limit: 7') {
+                throw 'The settings from the recorded alternate folder did not arrive.'
+            }
+            if (@(Get-ChildItem -LiteralPath $oldRoot -Directory -Filter "$sid-*").Count -ne 0) {
+                throw 'The emptied alternate folder is still in Data.'
+            }
         }
         if ($PeerSid) {
             $peerFile = Join-Path (Get-DataFolder $PeerSid) 'ci-report.axn2'
@@ -245,6 +455,14 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
             & $app --scan-report $testName --demo | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "SpaceClarity --scan-report exited with code $LASTEXITCODE after reinstalling." }
             Remove-Item -LiteralPath (Join-Path $data $testName)
+            foreach ($name in 'spaceclarity.exe', 'uninstall.exe', 'Languages\en.axn2') {
+                try {
+                    [IO.File]::Open((Join-Path $dir $name), 'Open', 'ReadWrite', 'ReadWrite').Dispose()
+                    throw "A standard account could change $name."
+                } catch [UnauthorizedAccessException] {
+                    # Only administrators and Windows may change installed files.
+                }
+            }
         }
         if ($Phase -ne 'Removed') {
             & $app --compare $report $report | Out-Host
@@ -268,7 +486,11 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
         $process = Start-Process -FilePath $shell -Credential $Account -LoadUserProfile:($Phase -ne 'Unloaded') -UseNewEnvironment -PassThru -Wait `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr `
             -WorkingDirectory $env:SystemRoot -ArgumentList $arguments
-        if ($process.ExitCode -ne 0) { throw "Standard-user check $Phase failed with exit code $($process.ExitCode)." }
+        if ($process.ExitCode -eq 3 -and $Phase -eq 'Unloaded') {
+            $script:inconclusive += 'launch without a loaded profile'
+        } elseif ($process.ExitCode -ne 0) {
+            throw "Standard-user check $Phase failed with exit code $($process.ExitCode)."
+        }
     } finally {
         foreach ($log in $stdout, $stderr) {
             if (Test-Path -LiteralPath $log) {
@@ -280,14 +502,19 @@ function Test-UserData([pscredential]$Account, [ValidateSet('Profile','Fresh','L
     }
 }
 
-function Remove-TestInstallation {
+# Shortcuts in Kept are not Setup's and must still be there afterwards.
+function Remove-TestInstallation([string[]]$Kept = @()) {
     Run-Setup $uninstall
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while ((Test-Path -LiteralPath $uninstall) -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 250
     }
     foreach ($removed in @($registration, $shortcut, $uninstallShortcut, $desktopShortcut, $uninstall, $app) + @($assets | ForEach-Object { Join-Path $appDir $_ })) {
-        if (Test-Path -LiteralPath $removed) { throw "Uninstaller left an owned entry: $removed" }
+        if ($removed -in $Kept) {
+            if (!(Test-Path -LiteralPath $removed -PathType Leaf)) { throw "Uninstaller removed a shortcut it did not make: $removed" }
+        } elseif (Test-Path -LiteralPath $removed) {
+            throw "Uninstaller left an owned entry: $removed"
+        }
     }
 }
 
@@ -314,6 +541,25 @@ try {
             Set-Acl -LiteralPath $dataRoot -AclObject $acl
             $null = New-Item -ItemType File -Path (Join-Path $dataRoot '.spaceclarity-data-v1')
             Test-UserData $accounts.Upgrade Seed
+            # An update that stops leaves the earlier copy exactly as it was,
+            # including the Data folder it still relies on.
+            $before = Get-InstallState
+            $unsafe = Join-Path $appDir 'Languages/zz-unsafe.axn2'
+            [IO.File]::WriteAllText($unsafe, 'axondoc{}')
+            Set-Dacl $unsafe 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)'
+            Assert-RepairBlocked 'an unsuitable Languages folder'
+            Remove-Item -LiteralPath $unsafe
+            if ((Get-InstallState) -cne $before) { throw 'An update refused for its Languages folder changed the installation.' }
+            # A failure after every check has passed, here an uninstaller that
+            # another program holds open, must not change Data either.
+            $held = [IO.File]::Open($uninstall, 'Open', 'Read', 'Read')
+            try {
+                Assert-RepairBlocked 'an uninstaller that cannot be replaced'
+            } finally {
+                $held.Dispose()
+            }
+            if ((Get-InstallState) -cne $before) { throw 'A failed update changed the installation.' }
+            Test-UserData $accounts.Upgrade Unlocked
             Run-Setup $setupPath
             Assert-DataLocked
         }
@@ -328,6 +574,7 @@ try {
         }
         Test-UserData $accounts[$scenario] $scenario $peer
         if ($scenario -eq 'Fresh') {
+            Test-UserData $accounts.Fresh Redirected
             # A launch without the profile must still use the account's data folder.
             # Wait for Windows to unload the hive that the first launch loaded.
             $hive = 'Registry::HKEY_USERS\' + $user.SID.Value
@@ -335,9 +582,8 @@ try {
             while ((Test-Path -LiteralPath $hive) -and [DateTime]::UtcNow -lt $deadline) {
                 Start-Sleep -Milliseconds 500
             }
-            if (Test-Path -LiteralPath $hive) {
-                Write-Warning "The registry hive of $name is still loaded during the launch without a profile."
-            }
+            # The launch checks the hive itself and reports an inconclusive
+            # result if it is still loaded.
             Test-UserData $accounts.Fresh Unloaded
         }
         if ($scenario -eq 'Occupied') {
@@ -361,11 +607,35 @@ try {
     [IO.File]::WriteAllText($dictionary, $english.Replace('code: "en"', 'code: "zz-CI"').Replace('name: "English"', 'name: "CI"'))
     $dictionaryHash = (Get-FileHash -LiteralPath $dictionary).Hash
     Remove-Item -LiteralPath $desktopShortcut
+    # An update never runs while something it keeps lets standard users change it.
+    $thirdParty = Join-Path $appDir 'ThirdParty.txt'
+    Set-Dacl $thirdParty 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)'
+    $markerSddl = (Get-Acl -LiteralPath $marker).Sddl
+    Set-Dacl $marker 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)'
+    Assert-RepairBlocked 'a kept file that standard users can change'
+    if ((Get-Acl -LiteralPath $thirdParty).Sddl -notmatch '\(A;;FA;;;BU\)') { throw 'A refused update changed an installed file.' }
+    Set-Dacl $marker $markerSddl
+    # It replaces each installed file and protects it again, whatever its permissions were.
     Run-Setup $setupPath
+    Assert-InstalledFilesProtected
     if (Test-Path -LiteralPath $desktopShortcut) { throw 'Repair recreated a removed desktop shortcut.' }
+    Assert-ShortcutRecords 0 1 1
+    # A shortcut of the same name that opens another program isn't Setup's.
+    # An update leaves it, and so does removal.
+    foreach ($link in $desktopShortcut, $shortcut) { Set-ShortcutTarget $link $notepad }
+    Run-Setup $setupPath
+    foreach ($link in $desktopShortcut, $shortcut) {
+        if ($shell.CreateShortcut($link).TargetPath -ne $notepad) { throw "Setup replaced a shortcut that opens another program: $link" }
+    }
+    Assert-ShortcutRecords 0 0 1
     Assert-DataLocked
     Test-UserData $accounts.Fresh Installed
-    Remove-TestInstallation
+    Remove-TestInstallation -Kept $desktopShortcut, $shortcut
+    foreach ($link in $desktopShortcut, $shortcut) {
+        if ($shell.CreateShortcut($link).TargetPath -ne $notepad) { throw "Removal changed a shortcut that opens another program: $link" }
+        Remove-Item -LiteralPath $link
+    }
+    Remove-Item -LiteralPath (Split-Path -LiteralPath $shortcut)
     if (!(Test-Path -LiteralPath $marker)) { throw 'Uninstallation removed an unrelated file.' }
     Test-UserData $accounts.Fresh Removed
     Test-UserData $accounts.Upgrade Removed
@@ -380,14 +650,90 @@ try {
     Assert-ReinstallBlocked 'a dictionary that would be overwritten'
     if ([IO.File]::ReadAllText($conflict) -ne 'keep') { throw 'Setup overwrote a conflicting dictionary.' }
     Remove-Item -LiteralPath $conflict
+    # A reused folder must protect the files it passes rights on to, and let
+    # standard users read and run them. Kept dictionaries must be protected too.
+    $folderSddl = (Get-Acl -LiteralPath $appDir).Sddl
+    Set-Dacl $appDir 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;OW)(A;OICIIO;0x1301bf;;;BU)'
+    Assert-ReinstallBlocked 'a folder that lets standard users change the files it passes rights on to'
+    Set-Dacl $appDir 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)'
+    Assert-ReinstallBlocked 'a folder that standard users cannot open'
+    Set-Dacl $appDir $folderSddl
+    $dictionarySddl = (Get-Acl -LiteralPath $dictionary).Sddl
+    Set-Dacl $dictionary 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)'
+    Assert-ReinstallBlocked 'an extra dictionary that standard users can change'
+    Set-Dacl $dictionary $dictionarySddl
+    # A new installation never takes over a shortcut of the same name that
+    # opens another program.
+    Set-ShortcutTarget $desktopShortcut $notepad
     # Retain extra dictionaries and the kept Data folder across both uninstall cycles.
     Run-Setup $setupPath
+    Assert-InstalledFilesProtected
     if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Setup changed a custom dictionary.' }
+    if ($shell.CreateShortcut($desktopShortcut).TargetPath -ne $notepad) { throw 'A new installation replaced an unrelated desktop shortcut.' }
+    Assert-ShortcutRecords 0 1 1
     Assert-DataLocked
     foreach ($account in $accounts.Values) { Test-UserData $account Installed }
+    # Someone's own desktop shortcut to SpaceClarity, made when Setup made
+    # none, survives removal even though it opens the installed program.
+    Set-ShortcutTarget $desktopShortcut $app
+    Remove-TestInstallation -Kept $desktopShortcut
+    Remove-Item -LiteralPath $desktopShortcut
+    if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Uninstall changed a custom dictionary.' }
+    # An uninstaller that another program holds open stops while SpaceClarity
+    # is still registered, so it can be removed again. The added dictionary
+    # and the old Data folder stay on purpose and don't stop removal.
+    Run-Setup $setupPath
+    $held = [IO.File]::Open($uninstall, 'Open', 'Read', 'Read')
+    try {
+        Invoke-Uninstaller
+    } finally {
+        $held.Dispose()
+    }
+    if (!(Test-Path -LiteralPath $registration) -or !(Test-Path -LiteralPath $uninstall)) {
+        throw 'A held uninstaller left SpaceClarity unregistered or without its uninstaller.'
+    }
+    Remove-TestInstallation
+    # A registration that can't be removed is reported. Setup restores the
+    # entry, and the next removal finishes.
+    Run-Setup $setupPath
+    $deny = [Security.AccessControl.RegistryAccessRule]::new('Everyone', 'Delete', 'Deny')
+    $acl = Get-Acl -LiteralPath $registration
+    $acl.AddAccessRule($deny)
+    Set-Acl -LiteralPath $registration -AclObject $acl
+    try {
+        Invoke-Uninstaller
+        if (!(Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $uninstall)) {
+            throw 'An uninstaller that could not remove its registration did not stop after removing the files.'
+        }
+    } finally {
+        $acl = Get-Acl -LiteralPath $registration
+        $null = $acl.RemoveAccessRule($deny)
+        Set-Acl -LiteralPath $registration -AclObject $acl
+    }
+    Run-Setup $setupPath
+    # A copy that Windows no longer lists, here because its registration was
+    # deleted, is replaced in place: Setup protects its files and registers it
+    # again. Anything else in the folder still stops Setup before it writes.
+    Remove-Item -LiteralPath $registration -Recurse
+    $stray = Join-Path $appDir 'version.dll'
+    [IO.File]::WriteAllText($stray, 'not SpaceClarity')
+    $process = Start-Process -FilePath $setupPath -ArgumentList '/S' -PassThru -Wait
+    if ($process.ExitCode -ne 1 -or (Test-Path -LiteralPath $registration)) {
+        throw 'Setup installed over an unlisted copy that holds an unexpected file.'
+    }
+    Remove-Item -LiteralPath $stray
+    Run-Setup $setupPath
+    $entry = Get-ItemProperty -LiteralPath $registration
+    if ($entry.DisplayVersion -ne $Version -or $entry.InstallLocation.TrimEnd('\') -ne $appDir) {
+        throw 'Setup did not register the unlisted copy again.'
+    }
+    Assert-InstalledFilesProtected
+    if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Setup changed a custom dictionary.' }
     Remove-TestInstallation
     if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Uninstall changed a custom dictionary.' }
 } finally {
     foreach ($user in $created) { Remove-LocalUser -SID $user.SID }
 }
-Write-Host 'PASS installation without a shared Data folder, private storage in each profile, launch without a loaded profile, move and lock of a 0.14.8 Data folder, an account data folder created by another owner, Desktop migration, repair, shortcut and language preservation, uninstallation and reinstallation'
+$summary = @(Get-Summary $script:inconclusive)
+Write-Host $summary[0]
+$summary | Select-Object -Skip 1 | ForEach-Object { Write-Warning $_ }
