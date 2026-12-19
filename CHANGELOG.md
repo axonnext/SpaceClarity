@@ -2,7 +2,45 @@
 
 [Project overview](README.md) · [Detailed version history](REFERENCE.md#version-numbering) · [Verification notes](REFERENCE.md#verification)
 
-These notes cover the 0.14 development series. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+These notes cover the 0.14 and 0.15 development series. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+
+## 0.15.1
+
+**Counts.** A count of one now reads correctly wherever a number is followed by what it counts: **1 file** instead of **1 files** in the Disk Atlas, Insights → Apps, Reports and the cleanup results, **1 location** in Reports, **1 skipped** in the results and on the share card, and **≈ 1 day** in Forecast. Each language words a count as one phrase, so Russian no longer joins a number to the wrong form of its noun and shows **Файлов: 22** instead of **22 файлов**.
+
+**Sizes.** A size just under the next unit is shown in that unit, for example **1.0 MiB** instead of **1024.0 KiB**.
+
+**Longer translations.** Text that a longer translation used to cut off or cover now shows in full. The demo badge in the window header is hidden when it would run under the first button. In Cleanup, the **Your call** badge fits its translation. In the Disk Atlas, **Scan Details** keeps the scanned drive visible beside **Drive mapped**, **Biggest files** moves below **Files in this folder** or **Drive Usage** when both don’t fit on one line, and the note under **Biggest files** continues on a second line. In Insights, the Simulator’s **Free now** and **Projected** labels and the amounts in Regrowth and the other lists show in full. The Russian hint for an installation name and the Portuguese headline on Home’s Space Rewind button are shorter so they fit.
+
+**Screenshots.** The `--shots` capture of Home with a short history names the system drive in the selected language.
+
+**Languages.** In translation files, `labels.files`, `labels.locations`, `labels.location_selected`, `labels.locations_selected`, `labels.readings` and `labels.skipped` are replaced by `labels.count_file`, `labels.count_files`, `labels.count_location`, `labels.count_locations`, `labels.count_location_selected`, `labels.count_locations_selected`, `labels.count_readings`, `labels.count_skipped` and `labels.count_skipped_one`. Each is one phrase for a number and what it counts. The phrase for exactly one is written out with the number 1, and every other phrase keeps `{}` for the number. Language files now have 969 entries.
+
+## 0.15.0
+
+**Cleanup.** Stopping a cleanup now also stops a Recycle Bin removal that SpaceClarity is still preparing, and nothing is handed to Windows after you stop. If Windows has already started, SpaceClarity checks afterwards which items are really gone. A Recycle Bin item whose type Windows doesn’t report is marked **Unknown Type** and can be inspected but not selected. A Recycle Bin that can’t be read is listed as unavailable instead of disappearing from the results. Names found on disk, such as installers, downloads and app folders, appear exactly as written and are never translated, and a name with right-to-left or other control characters can’t rearrange the text around it. An installed app whose registered location uses a variable such as `%ProgramFiles%` is no longer offered as a leftover. Old installers show how long ago the file was added or changed on this PC instead of a download date.
+
+**Background and command-line scans.** A weekly check or a `--scan-report` command that couldn’t find or check every location is reported as incomplete. It saves nothing and the weekly check tries again.
+
+**Upgrading from earlier versions.** A file from 0.14.5 to 0.14.8 is deleted from its old folder only after SpaceClarity has verified its copy. An encrypted file and a file with alternate data streams stay where they are. Settings, history and installation comparisons move before the window opens. Reports, text copies and result cards follow one at a time while the notice bar shows progress, and other SpaceClarity windows can start meanwhile. A document in use is tried again twice in the same session, then at every later launch. Until your earlier settings can move, the preferences you change are kept separately and combined with them when they arrive. [Storage and privacy](REFERENCE.md#storage-and-privacy) has commands that list your old and new folders, each document left behind and why, and explains how to back up both.
+
+**Settings and storage.** SpaceClarity never replaces a settings file it can’t read without asking first. Windows signed in to the same account in different sessions take turns saving, so a change in one never undoes a change in another. SpaceClarity uses the `AppData\Local\SpaceClarity` folder in your profile in every session, even if your Local AppData folder was moved, and any message about the folder names its full path.
+
+**Disk Atlas and Space Rewind.** A folder that SpaceClarity could read in one map but not in the other no longer looks like a change in comparisons or in Space Rewind. A large saved map opens without freezing the window, and history changes are saved in the background.
+
+**Install Tracker.** A history of 12 large sessions can be read back. If the saved history can’t be read, Install Tracker says so and reads it again later, instead of showing only the newest session.
+
+**Insights → Apps.** An installed app whose registry entry Windows won’t open, or whose details can’t be read, is listed under **View Entries** instead of being skipped silently.
+
+**Reports.** The document viewer stores each repeated name once and has a size limit. Text copies are written as they are produced, and one that would grow too large leaves no partial file behind.
+
+**Languages.** A language file larger than 1 MiB is reported and skipped, and every other language still loads. In translation files, `ages.downloaded_day_ago` and `ages.downloaded_days_ago` become `ages.added_day_ago` and `ages.added_days_ago`, and `demo.example_game` is removed, because the demo’s Steam game now keeps its name like any other game.
+
+**Setup.** Setup gives each installed file its own protected permissions, and checks that a reused folder protects what it passes on and lets standard users run the app. Only one Setup or uninstaller runs at a time, and each checks the registered installation again before changing anything. Setup replaces or removes only shortcuts it made that still open SpaceClarity. An update that is refused or fails leaves the earlier version’s `Data` folder as it was. If Windows no longer lists SpaceClarity but its program files are still in its folder, Setup replaces them as an update would and lists SpaceClarity again. If the uninstaller can’t remove a file, a shortcut, itself or its entry in **Settings → Apps**, it stops and says how to finish.
+
+**Building and verification.** Packaging accepts only an application and setup helper from the same build, and checks both import tables of each for a Visual C++ runtime dependency. The release workflows compare their file lists in order and require the static runtime setting. The Windows verification guide runs from a fresh checkout and covers every change above.
+
+**Dependencies.** serde_json, which only Slint’s build tools use, is updated to 1.0.157.
 
 ## 0.14.9
 

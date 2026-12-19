@@ -4,6 +4,8 @@
 
 The Windows x64 GNU and MSVC builds use the same locked application dependencies except for the target-specific Windows import library. Both variants appear in the [package index](notices/Dependencies.txt). Since 0.14.9, the MSVC build of the application and setup helper links the C runtime statically and needs no Visual C++ Redistributable. Windows Setup requires NSIS 3.12 or newer. The application has no built-in updater.
 
+Version 0.15.0 updates serde_json from 1.0.154 to 1.0.157, which resolves [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html). Only Slint’s compiler and procedural macros use serde_json, while the application is built. It isn’t part of either Windows executable, and SpaceClarity reads and writes its documents with serde_axon alone. Slint stays at 1.19.1. The lockfile changes only in serde_json’s version and checksum, and the licence texts of the new version match the indexed ones.
+
 ## Previous releases
 
 Version 0.3.13 keeps the full set of third-party versions from 0.3.12. The build checks icon dimensions, size and drawing elements using the XML parser already exposed by resvg. Reassess the pinned Slint renderer when a relevant advisory or a version change warrants review.

@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.14.9](https://img.shields.io/badge/version-0.14.9-4c6ef5)](CHANGELOG.md)
+[![version 0.15.1](https://img.shields.io/badge/version-0.15.1-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -73,9 +73,17 @@ The eight [Insights tools](INSIGHTS.md) use scan results, recorded drive reading
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.14.9-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.15.1-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
-Setup and removal check the installation folder with a built-in 64-bit helper. Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the optional desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Uninstalling leaves each account’s `%LOCALAPPDATA%\SpaceClarity` folder in place, and a later installation uses those files again.
+Setup and removal check the installation folder with a built-in 64-bit helper, and Setup protects every file it installs so that only administrators can change it. Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the optional desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Uninstalling leaves each account’s `%USERPROFILE%\AppData\Local\SpaceClarity` folder in place, and a later installation uses those files again.
+
+Setup records the shortcuts it makes. It replaces or removes a shortcut only if it made it and the shortcut still opens SpaceClarity, and an update doesn’t bring back a desktop shortcut you declined or deleted.
+
+If the uninstaller can’t remove one of its files, a shortcut it made or itself, it stops and names the item. SpaceClarity then stays in **Settings → Apps**: close the program that uses the item and uninstall again. If only the entry in **Settings → Apps** can’t be removed, the uninstaller says so. Run Setup to restore the entry, then uninstall again. Added languages and an old `Data` folder stay in the program folder on purpose, and the uninstaller doesn’t report them.
+
+If SpaceClarity is missing from **Settings → Apps** but its program files are still in its folder, for example after its entry was deleted from the registry, run Setup and keep the same folder. Setup replaces those files as an update would, protects them and lists SpaceClarity again. Any other item in the folder, apart from `Data` and `Languages`, stops Setup until you move it.
+
+Only one SpaceClarity Setup or uninstaller can run on a PC at a time, in any session. A second one says so and closes without changing anything. Just before changing any file, Setup and the uninstaller read the registered installation again. If something else installed, updated or removed SpaceClarity while the window was open, they stop without changing anything.
 
 To explore the app with fictional files and simulated cleanup, open PowerShell in the application folder and run
 
@@ -87,15 +95,19 @@ Choose **Scan My PC**, wait for **Scan Complete**, then select **View Results**.
 
 ## Storage and privacy
 
-SpaceClarity saves settings, history and reports in each Windows account’s own `%LOCALAPPDATA%\SpaceClarity` folder. Paste `%LOCALAPPDATA%\SpaceClarity` into the Explorer address bar to open yours. Only your account and Windows itself can open it, and uninstalling SpaceClarity leaves it in place. SpaceClarity reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). The **Report Saved** message shows the path in use.
+SpaceClarity saves settings, history and reports in each Windows account’s own folder, `%USERPROFILE%\AppData\Local\SpaceClarity`. Paste that into the Explorer address bar to open yours. It’s usually the same folder as `%LOCALAPPDATA%\SpaceClarity`. If the account’s Local AppData folder was moved elsewhere, SpaceClarity still uses the folder in the profile, in every session, so an account’s documents are never split between two places. Only your account and Windows itself can open it, and uninstalling SpaceClarity leaves it in place. SpaceClarity reads and writes AXON Next files with [serde_axon](https://crates.io/crates/serde_axon/1.2.0). The **Report Saved** message shows the path in use.
 
 Open **Reports → Saved Reports** to see how much space the reports use. Select one or more reports, check their names and confirm to delete them permanently. Open a saved report and select **Choose Baseline** to compare it with an earlier scan of the same location.
 
 Automatic Disk Atlas reports keep folder totals and up to 1,000 of the largest files. For the full file list, choose **Save Report** on the live map. SpaceClarity saves a summary if the list would put the report over 512 MiB. Automatic saves pause at 50 reports or 1 GiB. You can change the count in **Settings → Automatic Reports**. SpaceClarity keeps existing reports until you choose to delete them.
 
-If you used the 0.14.5 test build, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. A conflicting filename stays on the Desktop. Text and PNG exports also stay there and can be copied separately.
+If you used the 0.14.5 test build, SpaceClarity looks in the current account’s old `Desktop\spaceclarity` folder. It moves valid settings, history and AXON Next scan reports after verifying the copy. Text and PNG exports stay there and can be copied separately.
 
-If you used 0.14.6, 0.14.7 or 0.14.8, the first launch moves every file from your account’s folder in the installation’s `Data` folder after verifying each copy, then removes the emptied folder. A file whose name is already taken stays behind, and SpaceClarity says that some documents remain. [Storage and privacy](REFERENCE.md#storage-and-privacy) explains how to find them.
+If you used 0.14.6, 0.14.7 or 0.14.8, each account’s first launch moves every file from its old folder in the installation’s `Data` folder, then removes the emptied folder. The old folder is `Data\<SID>`, named with your account’s security identifier, or `Data\<SID>-` followed by 32 hexadecimal digits if 0.14.8 recorded that folder for your account. SpaceClarity uses an old folder only if your account owns it and only your account and Windows can open it.
+
+Settings, history and installation comparisons move before the window opens. Reports, text copies and result cards follow one at a time while the notice bar shows progress, and other SpaceClarity windows can start meanwhile. SpaceClarity verifies each copy before deleting the original. If the new folder already has a file with the same name, SpaceClarity deletes the old copy only when the two are identical. A different file stays in the old folder. A file another program holds open is tried twice more, 5 seconds apart, and then at every later launch. A file larger than 512 MiB, an encrypted file, a file with alternate data streams, a linked file, a file another account owns and a subfolder also stay. SpaceClarity copies only a file’s main contents, so it never moves a file that holds anything else. SpaceClarity then says that some documents remain. [Storage and privacy](REFERENCE.md#storage-and-privacy) has commands that list your actual old and new folders, each document that remains and why.
+
+To back up, fully exit SpaceClarity and copy `%USERPROFILE%\AppData\Local\SpaceClarity`. While any old folder still holds documents, copy that folder as well. Keep both backups until you’ve opened SpaceClarity and checked your settings, history and reports.
 
 Reports can contain personal file and folder names. To share cleanup totals without exposing those paths, use the [PNG result card](docs/08-share-card.png). See [Storage and privacy](REFERENCE.md#storage-and-privacy) for file locations, permissions and naming conventions.
 
@@ -128,18 +140,20 @@ cargo test --locked --all-targets
 cargo build --release --locked
 ```
 
-The repository’s `.cargo/config.toml` links the C runtime statically, so SpaceClarity runs on Windows without the Visual C++ Redistributable. A Windows Cargo build alone lacks the installed language files and per-account storage. For a full Windows test, build and run Setup. Launch the installed copy from Start.
+The repository’s `.cargo/config.toml` links the C runtime statically, so SpaceClarity runs on Windows without the Visual C++ Redistributable. A Cargo build looks for language files in a `Languages` folder beside the executable. Cargo doesn’t create that folder, so the build shows English only. The build keeps settings, history and reports in the same `%USERPROFILE%\AppData\Local\SpaceClarity` folder as the installed app. Run development builds in a disposable standard Windows account, so they can’t change the installed app’s preferences, history or reports. For a full Windows test, build and run Setup. Launch the installed copy from Start.
 
-To build the installer from a clean checkout, use PowerShell 7 and install 7-Zip in its default location. Run the following from the repository root. The first command downloads and verifies the pinned NSIS compiler and its 64-bit resources. When Debian’s main archive no longer has the resource package, it uses the permanent copy on `snapshot.debian.org`. The second builds the Rust helper and packages the release.
+To build the installer from a clean checkout, use PowerShell 7 and install 7-Zip in its default location. Run the following from the repository root, in one window. The first line gives this build an identity, which the application and the setup helper both record. The packaging script reads it from both files without running them, so it never packages a file left from an earlier or failed build. `prepare-nsis.ps1` downloads and verifies the pinned NSIS compiler and its 64-bit resources. When Debian’s main archive no longer has the resource package, it uses the permanent copy on `snapshot.debian.org`. `build.ps1` builds the Rust helper and packages the release.
 
 ```powershell
+$env:SPACECLARITY_BUILD_ID = "local-$(Get-Date -Format yyyyMMdd-HHmmss)"
+cargo build --release --locked
 $compiler = ./.github/workflows/prepare-nsis.ps1
 ./installer/build.ps1 -CompilerPath $compiler
 ```
 
 If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly. Setup requires the native x64 target.
 
-The setup executable is written to `target\installer\SpaceClarity-0.14.9-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\SpaceClarity-0.15.1-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

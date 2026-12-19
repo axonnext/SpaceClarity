@@ -78,14 +78,14 @@ A process can overwrite existing bytes or write to a device or network. Even a h
 
 ## Local data and controls
 
-SpaceClarity keeps settings, history, reports and exported result cards in `%LOCALAPPDATA%\SpaceClarity`, a separate folder in the profile of each Windows account that uses the app. See [Storage and privacy](README.md#storage-and-privacy). If the data folder is unavailable, session-only preferences expire on exit. To back up your documents, exit the app and copy the data folder.
+SpaceClarity keeps settings, history, reports and exported result cards in `%USERPROFILE%\AppData\Local\SpaceClarity`, a separate folder in the profile of each Windows account that uses the app. See [Storage and privacy](README.md#storage-and-privacy). If the data folder is unavailable, session-only preferences expire on exit. To back up your documents, exit the app and copy the data folder.
 
 To read a saved history or installation document, open its `.axn2` file in **Reports**. The in-app viewer shows plain text. Viewing a file leaves the original document and your current preferences unchanged.
 
 Open **Insights → Rewind → History** to set retention to off, 7, 30, 90 or 365 days. The default is 90 days. Confirm before clearing history or shortening retention. Scans, maps and cleanup can record observations. Optional half-hourly capacity readings are off by default and require SpaceClarity to be running.
 
 * `history.axn2` holds up to 3,200 capacity samples, 3,200 location readings and 200 cleanup records. Older readings can be thinned or dropped before the retention period expires.
-* `installations.axn2` holds the latest 12 installation comparisons with up to 160 changed locations per session. Live process readings stay in memory.
+* `installations.axn2` holds the latest 12 installation comparisons with up to 160 changed locations per session. Live process readings stay in memory. If Install Tracker can’t read the file, for example because another program has it open, it says so and reads it again the next time you open Install Tracker, or as soon as a new comparison has been saved. A comparison that couldn’t be saved stays at the top of the list until you exit.
 * Clearing drive history leaves saved reports and installation summaries intact. These files can include local paths. Check them before sharing.
 
 Both standard and administrator sessions can save history. SpaceClarity uses the verified desktop account’s ordinary permissions when available. Otherwise the account running SpaceClarity saves its own reports and history. Demo data and external report viewing do not write live history. Each document starts with `axondoc{` and uses a separate document type. The app reads and writes these files with the pinned crates.io release of `serde_axon` 1.2.0. Opening a saved document cannot authorise cleanup.
