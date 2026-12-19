@@ -1,4 +1,4 @@
-# SpaceClarity 0.14.9 on Windows
+# SpaceClarity 0.15.1 on Windows
 
 Run the Windows x64 installer on a disposable Windows 10 or 11 system and approve the administrator prompt. Launch SpaceClarity from Start. Run the source-level checks below from a separate checkout of the same version.
 
@@ -6,53 +6,26 @@ These are verification instructions. A successful cross-build or a run on Linux 
 
 ## Run the Windows source checks
 
-Open a standard PowerShell window in the repository root with the [Windows build tools](../README.md#build-from-source) installed. The following commands build the console test binary, locate it through Cargo, and run the named tests. Use the desktop checklist below for installer and app interactions.
+Open a standard, non-elevated **PowerShell** window in the repository root of a fresh checkout, with the [Windows build tools](../README.md#build-from-source) installed. The commands below build the console test binary, locate it through Cargo and build the verifier beside it, in `target\verify`. The verifier holds the only list of these checks. It first compares that list with the tests the binary actually contains, then runs each check on its own and requires exactly one pass. Use the desktop checklist below for installer and app interactions.
 
 ```powershell
+# PowerShell, from the repository root, as a standard user.
 $ErrorActionPreference = 'Stop'
 $messages = & cargo test --locked --bin spaceclarity --no-run --message-format=json
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows test binary.' }
 $tests = @($messages | ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.target.name -eq 'spaceclarity' -and $_.executable })
 if ($tests.Count -ne 1) { throw 'Expected one SpaceClarity test executable.' }
-$exe = $tests[0].executable
-$cases = @(
-  'Core::platform::startup::native::tests::native_token_matches_session_policy'
-  'Core::platform::startup::native::tests::volatile_registry_round_trip_and_rollback'
-  'MainWindow::instance::imp::interactive_duplicates_wake_once_and_background_duplicates_stay_quiet'
-  'Core::catalog::catalogue_fixtures::readable_windows_targets_are_offered_in_both_modes_and_only_preselected_when_elevated'
-  'Core::platform::win::recycle::tests::guard_rejects_permanent_deletion_and_another_files_identity'
-  'Core::platform::tests::only_a_specific_shell_size_failure_allows_an_item_prompt'
-  'Core::engine::tests::recycle_leftover_hands_off_one_intact_directory_including_empty_children'
-  'Core::engine::tests::leftover_rechecks_children_at_handoff_and_after_oversize_consent'
-  'Core::engine::tests::oversized_folder_requires_fresh_consent_and_matching_contents'
-  'Core::engine::tests::oversized_download_is_permanent_only_after_consent_and_fresh_verification'
-  'Core::storage::user_data::tests::installed_data_rejects_collisions_and_unprovisioned_roots'
-  'Core::storage::user_data::tests::installed_data_reopens_the_same_account_directory'
-  'Core::catalog::catalogue_fixtures::download_frames_limit_installers_to_root_and_skip_links'
-  'Core::catalog::catalogue_fixtures::partial_app_inventory_retains_known_names_and_allows_manual_review'
-  'ViewModels::activity::tests::windows_activity_is_available_in_every_process_role'
-  'Core::platform::win::installer::tests::only_an_elevated_handoff_needs_consent_for_the_exact_selection'
-  'Core::spacemap::tests::aggregates_folders_and_orders_biggest_files'
-  'Core::document::tests::markup_free_viewer_accepts_a_document_larger_than_64_mib'
-  'Controls::card::tests::packaged_and_exported_icons_have_native_tray_and_explorer_frames'
-  'Controls::card::tests::result_card_uses_the_multicolour_storage_ring'
-  'Core::localise::tests::windows_display_language_ids_select_the_matching_translation'
-)
-foreach ($case in $cases) {
-  & $exe $case --exact --test-threads=1 --color never --nocapture |
-    Tee-Object -Variable output
-  if ($LASTEXITCODE -ne 0 -or !($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
-    throw "Missing or failed Windows check $case"
-  }
-  if ($case -eq $cases[0] -and !($output -match 'elevated false')) {
-    throw 'Run the full set from a non-elevated PowerShell window.'
-  }
-}
-"Passed $($cases.Count) checks on $([Environment]::OSVersion.VersionString)"
+$out = New-Item -ItemType Directory -Force -Path 'target\verify'
+$exe = Join-Path $out 'SpaceClarity-Windows-Tests.exe'
+Copy-Item -LiteralPath $tests[0].executable -Destination $exe -Force
+& rustc --edition 2024 -O verification\verify.rs -o (Join-Path $out 'Verify-Windows.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the verifier.' }
+& (Join-Path $out 'Verify-Windows.exe') --no-pause
+if ($LASTEXITCODE -ne 0) { throw 'A Windows check is missing or failed.' }
 ```
 
-The first check reads the current access token. An administrator account using a normal PowerShell window usually runs with a non-elevated token. Elevation can cause user-only fixture checks to return early, so the loop stops before counting those results.
+The first check reads the current access token. An administrator account using a normal PowerShell window usually runs with a non-elevated token. Elevation can cause user-only fixture checks to return early, so the verifier stops before counting those results. If the test binary and the verifier come from different sources, it names each check the binary doesn’t contain and runs none of them.
 
 The registry test uses a new volatile key named `HKCU\Software\SpaceClarity-RegistryTest-…`. It verifies quoted Unicode commands, read-back, rollback after a failed save, conflicts and a simulated disabled entry. It removes the key on exit. The real sign-in and Windows approval keys stay unchanged. The instance test uses process-specific objects.
 
@@ -60,13 +33,15 @@ The language check tests how SpaceClarity translates Windows display language ID
 
 The document check parses a synthetic AXON Next file larger than 64 MiB in memory and verifies that the reader extracts the label and value. The desktop checks below cover how the app displays that text. Other checks use synthetic data in the test account’s temporary folder. They exercise Windows Shell item identities, locking, the size error code, cancellation, changed contents and the complete directory handoff. The folder handoff uses a simulated bin. The confirmation tests supply predetermined answers. They cannot establish that Windows actually displayed a prompt or restored a folder.
 
-The installer smoke test uses two disposable standard accounts. It checks account-specific saves and reopens, migration from the previous version’s Desktop folder, repair, removal and reinstallation at the same path.
+The installer smoke test uses four disposable standard accounts. It checks account-specific saves and reopens, migration from the previous version’s Desktop folder and from its `Data` folder, including a recorded alternate folder, repair, removal and reinstallation at the same path, and reinstallation over a copy whose registration was deleted. Its final line names only the cases it established. If Windows still has an account’s registry hive loaded when the launch without a profile runs, that case is reported as inconclusive and left out of the pass.
 
 ## Verify the administrator token
 
-In an elevated PowerShell window in the same disposable environment, set `$exe` to the full test executable path reported by Cargo above. Run these two checks. Expect `elevated true` in the first result and one passing test per command. The second check verifies that the personal-data scope ends after an operation. If a linked account is unavailable, it verifies that the scope refuses entry. Only an interactive check can distinguish that refusal from a successful combined scan.
+In an elevated **PowerShell** window in the same disposable environment and repository root, run these two checks against the test binary built above. Expect `elevated true` in the first result and one passing test per command. The second check verifies that the personal-data scope ends after an operation. If a linked account is unavailable, it verifies that the scope refuses entry. Only an interactive check can distinguish that refusal from a successful combined scan.
 
 ```powershell
+# PowerShell, elevated.
+$exe = (Resolve-Path 'target\verify\SpaceClarity-Windows-Tests.exe').Path
 & $exe 'Core::platform::startup::native::tests::native_token_matches_session_policy' --exact --nocapture
 & $exe 'Core::catalog::access::tests::user_scope_reverts_after_success_error_and_nested_access' --exact
 ```
@@ -77,8 +52,8 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
 ## Check About and offline help
 
-1. Open **About**. Confirm the SpaceClarity name and icon appear only in the window header. Check that the card starts with the version and licence. Confirm **0.14.9** and **GPL-3.0-only** appear together. Look for the red GNU GPLv3 logo below the version. In both themes at 880 × 620 and 1180 × 800, click the left, centre and right of the logo. Confirm that no browser, document or other screen opens. Tab through the controls and confirm the licence text takes focus while the logo does not. Check that `LICENSE` contains the full GNU GPL version 3 text. Check that the Rust logo sits beside **Rust** and the AXON Next logo appears between Rust and the Slint credit. Check for the angular emblem on the left, red and green illuminated circuits and transparent spaces between the letters. The previous dark frame should be absent. At the minimum window size, verify that the banner, the Rust logo and label, the Slint credit and **Open Help** are visible in Light and Dark modes.
-2. Disconnect from the network. Select **GPL-3.0-only** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Return to **About** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.14.9**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
+1. Open **About**. Confirm the SpaceClarity name and icon appear only in the window header. Check that the card starts with the version and licence. Confirm **0.15.1** and **GPL-3.0-only** appear together. Look for the red GNU GPLv3 logo below the version. In both themes at 880 × 620 and 1180 × 800, click the left, centre and right of the logo. Confirm that no browser, document or other screen opens. Tab through the controls and confirm the licence text takes focus while the logo does not. Check that `LICENSE` contains the full GNU GPL version 3 text. Check that the Rust logo sits beside **Rust** and the AXON Next logo appears between Rust and the Slint credit. Check for the angular emblem on the left, red and green illuminated circuits and transparent spaces between the letters. The previous dark frame should be absent. At the minimum window size, verify that the banner, the Rust logo and label, the Slint credit and **Open Help** are visible in Light and Dark modes.
+2. Disconnect from the network. Select **GPL-3.0-only** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Return to **About** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.15.1**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
 
 ## Verify the desktop application
 
@@ -120,7 +95,7 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
     Inspect Home, the scan and cleanup review, Disk Atlas, Reports, all Insights tabs, Settings and About. Check menus, input fields, focus outlines, warnings, disabled controls and graph labels. Repeat the minimum-size and notice checks in dark mode. Open a settings document with a different appearance value as a report and confirm it has no effect on the active preference.
 
-**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.14.9 and confirm it creates no data folder on the Desktop.
+**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.15.1 and confirm it creates no data folder on the Desktop.
 
 Record the app version, Windows build, token status, fixture sizes, expected and observed results, and any exact error. Mark unexercised cases as pending. Restore the VM snapshot after testing.
 
@@ -162,7 +137,7 @@ Use a disposable Windows 10 or 11 installation and synthetic files. Repeat the p
 
 ## Native source checks
 
-The Windows workflow runs `cargo test --locked --all-targets` and checks for the named registry and access-token results. A separate opted-in job step exercises the actual Recycle Bin on a disposable GitHub-hosted Windows runner. Start the Windows workflow with `run_recycle_fixture` enabled and `sign_release` disabled for a private test. Each of the following tests must run once and pass.
+The Windows workflow runs `cargo test --locked --all-targets` and checks for the named registry and access-token results. GitHub-hosted runners are elevated. A test that needs a standard, non-elevated session prints a line beginning `INCONCLUSIVE:` there instead of passing quietly. The workflow collects each such test and runs it again as a disposable standard user, where it must pass without that line. The verifier above treats that line as a failure too. A separate opted-in job step exercises the actual Recycle Bin on a disposable GitHub-hosted Windows runner. Start the Windows workflow with `run_recycle_fixture` enabled and `sign_release` disabled for a private test. Each of the following tests must run once and pass.
 
 * `Core::platform::win::recycle::tests::guarded_shell_recycles_only_the_ci_fixture` recycles a synthetic file.
 * `Core::platform::win::recycle::tests::guarded_shell_recycles_only_the_ci_folder` recycles one synthetic directory.
@@ -172,20 +147,132 @@ These two tests are ignored in ordinary runs. Do not override their runner check
 
 ## Rebuild the standalone verifier
 
-Use the following commands from the source root with the Rust Windows GNU target and MinGW-w64 installed. The icon comes from the same file as the installed application.
+To cross-build the verifier and its test binary on Linux, use these commands in a **POSIX shell** (`sh` or `bash`) from the source root, with the Rust Windows GNU target, MinGW-w64 and Python 3 installed. The icon comes from the same file as the installed application. The test binary must come from the same source as the verifier and must sit beside it as `SpaceClarity-Windows-Tests.exe`.
 
 ```sh
+# sh or bash, from the repository root.
+set -e
+mkdir -p target
 x86_64-w64-mingw32-windres -i verification/verify.rc -O coff -o target/verify-icon.o
 rustc --edition 2024 --target x86_64-pc-windows-gnu -C linker=x86_64-w64-mingw32-gcc -C link-arg=target/verify-icon.o -O -C strip=symbols verification/verify.rs -o verification/Verify-Windows.exe
+tests=$(CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+  cargo test --locked --bin spaceclarity --no-run --target x86_64-pc-windows-gnu --message-format=json |
+  python3 -c 'import json, sys
+found = [m["executable"] for m in map(json.loads, sys.stdin)
+         if m.get("reason") == "compiler-artifact" and m["profile"]["test"]
+         and m["target"]["name"] == "spaceclarity" and m.get("executable")]
+assert len(found) == 1, "Expected one SpaceClarity test executable."
+print(found[0])')
+cp "$tests" verification/SpaceClarity-Windows-Tests.exe
 ```
+
+Copy both executables from `verification` to the Windows test account together, and run `Verify-Windows.exe` there from a standard, non-elevated session.
+
+## Additional checks for 0.15.1
+
+Use the same disposable virtual machine. Commands are labelled with the shell they need.
+
+* **Counts and sizes.** In **PowerShell**, run `New-Item -ItemType Directory "$env:PUBLIC\SC-Count"; [IO.File]::WriteAllBytes("$env:PUBLIC\SC-Count\one.bin", [byte[]]::new(1048575))`. Map C: in the Disk Atlas and open `Users\Public\SC-Count`: the folder reads **1 file** and `one.bin` reads **1.0 MiB**. Choose **Русский** in Settings: the folder reads **Файлов: 1**. Add 21 more files with `1..21 | % { [IO.File]::WriteAllBytes("$env:PUBLIC\SC-Count\$_.bin", [byte[]]::new(10)) }`, scan again and confirm **Файлов: 22**. Delete `SC-Count` afterwards.
+* **Longer translations.** Start `spaceclarity.exe --demo` and choose **Русский**. On Home, no badge runs under **Главная**. In Cleanup, **На ваше усмотрение** is complete. In the Disk Atlas, **Сведения о сканировании** shows **C:\** beside its heading, and **Файлы в этой папке** and **Использование диска** are complete with **Самые большие файлы** on the line below. In Insights, the Simulator shows **Сейчас свободно** and Regrowth shows amounts such as **648.5 MiB вернулось** in full. Choose **Português (Brasil)**: Home’s Space Rewind button reads **24.9 GiB a menos**.
+
+## Additional checks for 0.15.0
+
+Use a disposable Windows 10 or 11 virtual machine with a restore point. Commands are labelled with the shell they need.
+
+* **Moving old account files.** In a disposable account, use 0.14.8 to save settings, history and a report. In the account’s folder under the installation’s `Data` folder, add a file with a second data stream and, where EFS is available, an encrypted file:
+
+  ```powershell
+  # PowerShell, as the test account.
+  $old = Join-Path $env:ProgramFiles "SpaceClarity\Data\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+  Set-Content -LiteralPath "$old\streams.txt" -Value 'main'
+  Set-Content -LiteralPath "$old\streams.txt" -Stream extra -Value 'second stream'
+  Set-Content -LiteralPath "$old\private.txt" -Value 'encrypted'
+  cipher /e "$old\private.txt"
+  ```
+
+  Upgrade and start SpaceClarity as the account. Confirm that the settings, history and report open from `%LOCALAPPDATA%\SpaceClarity`, that both test files are still in the old folder with their contents, and that the notice mentions encrypted files and files with alternate data streams.
+* **The backup and recovery guide.** Use two disposable standard accounts, A and B, with 0.14.8 installed. Before A first starts 0.14.8, sign in as B and create a folder in the installation’s `Data` folder named with A’s security identifier, which `whoami /user` shows when run as A. Start 0.14.8 as A and save settings and two reports. 0.14.8 puts them in a folder named with A’s SID followed by a hyphen and 32 hexadecimal digits. As A, add an oversized file and a locked document to that folder, then upgrade to this version as an administrator:
+
+  ```powershell
+  # PowerShell, as A. Replace the folder name with the one 0.14.8 made.
+  $old = "$env:ProgramFiles\SpaceClarity\Data\<SID>-<32 digits>"
+  $big = [IO.File]::Create("$old\big.bin"); $big.SetLength(513MB); $big.Dispose()
+  Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $old -Filter '*.axn2' | Where-Object Name -ne 'settings.axn2')[0].FullName "$old\locked.axn2"
+  $held = [IO.File]::Open("$old\locked.axn2", 'Open', 'Read', 'None')
+  ```
+
+  Keep that window open, start this version as A and confirm that it says some documents remain. Exit SpaceClarity. Copy one moved report from `%LOCALAPPDATA%\SpaceClarity` back into the old folder unchanged, and put a file named `differs.axn2` in each folder with different contents. Run the commands under [Storage and privacy](../REFERENCE.md#storage-and-privacy) that list old folders. They show the new folder, show A’s suffix folder as an old folder, and report B’s folder as not A’s. They list `big.bin` as larger than 512 MiB, `locked.axn2` as not moved yet, the copied report as identical and `differs.axn2` as different. Back up both folders as the guide describes. Close the PowerShell window that holds `locked.axn2` and start SpaceClarity again. `locked.axn2` moves, the identical copy is deleted, and `big.bin` and `differs.axn2` stay in the old folder. Follow the guide to keep the old `differs.axn2`: move the new folder’s copy into the backup and reopen SpaceClarity. The old copy moves and the new folder holds the old contents. Delete `big.bin` and start SpaceClarity once more: the old folder is removed.
+* **Moving many old documents.** In a disposable account with 0.14.8 installed, save settings and a report, then fill the account’s folder under `Data` with many small files and a few large ones:
+
+  ```powershell
+  # PowerShell, as the test account.
+  $old = Join-Path $env:ProgramFiles "SpaceClarity\Data\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+  1..20000 | ForEach-Object { Set-Content -LiteralPath "$old\copy-$_.txt" -Value "copy $_" }
+  1..3 | ForEach-Object { $f = [IO.File]::Create("$old\large-$_.bin"); $f.SetLength(300MB); $f.Dispose() }
+  ```
+
+  Upgrade, then start SpaceClarity as the account and time how long the window takes to appear. It shows your saved preferences at once, and the notice bar counts the documents as they move. While it counts, run `& "$env:ProgramFiles\SpaceClarity\spaceclarity.exe" --scan-report during.axn2 --demo` in **PowerShell** as the same account and time it: it finishes without waiting for the move. Open Task Manager and confirm that SpaceClarity’s memory stays far below the size of the large files. Exit before the count finishes: SpaceClarity closes within a few seconds, and the next launch moves the rest. Record each measured time.
+* **A moved Local AppData folder.** In a disposable account that has used SpaceClarity, point the Local AppData folder elsewhere, then sign out and in again:
+
+  ```powershell
+  # PowerShell, as the test account. Restore the value afterwards.
+  $folders = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+  $null = New-Item -ItemType Directory -Path "$env:USERPROFILE\MovedLocal"
+  Set-ItemProperty -LiteralPath $folders -Name 'Local AppData' -Value '%USERPROFILE%\MovedLocal' -Type ExpandString
+  ```
+
+  Start SpaceClarity and save a report. **Report Saved** shows the report in `%USERPROFILE%\AppData\Local\SpaceClarity`, with your earlier settings and history, and no `SpaceClarity` folder appears in `MovedLocal`. Sign out, run the `runas /noprofile` check from the 0.14.9 checks below and confirm that its report is in the same folder. Make the folder unwritable for a moment, for example by renaming it while SpaceClarity is closed and creating a file of the same name, and confirm that the session-only notice names the full path. Then delete that file and rename the folder back. Restore the value to `%USERPROFILE%\AppData\Local` and sign out and in again.
+* **Installed file permissions.** After installing, run `icacls "C:\Program Files\SpaceClarity\spaceclarity.exe"` and `icacls "C:\Program Files\SpaceClarity\Languages\en.axn2"` in **Command Prompt**. Each should list only SYSTEM and Administrators with full control, Users with read and execute, and OWNER RIGHTS with read control, none of them inherited. As a standard user, confirm that Windows refuses to open `spaceclarity.exe` for writing. As an administrator, give Users modify rights on `ThirdParty.txt` and run Setup again: it replaces the file and protects it again. Give Users modify rights on a file of your own in the folder instead: Setup refuses the update and changes nothing.
+* **A refused or failed update.** With 0.14.8 installed and its `Data` folder present, record `icacls "C:\Program Files\SpaceClarity\Data"`. Put a copy of `en.axn2` named `zz-test.axn2` in `Languages`, give Users full control of it, and run this Setup: it refuses. Then hold the uninstaller open and run Setup again: it stops.
+
+  ```powershell
+  # PowerShell, elevated. Close the window afterwards to release the file.
+  $held = [IO.File]::Open("$env:ProgramFiles\SpaceClarity\uninstall.exe", 'Open', 'Read', 'Read')
+  ```
+
+  After each attempt, compare `icacls` on `Data` with the recorded output, confirm that **Settings → Apps** still shows 0.14.8, and as a standard account that has never used SpaceClarity, start 0.14.8 and confirm that it creates the account’s folder in `Data`.
+* **Incomplete removal.** With SpaceClarity installed and an added language in `Languages`, hold the uninstaller open in **PowerShell**, elevated, with `$held = [IO.File]::Open("$env:ProgramFiles\SpaceClarity\uninstall.exe", 'Open', 'Read', 'Read')`, and uninstall from **Settings → Apps**. The uninstaller names `uninstall.exe` and says to run it again. SpaceClarity is still listed in **Settings → Apps**. Run `$held.Dispose()` and uninstall again: it finishes, and the added language and any old `Data` folder stay without a warning. Next, install again and deny Everyone the right to delete the registration in Registry Editor (`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SpaceClarity`, **Permissions → Advanced → Add**, type Deny, **Delete**). Uninstall: the files go, and the uninstaller says that Windows still lists SpaceClarity. Remove the denial, run Setup, then uninstall: nothing is left.
+* **A copy that Windows no longer lists.** Install SpaceClarity, then delete its entry in Registry Editor (`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SpaceClarity`). It disappears from **Settings → Apps** while its files stay in `%ProgramFiles%\SpaceClarity`. Start SpaceClarity and run Setup with the same folder: it asks you to exit SpaceClarity first. Exit it, put an empty file named `version.dll` in the program folder and run Setup again: it names `version.dll`, says that only SpaceClarity’s own files, `Data` and `Languages` can remain, and changes nothing. Delete `version.dll` and run Setup again: it finishes, SpaceClarity is back in **Settings → Apps**, every installed file is protected as after a new installation and an added language is unchanged. Uninstall from **Settings → Apps**: the program files go.
+* **One Setup at a time.** With SpaceClarity installed, open Setup and leave it on the first page. Start Setup again, and the uninstaller from Start: each says another Setup or uninstaller is running and closes. Open the uninstaller and leave its confirmation page open, then start Setup: it refuses in the same way. Next, on a PC without SpaceClarity, open this Setup and leave it on the first page. Run the 0.14.9 Setup, which doesn’t take part in this, to the end. Continue the first Setup: before it changes any file, it says SpaceClarity changed while its window was open, and it changes nothing.
+* **Shortcuts.** Before installing, create a desktop shortcut named `SpaceClarity` in the public Desktop folder that opens Notepad. Install with the desktop option ticked: the shortcut still opens Notepad. Uninstall: it’s still there. Delete it, install again, delete Setup’s desktop shortcut and repair: Setup doesn’t bring it back. Point the Start menu **SpaceClarity** shortcut at Notepad and repair: it still opens Notepad, and uninstalling leaves it in place.
+* **Names exactly as found.** In a disposable account, put an old installer named `Scan my PC.msi` in Downloads and an old AppData folder named `Scan my PC`. Scan, expand both groups and confirm the confirmation shows `Scan my PC` with a lowercase “my” in every language. Rename a test file to include a right-to-left override, for example with `Rename-Item -LiteralPath setup.msi -NewName "invoice$([char]0x202E)fdp.msi"` in **PowerShell**. Confirm that the review, confirmation and cleanup log show `�` in place of the override character.
+* **Lost access.** Map a disposable folder that contains a subfolder holding a known file. Deny your account access to the subfolder with `icacls <subfolder> /deny "%USERNAME%":(OI)(CI)R` in **Command Prompt**, map again and compare the two reports: neither the subfolder’s parent nor the root shows a change, and other folders keep theirs. Remove the denial with `icacls <subfolder> /remove:d "%USERNAME%"`, map again and compare again. Check that Space Rewind shows no change for these folders either.
+* **Responsiveness.** Save a report of a live map of a drive with hundreds of thousands of folders using **Save Report**. Open it with **Browse Saved Disk Atlas**, note how long **Loading…** lasts, and choose **Cancel** once to confirm that the previous view returns. Then move quickly through many folders and confirm that the window keeps responding. Next, hold the account’s lock while you start a scan, open Space Rewind and change history options:
+
+  ```powershell
+  # PowerShell, as the same account.
+  $lock = [IO.File]::Open("$env:LOCALAPPDATA\SpaceClarity\.spaceclarity-lock", 'Open', 'ReadWrite', 'ReadWrite')
+  $lock.Lock(0, 1); Start-Sleep -Seconds 20; $lock.Dispose()
+  ```
+
+  The window keeps responding, and any history change that couldn’t be saved says so. Finally, with periodic readings on, connect a slow USB drive and confirm that the window keeps responding while Windows reads it. Record each measured delay.
 
 ## Additional checks for 0.14.9
 
 * On a clean Windows 10 or 11 virtual machine, or in Windows Sandbox, without the Visual C++ Redistributable, run Setup. Choose another folder on the directory page, then go back and install to the default folder. Start SpaceClarity, update it with the same installer and uninstall it. Confirm that no step reports a missing DLL.
 * From a Visual Studio developer prompt, run `dumpbin /dependents` on `spaceclarity.exe` and on the setup helper extracted from Setup. Confirm that neither lists `VCRUNTIME140.dll` or `MSVCP140.dll`.
-* As an administrator, run `icacls "C:\Program Files\SpaceClarity" /grant Users:M`. Run Setup again and confirm that it explains that other accounts may be able to change the installation folder and that an administrator must undo the change. Uninstall from **Settings → Apps** and confirm that the message says SpaceClarity was not removed. Run the commands under **Program folder permissions** in [Storage and privacy](../REFERENCE.md#storage-and-privacy), then confirm that the update and removal succeed.
-* Sign out of a disposable account that has used SpaceClarity before. As an administrator, run `runas /noprofile /user:%COMPUTERNAME%\<account> "\"C:\Program Files\SpaceClarity\spaceclarity.exe\" --scan-report check.axn2 --demo"`. Sign in to that account and confirm that `check.axn2` is in its `%LOCALAPPDATA%\SpaceClarity` folder.
-* In a disposable account, use 0.14.8 to save settings, history, a scan report, a text copy and a result card. Upgrade to 0.14.9 as an administrator. Run `icacls "C:\Program Files\SpaceClarity\Data"` and confirm that Authenticated Users have only `(RX)`, with no right to add a folder. Start SpaceClarity as the account. Confirm that all five files open from `%LOCALAPPDATA%\SpaceClarity` and that the account’s folder under `Data` is gone. Repeat from 0.14.8, but before starting 0.14.9, sign in as the account and run `mkdir "%LOCALAPPDATA%\SpaceClarity"` and `icacls "%LOCALAPPDATA%\SpaceClarity" /inheritance:r /grant:r *S-1-3-4:(OI)(CI)F *S-1-5-18:(OI)(CI)F`. Copy `settings.axn2` from the old folder into it and change one value. Start SpaceClarity and confirm that it says some documents remain in your old folder, that it uses the changed setting and that the original settings file stays in the old folder.
+* As an administrator, run this in **Command Prompt**:
+
+  ```bat
+  icacls "C:\Program Files\SpaceClarity" /grant Users:M
+  ```
+
+  Run Setup again and confirm that it explains that other accounts may be able to change the installation folder and that an administrator must undo the change. Uninstall from **Settings → Apps** and confirm that the message says SpaceClarity was not removed. Run the commands under **Program folder permissions** in [Storage and privacy](../REFERENCE.md#storage-and-privacy), then confirm that the update and removal succeed.
+* Sign out of a disposable account that has used SpaceClarity before. As an administrator, run this in **Command Prompt**, replacing `<account>` with the account name. The percent variable and the quoting are Command Prompt syntax and don’t work in PowerShell.
+
+  ```bat
+  runas /noprofile /user:%COMPUTERNAME%\<account> "\"C:\Program Files\SpaceClarity\spaceclarity.exe\" --scan-report check.axn2 --demo"
+  ```
+
+  Sign in to that account and confirm that `check.axn2` is in its `%LOCALAPPDATA%\SpaceClarity` folder.
+* In a disposable account, use 0.14.8 to save settings, history, a scan report, a text copy and a result card. Upgrade to 0.14.9 as an administrator. In **Command Prompt**, run `icacls "C:\Program Files\SpaceClarity\Data"` and confirm that Authenticated Users have only `(RX)`, with no right to add a folder. Start SpaceClarity as the account. Confirm that all five files open from `%LOCALAPPDATA%\SpaceClarity` and that the account’s folder under `Data` is gone. Repeat from 0.14.8, but before starting 0.14.9, sign in as the account and run these in **Command Prompt**. In PowerShell, the parentheses would be read as expressions.
+
+  ```bat
+  mkdir "%LOCALAPPDATA%\SpaceClarity"
+  icacls "%LOCALAPPDATA%\SpaceClarity" /inheritance:r /grant:r *S-1-3-4:(OI)(CI)F *S-1-5-18:(OI)(CI)F
+  ```
+
+  Copy `settings.axn2` from the old folder into it and change one value. Start SpaceClarity and confirm that it says some documents remain in your old folder, that it uses the changed setting and that the original settings file stays in the old folder.
 * As a second standard account, try to create a folder in the installation’s `Data` folder from Explorer and confirm that Windows refuses.
 * Exit SpaceClarity and change `theme: "light"` to `theme: "blue"` in `settings.axn2`. Start SpaceClarity and confirm that it reports that the settings could not be read. Run **Scan My PC** and confirm that the automatic report is saved.
 * Choose **Français (Canada)** and open **Reports**. Select two saved reports and choose to remove them. Confirm that the question mark stays on the same line as the last word at every window width.

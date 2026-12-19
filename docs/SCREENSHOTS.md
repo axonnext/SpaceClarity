@@ -136,12 +136,12 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | Protect existing files | Session-only settings |
 | --- | --- |
-| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to the SpaceClarity folder in %LOCALAPPDATA%.](10b-settings-session.png)](10b-settings-session.png) |
+| [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to the SpaceClarity folder, named by its full path.](10b-settings-session.png)](10b-settings-session.png) |
 
 [![Settings indicates that the weekly cache check will retry when the computer is idle.](10c-weekly-delayed.png)](10c-weekly-delayed.png)
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.14.9 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.14.9, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.15.1 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.15.1, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
