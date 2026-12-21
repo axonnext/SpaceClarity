@@ -69,6 +69,19 @@ function Assert-RepairBlocked([string]$Reason) {
         throw "Setup failed to refuse an update with $Reason."
     }
 }
+# Change only the DACL of Setup's existing 64-bit uninstall entry.
+function Open-RegistrationForPermissions {
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $path = $registration.Substring('HKLM:\'.Length)
+        $rights = [Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions'
+        $key = $hive.OpenSubKey($path, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights)
+        if ($null -eq $key) { throw "Missing 64-bit uninstall registration: $registration" }
+        return $key
+    } finally {
+        $hive.Dispose()
+    }
+}
 # Replace only the permissions, never the owner.
 function Set-Dacl([string]$Path, [string]$Sddl) {
     $acl = Get-Acl -LiteralPath $Path
@@ -696,19 +709,43 @@ try {
     # A registration that can't be removed is reported. Setup restores the
     # entry, and the next removal finishes.
     Run-Setup $setupPath
-    $deny = [Security.AccessControl.RegistryAccessRule]::new('Everyone', 'Delete', 'Deny')
-    $acl = Get-Acl -LiteralPath $registration
-    $acl.AddAccessRule($deny)
-    Set-Acl -LiteralPath $registration -AclObject $acl
+    $access = [Security.AccessControl.AccessControlSections]::Access
+    $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+    $deny = [Security.AccessControl.RegistryAccessRule]::new($everyone, 'Delete', 'Deny')
+    $savedDacl = $null
     try {
+        $key = Open-RegistrationForPermissions
+        try {
+            $acl = $key.GetAccessControl($access)
+            $savedDacl = $acl.GetSecurityDescriptorBinaryForm()
+            $acl.AddAccessRule($deny)
+            $key.SetAccessControl($acl)
+            $rules = $key.GetAccessControl($access).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
+            if (!($rules | Where-Object {
+                $_.IdentityReference -eq $everyone -and $_.AccessControlType -eq 'Deny' -and
+                    ($_.RegistryRights -band [Security.AccessControl.RegistryRights]::Delete)
+            })) {
+                throw 'The uninstall registration did not retain the deny-delete rule.'
+            }
+        } finally {
+            # An open handle could delay removal of the key under test.
+            $key.Dispose()
+        }
         Invoke-Uninstaller
         if (!(Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $uninstall)) {
             throw 'An uninstaller that could not remove its registration did not stop after removing the files.'
         }
     } finally {
-        $acl = Get-Acl -LiteralPath $registration
-        $null = $acl.RemoveAccessRule($deny)
-        Set-Acl -LiteralPath $registration -AclObject $acl
+        if ($null -ne $savedDacl) {
+            $key = Open-RegistrationForPermissions
+            try {
+                $original = [Security.AccessControl.RegistrySecurity]::new()
+                $original.SetSecurityDescriptorBinaryForm($savedDacl, $access)
+                $key.SetAccessControl($original)
+            } finally {
+                $key.Dispose()
+            }
+        }
     }
     Run-Setup $setupPath
     # A copy that Windows no longer lists, here because its registration was
