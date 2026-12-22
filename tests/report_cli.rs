@@ -96,8 +96,9 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
     let outside = root.0.join("unauthorised.axn2");
     let reserved = dir.join("settings.axn2");
+    let pending = dir.join("SeTTings.Provisional.axn2");
     let raw = fs::read_to_string(&report).unwrap();
-    for path in [&outside, &reserved, &report] {
+    for path in [&outside, &reserved, &pending, &report] {
         assert!(
             !launch()
                 .arg("--scan-report")
@@ -109,7 +110,7 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
                 .success()
         );
     }
-    assert!(!outside.exists() && !reserved.exists());
+    assert!(!outside.exists() && !reserved.exists() && !pending.exists());
     assert_eq!(raw, fs::read_to_string(&report).unwrap());
     assert!(raw.starts_with("axondoc{\n  document_type: \"spaceclarity/scan-report\"\n"));
     assert!(raw.contains("\n    findings: [\n      {\n        id: "));
