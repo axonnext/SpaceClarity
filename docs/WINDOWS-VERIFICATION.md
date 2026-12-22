@@ -1,4 +1,4 @@
-# SpaceClarity 0.15.1 on Windows
+# SpaceClarity 0.15.3 on Windows
 
 Run the Windows x64 installer on a disposable Windows 10 or 11 system and approve the administrator prompt. Launch SpaceClarity from Start. Run the source-level checks below from a separate checkout of the same version.
 
@@ -52,8 +52,8 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
 ## Check About and offline help
 
-1. Open **About**. Confirm the SpaceClarity name and icon appear only in the window header. Check that the card starts with the version and licence. Confirm **0.15.1** and **GPL-3.0-only** appear together. Look for the red GNU GPLv3 logo below the version. In both themes at 880 × 620 and 1180 × 800, click the left, centre and right of the logo. Confirm that no browser, document or other screen opens. Tab through the controls and confirm the licence text takes focus while the logo does not. Check that `LICENSE` contains the full GNU GPL version 3 text. Check that the Rust logo sits beside **Rust** and the AXON Next logo appears between Rust and the Slint credit. Check for the angular emblem on the left, red and green illuminated circuits and transparent spaces between the letters. The previous dark frame should be absent. At the minimum window size, verify that the banner, the Rust logo and label, the Slint credit and **Open Help** are visible in Light and Dark modes.
-2. Disconnect from the network. Select **GPL-3.0-only** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Return to **About** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.15.1**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
+1. Open **About**. Confirm the SpaceClarity name and icon appear only in the window header. Check that the card starts with the version and licence. Confirm **0.15.3** and **GPL-3.0-only** appear together. Look for the red GNU GPLv3 logo below the version. In both themes at 880 × 620 and 1180 × 800, click the left, centre and right of the logo. Confirm that no browser, document or other screen opens. Tab through the controls and confirm the licence text takes focus while the logo does not. Check that `LICENSE` contains the full GNU GPL version 3 text. Check that the Rust logo sits beside **Rust** and the AXON Next logo appears between Rust and the Slint credit. Check for the angular emblem on the left, red and green illuminated circuits and transparent spaces between the letters. The previous dark frame should be absent. At the minimum window size, verify that the banner, the Rust logo and label, the Slint credit and **Open Help** are visible in Light and Dark modes.
+2. Disconnect from the network. Select **GPL-3.0-only** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Return to **About** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.15.3**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
 
 ## Verify the desktop application
 
@@ -95,7 +95,7 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
     Inspect Home, the scan and cleanup review, Disk Atlas, Reports, all Insights tabs, Settings and About. Check menus, input fields, focus outlines, warnings, disabled controls and graph labels. Repeat the minimum-size and notice checks in dark mode. Open a settings document with a different appearance value as a report and confirm it has no effect on the active preference.
 
-**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.15.1 and confirm it creates no data folder on the Desktop.
+**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.15.3 and confirm it creates no data folder on the Desktop.
 
 Record the app version, Windows build, token status, fixture sizes, expected and observed results, and any exact error. Mark unexercised cases as pending. Restore the VM snapshot after testing.
 
@@ -168,6 +168,43 @@ cp "$tests" verification/SpaceClarity-Windows-Tests.exe
 
 Copy both executables from `verification` to the Windows test account together, and run `Verify-Windows.exe` there from a standard, non-elevated session.
 
+## Additional checks for 0.15.3
+
+Use a disposable Windows 10 or 11 virtual machine with a restore point, and a real PC with a hard disk if you have one. Commands are labelled with the shell they need.
+
+* **Threads.** Open Task Manager, choose **Details**, add the **Threads** column and find `spaceclarity.exe`. Map C: in the Disk Atlas. The number of threads rises while the map is made and falls again afterwards, and the window stays responsive throughout. Map a hard disk: only a few threads are added. Repeat with a program that keeps the processor busy, and on battery power: SpaceClarity uses fewer threads. In PowerShell in the installation folder, run the example under [Command line](../REFERENCE.md#command-line) twice with two new names, without `'--demo'` and with `'--map', 'C:\Windows\Fonts'`. Compare the two reports in Reports: the folders show no change.
+* **The same results.** Scan with 0.15.2 and with this version, one straight after the other. Cleanup lists the same locations and sizes, apart from files that Windows or an app changed in between.
+* **A shortened temporary path.** Create an account with a name longer than eight characters, such as `Alexandria Fox`, and sign in. In **Command Prompt**, `echo %TEMP%` shows a path with `~1`. Scan My PC ends with **Scan Complete** and lists **Temporary Files** once. In PowerShell in the installation folder, the example under [Command line](../REFERENCE.md#command-line) without `'--demo'` saves its report.
+* **A sleeping drive.** Let an external hard disk go to sleep, then open Home and Insights → Make Room. The window opens and stays responsive, and the drive’s free space appears once the disk has started.
+* **A moved temporary folder.** In **PowerShell as administrator**, with the new Setup in the current folder:
+
+  ```powershell
+  $real = New-Item -ItemType Directory "$env:SystemDrive\SC-Temp"
+  $null = New-Item -ItemType Junction "$env:SystemDrive\SC-Link" -Value $real.FullName
+  $env:TEMP = $env:TMP = "$env:SystemDrive\SC-Link"
+  & .\SpaceClarity-0.15.3-Windows-x64-Setup.exe
+  ```
+
+  Setup installs or repairs SpaceClarity, and **Check installed files** finds no differences. Close PowerShell, then delete `SC-Link` and `SC-Temp`.
+* **An interrupted update.** With 0.15.2 installed, start the update in a virtual machine and turn the machine off while Setup shows **Checking SHA-256 digests and applying the verified files…**. Repeat it a few times at different moments. After each restart, run Setup again. It finishes, SpaceClarity starts and `%ProgramFiles%\SpaceClarity` has no `.SpaceClarity-transaction` folder.
+* **A damaged program file.** In **PowerShell as administrator**, in a disposable installation:
+
+  ```powershell
+  [IO.File]::WriteAllBytes("$env:ProgramFiles\SpaceClarity\spaceclarity.exe", [byte[]](1..64))
+  $setup = Start-Process .\SpaceClarity-0.15.3-Windows-x64-Setup.exe '/S' -Wait -PassThru
+  $setup.ExitCode
+  ```
+
+  The exit code is 0 and SpaceClarity starts again.
+* **Small windows.** Start `spaceclarity.exe --demo` and drag the window to its smallest size. In Cleanup and in **Review Cleanup**, the scrollbar stays clear of the cards and the sizes. In the Disk Atlas, choose **Drive Usage**: the scrollbar stays clear of **224.1 GiB** and **222.6 GiB**. In Insights → Apps it stays clear of each size and file count. Choose **Русский**: Cleanup’s three buttons and **Выбрано для очистки** are complete. Choose **Français (Canada)**: the eight tabs in Insights are complete, and in Live Activity a folder with one change reads **1 modifié** and **1 supprimé**.
+
+## Additional checks for 0.15.2
+
+* Upgrade an existing 0.15.1 installation with saved settings, history, a report and a custom language. Confirm the folder is unchanged, the missing desktop shortcut returns and **Open SpaceClarity** starts unchecked. Launch from the desktop as a standard user and verify the saved items.
+* Run the same package again. Verify that **Check installed files** succeeds and leaves installed files unchanged. In a disposable installation, change one byte of the uninstaller without changing its length. Check that verification detects the change. Repair and repeat verification. Repeat with an incorrect file permission and with a missing Help file.
+* Confirm that **Restore shortcuts only** recreates missing links without rewriting program files. Choose **Remove SpaceClarity** and verify personal files survive removal.
+* Try saving a command-line report as `settings.provisional.axn2` and check that the request is refused. Confirm a recovery file with this name never appears in Reports. With several readings in one second, compare the Space Rewind chart and the displayed change.
+
 ## Additional checks for 0.15.1
 
 Use the same disposable virtual machine. Commands are labelled with the shell they need.
@@ -234,7 +271,7 @@ Use a disposable Windows 10 or 11 virtual machine with a restore point. Commands
 * **Incomplete removal.** With SpaceClarity installed and an added language in `Languages`, hold the uninstaller open in **PowerShell**, elevated, with `$held = [IO.File]::Open("$env:ProgramFiles\SpaceClarity\uninstall.exe", 'Open', 'Read', 'Read')`, and uninstall from **Settings → Apps**. The uninstaller names `uninstall.exe` and says to run it again. SpaceClarity is still listed in **Settings → Apps**. Run `$held.Dispose()` and uninstall again: it finishes, and the added language and any old `Data` folder stay without a warning. Next, install again and deny Everyone the right to delete the registration in Registry Editor (`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SpaceClarity`, **Permissions → Advanced → Add**, type Deny, **Delete**). Uninstall: the files go, and the uninstaller says that Windows still lists SpaceClarity. Remove the denial, run Setup, then uninstall: nothing is left.
 * **A copy that Windows no longer lists.** Install SpaceClarity, then delete its entry in Registry Editor (`HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SpaceClarity`). It disappears from **Settings → Apps** while its files stay in `%ProgramFiles%\SpaceClarity`. Start SpaceClarity and run Setup with the same folder: it asks you to exit SpaceClarity first. Exit it, put an empty file named `version.dll` in the program folder and run Setup again: it names `version.dll`, says that only SpaceClarity’s own files, `Data` and `Languages` can remain, and changes nothing. Delete `version.dll` and run Setup again: it finishes, SpaceClarity is back in **Settings → Apps**, every installed file is protected as after a new installation and an added language is unchanged. Uninstall from **Settings → Apps**: the program files go.
 * **One Setup at a time.** With SpaceClarity installed, open Setup and leave it on the first page. Start Setup again, and the uninstaller from Start: each says another Setup or uninstaller is running and closes. Open the uninstaller and leave its confirmation page open, then start Setup: it refuses in the same way. Next, on a PC without SpaceClarity, open this Setup and leave it on the first page. Run the 0.14.9 Setup, which doesn’t take part in this, to the end. Continue the first Setup: before it changes any file, it says SpaceClarity changed while its window was open, and it changes nothing.
-* **Shortcuts.** Before installing, create a desktop shortcut named `SpaceClarity` in the public Desktop folder that opens Notepad. Install with the desktop option ticked: the shortcut still opens Notepad. Uninstall: it’s still there. Delete it, install again, delete Setup’s desktop shortcut and repair: Setup doesn’t bring it back. Point the Start menu **SpaceClarity** shortcut at Notepad and repair: it still opens Notepad, and uninstalling leaves it in place.
+* **Shortcuts.** Install on a clean machine. Confirm the shared desktop shortcut and Start menu entries for SpaceClarity, Help and removal appear automatically. Delete the desktop shortcut, run repair and verify it returns. Repeat with **Restore shortcuts only**. In a second test, point the desktop and Start menu shortcuts at Notepad. Verify Setup leaves these unrelated shortcuts alone during repair and removal.
 * **Names exactly as found.** In a disposable account, put an old installer named `Scan my PC.msi` in Downloads and an old AppData folder named `Scan my PC`. Scan, expand both groups and confirm the confirmation shows `Scan my PC` with a lowercase “my” in every language. Rename a test file to include a right-to-left override, for example with `Rename-Item -LiteralPath setup.msi -NewName "invoice$([char]0x202E)fdp.msi"` in **PowerShell**. Confirm that the review, confirmation and cleanup log show `�` in place of the override character.
 * **Lost access.** Map a disposable folder that contains a subfolder holding a known file. Deny your account access to the subfolder with `icacls <subfolder> /deny "%USERNAME%":(OI)(CI)R` in **Command Prompt**, map again and compare the two reports: neither the subfolder’s parent nor the root shows a change, and other folders keep theirs. Remove the denial with `icacls <subfolder> /remove:d "%USERNAME%"`, map again and compare again. Check that Space Rewind shows no change for these folders either.
 * **Responsiveness.** Save a report of a live map of a drive with hundreds of thousands of folders using **Save Report**. Open it with **Browse Saved Disk Atlas**, note how long **Loading…** lasts, and choose **Cancel** once to confirm that the previous view returns. Then move quickly through many folders and confirm that the window keeps responding. Next, hold the account’s lock while you start a scan, open Space Rewind and change history options:
@@ -249,7 +286,7 @@ Use a disposable Windows 10 or 11 virtual machine with a restore point. Commands
 
 ## Additional checks for 0.14.9
 
-* On a clean Windows 10 or 11 virtual machine, or in Windows Sandbox, without the Visual C++ Redistributable, run Setup. Choose another folder on the directory page, then go back and install to the default folder. Start SpaceClarity, update it with the same installer and uninstall it. Confirm that no step reports a missing DLL.
+* On a clean Windows 10 or 11 virtual machine, or in Windows Sandbox, without the Visual C++ Redistributable, run Setup. Review the program folder and install to the default location. Start and close SpaceClarity, repair it with the same installer and uninstall it. Confirm that no step reports a missing DLL.
 * From a Visual Studio developer prompt, run `dumpbin /dependents` on `spaceclarity.exe` and on the setup helper extracted from Setup. Confirm that neither lists `VCRUNTIME140.dll` or `MSVCP140.dll`.
 * As an administrator, run this in **Command Prompt**:
 

@@ -142,6 +142,6 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.15.1 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.15.1, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.15.3 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.15.3, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
