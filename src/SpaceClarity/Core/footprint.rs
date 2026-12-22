@@ -424,7 +424,7 @@ impl<'a> Plan<'a> {
         if size > 4 * 1024 * 1024
             || self
                 .manifest_bytes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                     left.checked_sub(size)
                 })
                 .is_err()
