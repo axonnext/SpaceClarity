@@ -3,8 +3,10 @@
 //! NSIS passes a fixed operation and the selected path in the environment.
 //! Return a stable status and only a path or session number for localisation.
 
+mod desktop;
 mod guard_policy;
 mod guard_win;
+mod maintenance;
 
 use guard_policy::Role;
 use std::fs::{self, File, OpenOptions};
@@ -36,6 +38,10 @@ enum Reason {
     Unusable = 27,
     Item = 28,
     Protect = 29,
+    Interrupted = 30,
+    Audit = 31,
+    Deployment = 32,
+    Launch = 33,
 }
 
 impl Reason {
@@ -55,6 +61,9 @@ impl From<Reason> for (Reason, String) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+    // The previews and file check never create or change a directory.
+    Preview,
+    Inspect,
     Verify,
     Install,
     Repair,
@@ -169,6 +178,8 @@ fn retained_layout(path: &Path) -> Check<bool> {
         match name.to_str() {
             // A file, link or junction cannot stand in for a retained directory.
             Some("Data" | "Languages") => drop(checked_handle(&item, true)?),
+            // Checked already. Setup clears it before it writes any file.
+            Some(maintenance::TRANSACTION) => {}
             // An uninstaller run in place can't remove itself. Setup replaces
             // it and protects it like every file it installs.
             _ if name.eq_ignore_ascii_case(PROGRAM_FILES[1]) => replaced(&item)?,
@@ -249,6 +260,7 @@ fn repair_layout(path: &Path) -> Check {
         match name.to_str() {
             // Each is checked in full below.
             Some("Data" | "Languages") => drop(checked_handle(&item, true)?),
+            Some(maintenance::TRANSACTION) => {}
             _ if named(&PROGRAM_FILES, &name) => replaced(&item)?,
             _ => kept(&item)?,
         }
@@ -267,6 +279,10 @@ fn repair_languages(path: &Path) -> Check {
         }
     }
     Ok(())
+}
+
+fn interrupted(path: &Path) -> (Reason, String) {
+    Reason::Interrupted.at(&path.join(maintenance::TRANSACTION))
 }
 
 // Every file Setup wrote gets its protected permissions, which are then
@@ -343,12 +359,12 @@ fn check(mode: Mode, raw: &str) -> Check {
     {
         return Err(Reason::Occupied.at(path));
     }
-    if matches!(mode, Mode::Repair | Mode::Remove) {
+    if matches!(mode, Mode::Preview | Mode::Repair | Mode::Remove) {
         guard_win::check_running(&path.join("spaceclarity.exe"))?;
     }
     if !existing {
         match mode {
-            Mode::Remove | Mode::Verify => return Ok(()),
+            Mode::Inspect | Mode::Preview | Mode::Remove | Mode::Verify => return Ok(()),
             Mode::Confirm => return Err(Reason::Protect.at(path)),
             Mode::Install | Mode::Repair => guard_win::create(path, PROGRAM_ACL)?,
         }
@@ -361,16 +377,24 @@ fn check(mode: Mode, raw: &str) -> Check {
         Role::Program
     };
     let _program = directory(path, role)?;
+    // Setup can finish or undo an earlier run that stopped part way. Only a
+    // folder with something else in it stops this one.
+    if mode != Mode::Confirm && maintenance::leftover(path).is_err() {
+        return Err(interrupted(path));
+    }
     let reuse = existing && matches!(mode, Mode::Install | Mode::Verify);
     let earlier = if reuse { retained_layout(path)? } else { false };
     if earlier {
         // Setup is about to replace the earlier copy's program.
         guard_win::check_running(&path.join("spaceclarity.exe"))?;
     }
-    if mode == Mode::Repair {
+    if matches!(mode, Mode::Preview | Mode::Repair) {
         repair_layout(path)?;
     }
-    if matches!(mode, Mode::Verify | Mode::Install | Mode::Repair) {
+    if matches!(
+        mode,
+        Mode::Verify | Mode::Preview | Mode::Install | Mode::Repair
+    ) {
         // Read only. A later check or a failed copy can still leave the
         // earlier version installed.
         check_data(&path.join("Data"), false)?;
@@ -378,7 +402,7 @@ fn check(mode: Mode, raw: &str) -> Check {
     let languages = path.join("Languages");
     if !exists(&languages)? {
         match mode {
-            Mode::Remove | Mode::Verify => return Ok(()),
+            Mode::Inspect | Mode::Preview | Mode::Remove | Mode::Verify => return Ok(()),
             Mode::Confirm => return Err(Reason::Protect.at(&languages)),
             Mode::Install | Mode::Repair => guard_win::create(&languages, PROGRAM_ACL)?,
         }
@@ -387,7 +411,7 @@ fn check(mode: Mode, raw: &str) -> Check {
     if reuse {
         retained_languages(&languages, earlier)?;
     }
-    if mode == Mode::Repair {
+    if matches!(mode, Mode::Preview | Mode::Repair) {
         repair_languages(&languages)?;
     }
     if mode == Mode::Confirm {
@@ -436,7 +460,11 @@ mod tests {
                 root.push(quoted(line)[0].clone());
             } else if line.starts_with("WriteUninstaller ") {
                 let target = quoted(line)[0].clone();
-                root.push(target.trim_start_matches("$INSTDIR\\").to_string());
+                root.push(
+                    target
+                        .trim_start_matches("$PLUGINSDIR\\payload\\")
+                        .to_string(),
+                );
             }
         }
         let sorted = |mut list: Vec<String>| {
@@ -473,12 +501,18 @@ mod tests {
         write(&root.join("uninstall.exe"));
         assert_eq!(retained_layout(&root), Ok(false));
         write(&languages.join("en.axn2"));
-        assert_eq!(retained_languages(&languages, false).unwrap_err().0, Reason::Conflict);
+        assert_eq!(
+            retained_languages(&languages, false).unwrap_err().0,
+            Reason::Conflict
+        );
         // The rest of an earlier copy.
         for name in PROGRAM_FILES {
             write(&root.join(name));
         }
         write(&languages.join(GUIDE));
+        assert_eq!(retained_layout(&root), Ok(true));
+        // What an interrupted Setup left is cleared before anything is written.
+        fs::create_dir_all(root.join(maintenance::TRANSACTION).join("old")).unwrap();
         assert_eq!(retained_layout(&root), Ok(true));
         assert_eq!(retained_languages(&languages, true), Ok(()));
         let stray = root.join("version.dll");
@@ -488,19 +522,69 @@ mod tests {
     }
 }
 
-fn main() {
-    // Keep the build identity in the file.
-    std::hint::black_box(&BUILD_MARK);
-    let mode = match std::env::args().nth(1).as_deref() {
-        Some("Verify") => Mode::Verify,
-        Some("Install") => Mode::Install,
-        Some("Repair") => Mode::Repair,
-        Some("Remove") => Mode::Remove,
-        Some("Confirm") => Mode::Confirm,
+// Pass only status codes, counts and names from the fixed resource list to
+// the localised wizard. The staging directory is relative to this helper,
+// never supplied by the command line or an inherited environment variable.
+fn run() -> Check {
+    let raw = std::env::var("SPACECLARITY_SETUP_DEST").unwrap_or_default();
+    let path = Path::new(&raw);
+    let manifest = std::env::var("SPACECLARITY_HASHES").unwrap_or_default();
+    let op = std::env::args().nth(1).unwrap_or_default();
+    let mode = match op.as_str() {
+        "Verify" => Mode::Verify,
+        "Preview" => Mode::Preview,
+        "Install" => Mode::Install,
+        "Repair" => Mode::Repair,
+        "Remove" => Mode::Remove,
+        "Confirm" => Mode::Confirm,
+        "Audit" | "Open" => {
+            check(Mode::Inspect, &raw)?;
+            let source = std::env::current_exe()
+                .map_err(|_| Reason::Audit)?
+                .with_file_name("payload");
+            let report = maintenance::audit(path, &source, &manifest, |file, name| {
+                guard_win::permissions(file, name, Role::Installed).is_ok()
+            })
+            .map_err(|_| Reason::Audit)?;
+            if op == "Open" {
+                if !report.starts_with("14|0|0|0|") {
+                    return Err(Reason::Audit.into());
+                }
+                desktop::open(path).map_err(|_| Reason::Launch)?;
+            } else {
+                print!("{report}");
+            }
+            return Ok(());
+        }
+        "Deploy" | "Replace" => {
+            let source = std::env::current_exe()
+                .map_err(|_| Reason::Deployment)?
+                .with_file_name("payload");
+            let preflight = if op == "Deploy" {
+                Mode::Install
+            } else {
+                Mode::Repair
+            };
+            check(preflight, &raw)?;
+            maintenance::recover(path).map_err(|_| interrupted(path))?;
+            let report =
+                maintenance::deploy(path, &source, &manifest).map_err(|_| Reason::Deployment)?;
+            print!("{report}");
+            return Ok(());
+        }
+        // The person has confirmed the removal.
+        "Discard" => {
+            check(Mode::Remove, &raw)?;
+            return maintenance::discard(path).map_err(|_| interrupted(path));
+        }
         _ => std::process::exit(1),
     };
-    let path = std::env::var("SPACECLARITY_SETUP_DEST").unwrap_or_default();
-    if let Err((reason, detail)) = check(mode, &path) {
+    check(mode, &raw)
+}
+
+fn main() {
+    std::hint::black_box(&BUILD_MARK);
+    if let Err((reason, detail)) = run() {
         if !detail.is_empty() {
             // nsExec recognises UTF-16 output. Session identifiers contain
             // only ASCII digits, even when a single digit long.

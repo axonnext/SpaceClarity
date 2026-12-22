@@ -155,6 +155,10 @@ const PASSED_ON: u8 = 0x03;
 const INHERIT_ONLY: u8 = 0x08;
 
 pub fn permitted(mut entries: &[u8], count: u16, role: Role, protected: bool) -> bool {
+    // Setup protects each installed file from a later change to its parent.
+    if role == Role::Installed && !protected {
+        return false;
+    }
     let data = matches!(role, Role::Data | Role::LockedData);
     // The protected Data ACL has exactly three explicit ACEs, in any order.
     if data && (!protected || count != 3) {
@@ -336,6 +340,19 @@ mod tests {
                 .map(|role| permitted(&allow(0, mask, &[32, 545]), 1, role, false));
             assert_eq!(actual, expected, "mask {mask:x}");
         }
+    }
+
+    #[test]
+    fn installed_files_cannot_rely_on_inherited_permissions() {
+        let (acl, count) = list(&[
+            allow(0, 0x1f01ff, &[18]),
+            allow(0, 0x1f01ff, &[32, 544]),
+            allow(0, 0x1200a9, &[32, 545]),
+            ace(0, 0, 0x20000, 3, &[4]),
+        ]);
+        assert!(permitted(&acl, count, Role::Installed, true));
+        assert!(!permitted(&acl, count, Role::Installed, false));
+        assert!(permitted(&acl, count, Role::Kept, false));
     }
 
     #[test]

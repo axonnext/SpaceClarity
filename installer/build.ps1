@@ -122,7 +122,26 @@ try {
     Assert-StaticRuntime $SetupGuard
     Assert-HelperBuild $SetupGuard
     $guardPath = (Get-Item -LiteralPath $SetupGuard).FullName
+    # Use the same order as the embedded manifest, including when a signed
+    # executable is supplied by the release job.
+    $definition = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SpaceClarity.nsi') -Raw
+    $entries = [regex]::Matches($definition, '(?m)^  !insertmacro \$\{action\} "(\.|Languages)" "([^"\\/]+)"\r?$')
+    if ($entries.Count -ne 12) { throw 'The setup file list has changed. Check the verification manifest.' }
+    $packageFiles = @($exe.FullName) + @(foreach ($item in $entries) {
+        Join-Path $resources.FullName $item.Groups[1].Value $item.Groups[2].Value
+    })
+    [long]$bytes = 0
+    $digests = foreach ($packageFile in $packageFiles) {
+        $part = Get-Item -LiteralPath $packageFile
+        if ($part.PSIsContainer -or !$part.Length -or ($part.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Invalid setup input $packageFile"
+        }
+        $bytes += $part.Length
+        (Get-FileHash -LiteralPath $packageFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $hashes = $digests -join ';'
     $options = @(
+        "/DPAYLOAD_HASHES=$hashes", "/DPAYLOAD_BYTES=$bytes",
         '/V3', '/WX', "/DAPP_VERSION=$version", "/DAPP_EXE=$($exe.FullName)", "/DSETUP_GUARD=$guardPath",
         "/DRESOURCE_DIR=$($resources.FullName)", "/DOUTPUT_FILE=$temp"
     )
