@@ -56,7 +56,10 @@ fn report(path: PathBuf, map: Option<PathBuf>, demo_mode: bool) -> Result<(), St
             demo::map_for(&root).ok_or_else(|| "The demo has two drives, C: and D:.".to_owned())?,
         ),
         (true, None) => Some(demo::map()),
-        (_, Some(root)) => Some(spacemap::scan(&root, &stop).map_err(|e| e.to_string())?),
+        // %TEMP% in a command can be the folder's short form.
+        (_, Some(root)) => Some(
+            spacemap::scan(&platform::long_path(&root), &stop).map_err(|e| e.to_string())?,
+        ),
         (false, None) => {
             Some(spacemap::scan(&platform::system_drive(), &stop).map_err(|e| e.to_string())?)
         }
@@ -230,7 +233,8 @@ fn comparison_notice(
         }
         (Some(a), Some(b)) if !storage::comparable_maps(a, b) => Err(format!(
             "Choose two maps of the same location. The reports cover {} and {}.",
-            a.root, b.root
+            spacemap::safe_display(&a.root),
+            spacemap::safe_display(&b.root)
         )),
         (Some(a), Some(b)) => Ok(match storage::comparison_uncertainty(a, b) {
             storage::Uncertainty::None => None,
@@ -298,6 +302,12 @@ fn cli_distinguishes_incompatible_and_partial_maps_from_identical_scans() {
     assert!(excluded.contains("could not be read") && !excluded.contains("earlier version"));
     b.space_map.as_mut().unwrap().truncated = true;
     assert!(comparison_notice(&a, &b).is_err());
+    let map = b.space_map.as_mut().unwrap();
+    map.truncated = false;
+    map.root = "D:\\temp\u{202e}x\n".into();
+    let message = comparison_notice(&a, &b).unwrap_err();
+    assert!(message.contains('\u{fffd}'));
+    assert!(!message.contains(['\n', '\u{202e}']));
     b.space_map = None;
     assert!(comparison_notice(&a, &b).is_err());
     assert!(comparison_notice(&b, &a).is_err());
@@ -341,7 +351,11 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
                 eprintln!("{warning}");
             }
             for diff in storage::compare(&older, &newer) {
-                println!("{:+} bytes  {}", diff.delta, diff.path);
+                println!(
+                    "{:+} bytes  {}",
+                    diff.delta,
+                    spacemap::safe_display(&diff.path)
+                );
             }
             Ok(())
         }

@@ -13,6 +13,7 @@ pub(crate) mod planner;
 pub(crate) mod platform;
 pub(crate) mod spacemap;
 pub(crate) mod storage;
+pub(crate) mod threads;
 
 pub(crate) fn now() -> u64 {
     SystemTime::now()

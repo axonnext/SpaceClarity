@@ -1,6 +1,11 @@
 //! A failed recycle is never permission to delete. The one exception requires
 //! a distinct Shell size-limit result and the user's consent for that item.
 use super::*;
+use crate::Core::{
+    spacemap::walk::{self, Begin, Folder, Opened, Parts, Survey},
+    threads::{Lanes, Plan},
+};
+use std::sync::atomic::AtomicUsize;
 
 pub(super) type Verify = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -51,6 +56,94 @@ pub(super) fn download(
     Ok(destination)
 }
 
+/// Compares a folder with its review. The regular inventory reader permits
+/// sharing. Each child is probed using recycle access as well, to reject
+/// locked files and active writers.
+struct Recheck<'a> {
+    path: &'a Path,
+    mode: Walk<'a>,
+    /// The Shell is about to move the folder and may hold it open.
+    shell: bool,
+    reviewed: HashMap<&'a Path, &'a Stamp>,
+    same: AtomicUsize,
+    cancel: &'a AtomicBool,
+}
+
+impl Recheck<'_> {
+    fn same(&self, path: &Path, stamp: &Stamp) -> bool {
+        let same = self.reviewed.get(path) == Some(&stamp)
+            && open(path, Access::Recycle).is_ok_and(|(_, current)| current == *stamp);
+        self.same.fetch_add(usize::from(same), Ordering::Relaxed);
+        same
+    }
+}
+
+impl Survey for Recheck<'_> {
+    type Tree = ();
+    type Place = ();
+    type Found = ();
+    type Output = bool;
+
+    fn begin(&self, _: usize) -> Begin<Self> {
+        let frame = if self.shell {
+            Frame::open_recycle_root(self.path)
+        } else {
+            Frame::open(self.path, None)
+        };
+        match frame {
+            Ok(root) => Begin::Walk {
+                tree: (),
+                root,
+                place: (),
+                found: (),
+            },
+            Err(_) => Begin::Done(false),
+        }
+    }
+
+    fn open(&self, _: &(), path: &Path, expected: Option<u64>, _: &()) -> Opened<()> {
+        match self.mode.folder(path, expected, None) {
+            Some((frame, stamp)) if self.same(path, &stamp) => Opened::Folder(frame, ()),
+            _ => Opened::Lost(changed()),
+        }
+    }
+
+    fn list(
+        &self,
+        _: &(),
+        folder: &mut Folder<'_, Self>,
+        _: &(),
+        _: &mut (),
+    ) -> io::Result<()> {
+        loop {
+            folder.go_on()?;
+            match folder.next()? {
+                None => return Ok(()),
+                Some(ScanEntry::Skipped) => return Err(changed()),
+                Some(ScanEntry::Directory(path, expected)) => folder.enter(path, expected, ()),
+                Some(file) => folder.check(file),
+            }
+        }
+    }
+
+    fn files(&self, _: &(), files: Vec<ScanEntry>) -> io::Result<()> {
+        for file in files {
+            let same = !stopped(self.cancel)
+                && self.mode.file(&file, None).is_some_and(|(_handle, stamp)| {
+                    matches!(&file, ScanEntry::File(path, ..) if self.same(path, &stamp))
+                });
+            if !same {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&self, _: usize, _: &(), found: io::Result<Parts<()>>) -> bool {
+        found.is_ok() && self.same.load(Ordering::Relaxed) == self.reviewed.len()
+    }
+}
+
 /// Check the entire reviewed namespace, including empty directories. A
 /// matching total, directory timestamp or file identity alone is insufficient.
 fn unchanged(review: &Review, cancel: &AtomicBool, shell: bool) -> bool {
@@ -70,37 +163,27 @@ fn unchanged(review: &Review, cancel: &AtomicBool, shell: bool) -> bool {
     if stopped(cancel) || !reviewed.leftover_target() || !root_matches() {
         return false;
     }
-    let frame = if shell {
-        Frame::open_recycle_root(path)
-    } else {
-        Frame::open(path, 0, None)
+    let recheck = Recheck {
+        path,
+        mode: Walk::Leftover(protected, reviewed.min_age_days),
+        shell,
+        reviewed: entries
+            .iter()
+            .chain(dirs)
+            .map(|e| (e.path.as_path(), &e.stamp))
+            .collect(),
+        same: AtomicUsize::new(0),
+        cancel,
     };
-    let Ok(frame) = frame else { return false };
-    let mut pending: HashMap<_, _> = entries
-        .iter()
-        .chain(dirs)
-        .map(|e| (e.path.as_path(), &e.stamp))
-        .collect();
-    if pending.len() != entries.len() + dirs.len() || entries.is_empty() {
+    if recheck.reviewed.len() != entries.len() + dirs.len() || entries.is_empty() {
         return false;
     }
-    // The regular inventory reader permits sharing. Probe each child using
-    // recycle access as well to reject locked files and active writers.
-    let result = walk(
-        frame,
-        Walk::Leftover(protected, reviewed.min_age_days),
-        cancel,
-        None,
-        |path, stamp, _| {
-            if pending.remove(path.as_path()) != Some(&stamp)
-                || !open(&path, Access::Recycle).is_ok_and(|(_, current)| current == stamp)
-            {
-                return None;
-            }
-            Some(())
-        },
-    );
-    result.is_some() && pending.is_empty() && root_matches() && !stopped(cancel)
+    let mut lanes = Lanes::default();
+    let lane = lanes.drive(path);
+    let same = walk::walk(&recheck, Plan::new(lanes.media), &[lane], cancel, |next| {
+        next() == Some(true)
+    });
+    same && root_matches() && !stopped(cancel)
 }
 
 /// Caller holds the root's parent chain for the entire operation. Only the

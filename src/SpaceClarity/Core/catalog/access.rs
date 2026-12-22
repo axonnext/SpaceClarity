@@ -22,8 +22,35 @@ fn same_desktop(full: &Identity, linked: &Identity, desktop: &Identity) -> bool 
         && linked == desktop
 }
 
+/// The access a thread works with, for the threads that help it. Windows
+/// gives a new thread the program's own access, never its creator's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadAccess {
+    Program,
+    /// The desktop account's limited access, inside `with_user_access`.
+    User,
+    /// Something else that another thread can't take over.
+    Other,
+}
+
+impl ThreadAccess {
+    /// Run with this access on another thread, or not at all.
+    pub(crate) fn enter<T>(self, run: impl FnOnce() -> T) -> io::Result<T> {
+        match self {
+            Self::Program => Ok(run()),
+            Self::User => with_user_access(run),
+            Self::Other => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+}
+
 #[cfg(windows)]
-pub(crate) use native::{user_access_active, with_user_access};
+pub(crate) use native::{thread_access, user_access_active, with_user_access};
+
+#[cfg(not(windows))]
+pub(crate) fn thread_access() -> ThreadAccess {
+    ThreadAccess::Program
+}
 
 #[cfg(not(windows))]
 pub(crate) fn user_access_active() -> bool {
@@ -257,6 +284,14 @@ mod native {
             }),
             Ok(None) => !crate::Core::platform::standard_session_blocked(),
             Err(_) => false,
+        }
+    }
+
+    pub(crate) fn thread_access() -> ThreadAccess {
+        match thread_token() {
+            Ok(None) => ThreadAccess::Program,
+            Ok(Some(_)) if user_access_active() => ThreadAccess::User,
+            _ => ThreadAccess::Other,
         }
     }
 

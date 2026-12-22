@@ -4,6 +4,7 @@ use crate::Core::{
     format_bytes,
     spacemap::safe_display,
     storage::Change,
+    threads,
 };
 use slint::{ModelExt, ModelRc, VecModel};
 use std::sync::Arc;
@@ -35,41 +36,55 @@ pub(super) fn leaf(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// Rows searched by one thread at a time. A shorter list is searched at once.
+const BATCH: usize = 4096;
+
+/// The positions of the rows that match, in the order of the list.
+fn matching<T: Sync>(rows: &[T], matches: impl Fn(&T) -> bool + Sync) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let Ok(()) = threads::batches(
+        rows,
+        BATCH,
+        |rows| {
+            let kept = rows.iter().enumerate().filter(|(_, row)| matches(row));
+            (rows.len(), kept.map(|(i, _)| i).collect::<Vec<_>>())
+        },
+        |(count, kept)| {
+            found.extend(kept.into_iter().map(|i| start + i));
+            start += count;
+            Ok::<_, std::convert::Infallible>(())
+        },
+    );
+    found
+}
+
 pub(super) fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
     let matches = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
     match tab {
         Tab::Candidates => {
-            let mut rows: Vec<_> = report
-                .findings
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| {
-                    matches(&r.path)
-                        || matches(&label(&r.label, &r.group))
-                        || matches(&t(&r.group))
-                })
-                .map(|(i, _)| i)
-                .collect();
-            rows.sort_unstable_by_key(|&i| (std::cmp::Reverse(report.findings[i].bytes), i));
+            let mut rows = matching(&report.findings, |r| {
+                matches(&r.path) || matches(&label(&r.label, &r.group)) || matches(&t(&r.group))
+            });
+            threads::sort(&mut rows, |a, b| {
+                let size = |i: usize| report.findings[i].bytes;
+                size(*b).cmp(&size(*a)).then(a.cmp(b))
+            });
             rows
         }
         Tab::Folders => {
             let Some(map) = &report.space_map else {
                 return Vec::new();
             };
-            let mut rows: Vec<_> = map
-                .folders
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| matches(&r.path))
-                .map(|(i, _)| i)
-                .collect();
-            rows.sort_unstable_by(|&a, &b| {
-                map.folders[b]
+            let mut rows = matching(&map.folders, |r| matches(&r.path));
+            threads::sort(&mut rows, |&a, &b| {
+                let (first, second) = (&map.folders[a], &map.folders[b]);
+                second
                     .bytes
-                    .cmp(&map.folders[a].bytes)
-                    .then_with(|| map.folders[a].path.cmp(&map.folders[b].path))
+                    .cmp(&first.bytes)
+                    .then_with(|| first.path.cmp(&second.path))
+                    .then(a.cmp(&b))
             });
             rows
         }
@@ -77,22 +92,13 @@ pub(super) fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str
             let Some(map) = &report.space_map else {
                 return Vec::new();
             };
-            let mut rows: Vec<_> = map
-                .largest
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| matches(&r.path))
-                .map(|(i, _)| i)
-                .collect();
-            rows.sort_unstable_by_key(|&i| (std::cmp::Reverse(map.largest[i].bytes), i));
+            let mut rows = matching(&map.largest, |r| matches(&r.path));
+            threads::sort(&mut rows, |&a, &b| {
+                map.largest[b].bytes.cmp(&map.largest[a].bytes).then(a.cmp(&b))
+            });
             rows
         }
-        Tab::Changes => changes
-            .iter()
-            .enumerate()
-            .filter(|(_, change)| matches(&change.path))
-            .map(|(i, _)| i)
-            .collect(),
+        Tab::Changes => matching(changes, |change| matches(&change.path)),
     }
 }
 

@@ -98,7 +98,7 @@ component CleanupEntry inherits Rectangle {
     }
     frame := Rectangle {
         x: root.heading ? 0px : 37px; y: 0px;
-        width: parent.width - self.x - 4px;
+        width: parent.width - self.x;
         height: root.heading ? 60px : 64px;
         background: row-touch.has-hover ? (Ui.dark ? Ui.soft : #f0f8f5) : Ui.surface;
         border-color: keyboard.has-focus || (root.heading && root.entry.expanded) ? (Ui.dark ? Ui.teal : #86bdb4) : Ui.line;
@@ -222,16 +222,23 @@ export component CleanupPage inherits Rectangle {
         }
     }
     list := ListView {
+        // The scrollbar goes in the page margin, beside the cards.
+        x: 0px; width: parent.width + 14px;
         y: 0px; height: parent.height - footer.height - 8px;
         content-y <=> CleanupData.offset;
         for row in CleanupData.rows : CleanupEntry {
-            width: list.visible-width;
+            width: list.visible-width - 14px;
             entry: row;
         }
     }
     footer := Card {
+        // Three long labels share the padding that fits in a small window.
+        private property <bool> roomy: self.width >= 68px + caption.preferred-width + storage.preferred-width
+            + max(164px, rescan.preferred-width) + max(212px, review.preferred-width);
+        private property <length> pad: clamp((self.width - 68px - caption.preferred-width
+            - storage.label-width - rescan.label-width - review.label-width) / 3, 20px, 40px);
         y: parent.height - self.height; height: 70px;
-        LabelText {
+        caption := LabelText {
             x: 20px; y: 9px; height: 20px; width: storage.x - 30px;
             text: root.pending ? Ui.tr("Enabling hibernation…") : Ui.tr("Selected to clean"); color: Ui.muted; font-size: 13px;
         }
@@ -241,19 +248,21 @@ export component CleanupPage inherits Rectangle {
         }
         storage := Btn {
             x: rescan.x - self.width - 12px;
-            width: min(self.preferred-width, rescan.x - 170px);
+            width: footer.roomy ? self.preferred-width : self.label-width + footer.pad;
             text: Ui.tr("Review in Windows Storage");
             enabled: !CleanupData.demo && !root.pending && !CleanupData.confirming;
             clicked => { CleanupData.review-storage(); }
         }
         rescan := Btn {
-            x: review.x - self.width - 12px; width: 164px;
+            x: review.x - self.width - 12px;
+            width: footer.roomy ? max(164px, self.preferred-width) : self.label-width + footer.pad;
             text: Ui.tr("Scan again");
             enabled: !root.pending && !CleanupData.confirming;
             clicked => { CleanupData.rescan(); }
         }
         review := Btn {
-            x: parent.width - self.width - 14px; width: 212px;
+            x: parent.width - self.width - 14px;
+            width: footer.roomy ? max(212px, self.preferred-width) : self.label-width + footer.pad;
             primary: true; text: Ui.tr("Review cleanup");
             enabled: !root.pending && !CleanupData.bin-loading && CleanupData.selected-count > 0 && !CleanupData.confirming;
             clicked => { CleanupData.review-selection(); }
@@ -292,7 +301,7 @@ export component CleanupConfirm inherits FocusScope {
         items := ListView {
             x: 24px; y: 88px; width: parent.width - 48px; height: parent.height - 216px - root.warnings-height;
             for row in CleanupData.review : Rectangle {
-                width: items.visible-width; height: 54px;
+                width: items.visible-width - (items.content-height > items.visible-height ? 14px : 0px); height: 54px;
                 LabelText {
                     x: 0px; y: 5px; width: parent.width - 350px; height: 23px;
                     text: row.title; font-weight: 600;

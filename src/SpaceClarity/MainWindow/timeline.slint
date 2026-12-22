@@ -1,10 +1,12 @@
 import { ComboBox, ListView, TextEdit } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText } from "../Controls/common.slint";
 
 export struct TimelinePoint { level: float, loss: bool, reading: int, caption: string }
 export struct TimelineRow {
     label: string, detail: string, value: string, note: string,
     path: string, scope: string, fraction: float, warm: bool,
+    // Used only to match recorded observations. Display the sanitised detail.
+    lookup-path: string,
 }
 export global TimelineData {
     in-out property <[string]> drives;
@@ -74,10 +76,10 @@ component ChangeChart inherits Rectangle {
     private property <length> plot-w: max(1px,self.width - self.axis);
     private property <length> step: self.plot-w / max(1, TimelineData.points.length);
 
-    if root.height >= 105px : LabelText {
+    if root.height >= 105px : FittedText {
         x: 0; y: 0; height: 18px; width: parent.width;
         text: Ui.tr("Change since baseline") + "  ·  " + TimelineData.baseline;
-        color: #cae4df; font-size: 12px; font-weight: 600;
+        ink: #cae4df; font-size: 12px; font-weight: 600;
     }
     if root.height >= 68px : HorizontalLayout {
         x: 0; y: root.inset - 29px; height: 17px; spacing: 6px;
@@ -242,13 +244,14 @@ component HistoryList inherits Card {
         x: 18px; y: 13px; width: parent.width - 36px; height: 26px;
         text: TimelineData.summary; font-weight: 700; font-size: 17px;
     }
-    LabelText {
-        x: 18px; y: 40px; width: parent.width - 36px; height: 39px; font-size: 12px;
+    footnote := LabelText {
+        // A longer translation moves the list down instead of losing a line.
+        x: 18px; y: 40px; width: parent.width - 36px; height: max(39px, self.preferred-height); font-size: 12px;
         text: TimelineData.footnote; color: Ui.muted; wrap: word-wrap;
     }
-    Rectangle { y: 84px; x: 18px; width: parent.width - 36px; height: 1px; background: Ui.line; }
+    rule := Rectangle { y: footnote.y + footnote.height + 5px; x: 18px; width: parent.width - 36px; height: 1px; background: Ui.line; }
     records := ListView {
-        x: 9px; y: 89px; width: parent.width - 18px; height: parent.height - self.y - 10px;
+        x: 9px; y: rule.y + 5px; width: parent.width - 18px; height: parent.height - self.y - 10px;
         horizontal-scrollbar-policy: always-off;
         for row[i] in root.model : Rectangle {
             width: records.visible-width - 12px; height: root.row-height;
@@ -278,7 +281,7 @@ component HistoryList inherits Card {
         }
     }
     if root.model.length == 0 : LabelText {
-        x: 28px; y: 93px; height: parent.height - 110px; width: parent.width - 56px;
+        x: 28px; y: rule.y + 9px; height: parent.height - self.y - 17px; width: parent.width - 56px;
         horizontal-alignment: center; wrap: word-wrap; text: TimelineData.empty; color: Ui.muted;
     }
     if root.index >= 0 && root.index < root.model.length : FocusScope {

@@ -5,6 +5,7 @@ use crate::Core::{
     localise::t,
     spacemap::safe_display,
     storage::{self, Report},
+    threads,
 };
 use serde_axon::Value;
 use std::{
@@ -332,17 +333,21 @@ impl Builder {
     }
 }
 
-/// Write a document as plain text, a row at a time.
+/// Write a document as plain text, a part at a time.
 pub(crate) fn write_other(doc: &Document, out: &mut dyn Write) -> io::Result<()> {
     write!(out, "{}\n\n", doc.title)?;
-    for row in 0..doc.len() {
-        writeln!(out, "{}", doc.label(row))?;
+    let rows: Vec<_> = (0..doc.len()).collect();
+    write_rows(out, &rows, |&row| {
+        let mut text = doc.label(row);
+        text.push('\n');
         for line in doc.text(row).split('\n') {
-            writeln!(out, "    {line}")?;
+            text.push_str("    ");
+            text.push_str(line);
+            text.push('\n');
         }
-        out.write_all(b"\n")?;
-    }
-    Ok(())
+        text.push('\n');
+        text
+    })
 }
 
 #[cfg(test)]
@@ -381,8 +386,22 @@ pub(crate) fn has_cleanup(report: &Report) -> bool {
     !report.findings.is_empty() || report.space_map.is_none()
 }
 
-/// Write a scan report as plain text, a row at a time. A large drive may
-/// have millions of rows, so nothing is collected in memory first.
+/// Put rows into words on several threads and write them in order.
+fn write_rows<T: Sync>(
+    out: &mut dyn Write,
+    rows: &[T],
+    text: impl Fn(&T) -> String + Sync,
+) -> io::Result<()> {
+    threads::batches(
+        rows,
+        512,
+        |rows| rows.iter().map(&text).collect::<String>(),
+        |text| out.write_all(text.as_bytes()),
+    )
+}
+
+/// Write a scan report as plain text, a part at a time. A large drive may
+/// have millions of rows, so they are never all in memory at once.
 pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<()> {
     write!(
         out,
@@ -448,26 +467,28 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
         writeln!(out, "\n{}", t("Folder tree"))?;
         // Component order keeps descendants together on any host, including
         // when opening a Windows drive snapshot from a different computer.
-        let mut folders = map.folders.iter().collect::<Vec<_>>();
-        folders.sort_by(|a, b| a.path.split(['\\', '/']).cmp(b.path.split(['\\', '/'])));
+        let mut folders = map.folders.iter().enumerate().collect::<Vec<_>>();
+        threads::sort(&mut folders, |(i, a), (j, b)| {
+            let parts = a.path.split(['\\', '/']).cmp(b.path.split(['\\', '/']));
+            parts.then(i.cmp(j))
+        });
         let depth = |path: &str| {
             path.trim_end_matches(['\\', '/'])
                 .split(['\\', '/'])
                 .count()
         };
         let root_depth = depth(&map.root);
-        for f in folders {
+        let recorded = t("Recorded files");
+        write_rows(out, &folders, |(_, f)| {
             let indent = depth(&f.path).saturating_sub(root_depth).min(32);
-            writeln!(
-                out,
-                "{}{}    {}    {}  {}",
+            format!(
+                "{}{}    {}    {recorded}  {}\n",
                 "  ".repeat(indent),
                 safe_display(&f.path),
                 format_bytes(f.bytes),
-                t("Recorded files"),
                 f.files
-            )?;
-        }
+            )
+        })?;
         for (label, files) in [
             ("Largest files", &map.largest),
             ("System files", &map.system_files),
@@ -476,17 +497,18 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
                 continue;
             }
             writeln!(out, "\n{}", t(label))?;
-            let mut order = files.iter().collect::<Vec<_>>();
-            order.sort_by_key(|row| std::cmp::Reverse(row.bytes));
-            for f in order {
-                writeln!(
-                    out,
-                    "{}    {}  ({} B)",
+            let mut order = files.iter().enumerate().collect::<Vec<_>>();
+            threads::sort(&mut order, |(i, a), (j, b)| {
+                b.bytes.cmp(&a.bytes).then(i.cmp(j))
+            });
+            write_rows(out, &order, |(_, f)| {
+                format!(
+                    "{}    {}  ({} B)\n",
                     safe_display(&f.path),
                     format_bytes(f.bytes),
                     f.bytes
-                )?;
-                }
+                )
+            })?;
         }
         for note in map.saved_notes() {
             writeln!(

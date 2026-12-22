@@ -10,6 +10,7 @@ use crate::Core::{
     platform,
     spacemap::{self, BigFile, MapNote, SpaceMap},
     storage::{self, Report},
+    threads as workers,
 };
 use slint::{ComponentHandle, Model, ModelRc, ModelTracker, SharedString, VecModel};
 use std::{
@@ -25,6 +26,9 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
+
+/// Files matched with their folders by one thread at a time.
+const BATCH: usize = 4096;
 
 struct Listing {
     stop: Arc<AtomicBool>,
@@ -1048,20 +1052,27 @@ impl FolderIndex {
         // spelling of either path cannot move it elsewhere.
         let slots = rows.len() + 1;
         let mut starts = vec![0; slots + 1];
-        let owners: Vec<usize> = map
-            .largest
-            .iter()
-            .map(|file| {
-                let owner = parent_of(&file.path)
-                    .and_then(|dir| lookup.get(folder_key(dir).as_ref()))
-                    .copied()
-                    .unwrap_or(usize::MAX);
-                if owner != usize::MAX {
-                    starts[owner + 1] += 1;
+        let mut owners = Vec::with_capacity(map.largest.len());
+        let owner = |file: &BigFile| {
+            parent_of(&file.path)
+                .and_then(|dir| lookup.get(folder_key(dir).as_ref()))
+                .copied()
+                .unwrap_or(usize::MAX)
+        };
+        let Ok(()) = workers::batches(
+            &map.largest,
+            BATCH,
+            |files| files.iter().map(owner).collect::<Vec<_>>(),
+            |found| {
+                for owner in found {
+                    if owner != usize::MAX {
+                        starts[owner + 1] += 1;
+                    }
+                    owners.push(owner);
                 }
-                owner
-            })
-            .collect();
+                Ok::<_, std::convert::Infallible>(())
+            },
+        );
         drop(lookup);
         for i in 0..slots {
             starts[i + 1] += starts[i];
@@ -1076,17 +1087,22 @@ impl FolderIndex {
         }
         drop(next);
         for i in 0..slots {
-            files[starts[i]..starts[i + 1]].sort_unstable_by(|&a, &b| {
-                let (a, b) = (&map.largest[a], &map.largest[b]);
-                b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path))
+            workers::sort(&mut files[starts[i]..starts[i + 1]], |&a, &b| {
+                let (first, second) = (&map.largest[a], &map.largest[b]);
+                second
+                    .bytes
+                    .cmp(&first.bytes)
+                    .then_with(|| first.path.cmp(&second.path))
+                    .then(a.cmp(&b))
             });
         }
         for siblings in &mut children {
-            siblings.sort_unstable_by(|&a, &b| {
+            workers::sort(siblings, |&a, &b| {
                 rows[b]
                     .bytes
                     .cmp(&rows[a].bytes)
                     .then_with(|| rows[a].path.cmp(&rows[b].path))
+                    .then(a.cmp(&b))
             });
         }
         Self {

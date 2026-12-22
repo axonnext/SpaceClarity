@@ -2,11 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 #[cfg(not(windows))]
 use std::fs::{Metadata, ReadDir};
+pub(crate) mod walk;
 #[cfg(windows)]
 mod win;
+use crate::Core::threads::{self, Lanes, Plan};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use walk::{Begin, Folder as OpenFolder, Opened, Parts, Step, Survey};
 #[cfg(windows)]
 pub(crate) use win::verify_read_path;
 
@@ -38,6 +41,19 @@ pub struct Coverage {
     pub cloud: u64,
     pub other: u64,
     pub compacted: u64,
+}
+
+impl Coverage {
+    fn add(&mut self, more: &Self) {
+        self.links += more.links;
+        self.metadata += more.metadata;
+        self.denied += more.denied;
+        self.busy += more.busy;
+        self.changed += more.changed;
+        self.cloud += more.cloud;
+        self.other += more.other;
+        self.compacted += more.compacted;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -498,6 +514,10 @@ fn unix_identity(meta: &Metadata) -> (u64, u64) {
 }
 
 impl DirGuard {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         Self::open_with(path, Access::Strict)
     }
@@ -610,14 +630,18 @@ pub(crate) enum Entry {
     File(PathBuf, u64, (u64, u64), u64),
 }
 
-pub(crate) struct Frame {
-    row: usize,
-    grouped: bool,
-    pub(crate) guard: DirGuard,
+/// Reads a folder's entries from its own open handle.
+pub(crate) struct Listing {
     #[cfg(windows)]
     entries: win::Cursor,
     #[cfg(not(windows))]
     entries: ReadDir,
+}
+
+/// An open folder and the entries still to be read from it.
+pub(crate) struct Frame {
+    pub(crate) guard: DirGuard,
+    entries: Listing,
 }
 
 pub(crate) fn inventory_error(e: &io::Error) -> &'static str {
@@ -628,27 +652,24 @@ pub(crate) fn inventory_error(e: &io::Error) -> &'static str {
     }
 }
 
-impl Frame {
-    pub(crate) fn path(&self) -> &Path {
-        &self.guard.path
-    }
-
+impl Listing {
     /// Unlike next(), retain the location of exclusions. Only ordinary
     /// directory records can reach the caller as traversable children.
     pub(crate) fn next_inventory(
         &mut self,
+        guard: &DirGuard,
         mut skip: impl FnMut(&Path, &'static str, Option<i32>),
     ) -> io::Result<Option<Entry>> {
         #[cfg(windows)]
-        let record = self.entries.next_inventory(&self.guard)?;
+        let record = self.entries.next_inventory(guard)?;
         #[cfg(not(windows))]
-        let record = self.next_map()?;
+        let record = self.next_map(guard)?;
         let Some(record) = record else {
             return Ok(None);
         };
         match record {
             MapEntry::Normal(Entry::Skipped) => {
-                skip(self.path(), "The entry could not be read.", None)
+                skip(guard.path(), "The entry could not be read.", None)
             }
             MapEntry::Normal(entry) => return Ok(Some(entry)),
             MapEntry::Reference(path) => {
@@ -671,58 +692,32 @@ impl Frame {
         Ok(Some(Entry::Skipped))
     }
 
-    pub(crate) fn open(path: &Path, row: usize, expected: Option<u64>) -> io::Result<Self> {
-        Self::open_mode(path, row, expected, Access::Enumerate)
-    }
-    pub(crate) fn open_recycle_root(path: &Path) -> io::Result<Self> {
-        Self::open_mode(path, 0, None, Access::RecycleRoot)
-    }
-
-    fn open_mode(path: &Path, row: usize, expected: Option<u64>, mode: Access) -> io::Result<Self> {
-        let guard = DirGuard::open_with(path, mode)?;
-        #[cfg(windows)]
-        if expected.is_some_and(|index| index != guard.id.index) {
-            return Err(changed_directory());
-        }
-        #[cfg(not(windows))]
-        let _ = expected;
-        Ok(Self {
-            row,
-            grouped: false,
-            guard,
-            #[cfg(windows)]
-            entries: win::Cursor::new(),
-            #[cfg(not(windows))]
-            entries: fs::read_dir(path)?,
-        })
+    #[cfg(windows)]
+    pub(crate) fn next(&mut self, guard: &DirGuard) -> io::Result<Option<Entry>> {
+        self.entries.next(guard)
     }
 
     #[cfg(windows)]
-    pub(crate) fn next(&mut self) -> io::Result<Option<Entry>> {
-        self.entries.next(&self.guard)
-    }
-
-    #[cfg(windows)]
-    fn next_map(&mut self) -> io::Result<Option<MapEntry>> {
-        self.entries.next_map(&self.guard)
+    fn next_map(&mut self, guard: &DirGuard) -> io::Result<Option<MapEntry>> {
+        self.entries.next_map(guard)
     }
 
     #[cfg(not(windows))]
-    pub(crate) fn next(&mut self) -> io::Result<Option<Entry>> {
-        Ok(self.next_map()?.map(|entry| match entry {
+    pub(crate) fn next(&mut self, guard: &DirGuard) -> io::Result<Option<Entry>> {
+        Ok(self.next_map(guard)?.map(|entry| match entry {
             MapEntry::Normal(item) => item,
             _ => Entry::Skipped,
         }))
     }
     #[cfg(not(windows))]
-    fn next_map(&mut self) -> io::Result<Option<MapEntry>> {
+    fn next_map(&mut self, guard: &DirGuard) -> io::Result<Option<MapEntry>> {
         let Some(entry) = self.entries.next() else {
             return Ok(None);
         };
         let entry = match entry {
             Ok(e) => e,
             Err(err) => {
-                return Ok(Some(MapEntry::Failed(self.guard.path.clone(), err, true)));
+                return Ok(Some(MapEntry::Failed(guard.path.clone(), err, true)));
             }
         };
         let meta = match entry.metadata() {
@@ -754,6 +749,50 @@ impl Frame {
     }
 }
 
+impl Frame {
+    pub(crate) fn open(path: &Path, expected: Option<u64>) -> io::Result<Self> {
+        Self::open_mode(path, expected, Access::Enumerate)
+    }
+    pub(crate) fn open_recycle_root(path: &Path) -> io::Result<Self> {
+        Self::open_mode(path, None, Access::RecycleRoot)
+    }
+
+    fn open_mode(path: &Path, expected: Option<u64>, mode: Access) -> io::Result<Self> {
+        let guard = DirGuard::open_with(path, mode)?;
+        #[cfg(windows)]
+        if expected.is_some_and(|index| index != guard.id.index) {
+            return Err(changed_directory());
+        }
+        #[cfg(not(windows))]
+        let _ = expected;
+        Ok(Self {
+            guard,
+            entries: Listing {
+                #[cfg(windows)]
+                entries: win::Cursor::new(),
+                #[cfg(not(windows))]
+                entries: fs::read_dir(path)?,
+            },
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next(&mut self) -> io::Result<Option<Entry>> {
+        self.entries.next(&self.guard)
+    }
+
+    pub(crate) fn next_inventory(
+        &mut self,
+        skip: impl FnMut(&Path, &'static str, Option<i32>),
+    ) -> io::Result<Option<Entry>> {
+        self.entries.next_inventory(&self.guard, skip)
+    }
+
+    fn next_map(&mut self) -> io::Result<Option<MapEntry>> {
+        self.entries.next_map(&self.guard)
+    }
+}
+
 fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(io::Error::new(
@@ -768,7 +807,9 @@ fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
 // Sort in place. Reuse each enumerated path allocation for the report so a
 // large drive needs neither a second heap of paths nor a second sorted copy.
 fn sort_files(rows: &mut [BigFile]) {
-    rows.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    threads::sort(rows, |a, b| {
+        b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path))
+    });
 }
 
 fn measured_file(path: PathBuf, bytes: u64) -> Option<BigFile> {
@@ -783,7 +824,7 @@ fn measured_file(path: PathBuf, bytes: u64) -> Option<BigFile> {
 pub(crate) fn direct_files(path: &Path, stop: &AtomicBool) -> io::Result<(Vec<BigFile>, u64)> {
     cancelled(stop)?;
     let ancestors = hold_chain(path, |p| DirGuard::open_with(p, Access::MapParent))?;
-    let mut frame = Frame::open_mode(path, 0, None, Access::MapList)?;
+    let mut frame = Frame::open_mode(path, None, Access::MapList)?;
     let mut files = Vec::new();
     let mut skipped = 0;
     loop {
@@ -820,26 +861,280 @@ pub fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<SpaceMap> {
     scan_detailed(root, cancel).map(|(map, _)| map)
 }
 
-// Reopen only transiently busy locations and keep the original identity
-// requirement on every attempt. A failed attempt has no rows to double count.
-fn open_for_map(
-    path: &Path,
-    row: usize,
-    expected: Option<u64>,
-    cancel: &AtomicBool,
-    retries: &mut usize,
-) -> io::Result<Frame> {
-    for ms in [8, 24, 64, 0] {
-        cancelled(cancel)?;
-        match Frame::open_mode(path, row, expected, Access::MapList) {
-            Err(e) if ms != 0 && *retries > 0 && Gap::from_io(&e) == Gap::Busy => {
-                *retries -= 1;
-                std::thread::sleep(std::time::Duration::from_millis(ms));
+/// Reads a drive or a folder for the map.
+struct Mapper<'a> {
+    root: &'a Path,
+    whole_drive: bool,
+    /// Attempts left at locations that are briefly in use.
+    retries: AtomicUsize,
+    cancel: &'a AtomicBool,
+}
+
+/// What the map keeps from one folder.
+#[derive(Default)]
+struct Mapped {
+    /// `None` when the contents are counted with the folder above.
+    path: Option<String>,
+    /// The files directly in this folder.
+    bytes: u64,
+    files: u64,
+    largest: Vec<BigFile>,
+    /// Counts and notes for whatever wasn't an ordinary file or folder. Few
+    /// folders have any.
+    notes: Option<Box<(SpaceMap, Notes)>>,
+}
+
+impl Mapped {
+    fn gap(&mut self, path: &Path, gap: Gap, kind: u8, os_error: Option<i32>) {
+        let (map, notes) = &mut **self.notes.get_or_insert_default();
+        map.gap(notes, path, gap, kind, os_error);
+    }
+
+    fn info(
+        &mut self,
+        count: impl FnOnce(&mut Coverage) -> &mut u64,
+        path: &Path,
+        kind: &'static str,
+        reason: &'static str,
+    ) {
+        let (map, notes) = &mut **self.notes.get_or_insert_default();
+        *count(&mut map.coverage) += 1;
+        notes.info(path, kind, reason);
+    }
+
+    /// A name that can't be represented has no row of its own.
+    fn truncate(&mut self) {
+        self.notes.get_or_insert_default().0.truncated = true;
+    }
+}
+
+impl Mapper<'_> {
+    // Reopen only transiently busy locations and keep the original identity
+    // requirement on every attempt. A failed attempt has no rows to double count.
+    fn open_folder(&self, path: &Path, expected: Option<u64>) -> io::Result<Frame> {
+        for ms in [8, 24, 64, 0] {
+            cancelled(self.cancel)?;
+            match Frame::open_mode(path, expected, Access::MapList) {
+                Err(e)
+                    if ms != 0
+                        && Gap::from_io(&e) == Gap::Busy
+                        && self
+                            .retries
+                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                                left.checked_sub(1)
+                            })
+                            .is_ok() =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                result => return result,
             }
-            result => return result,
+        }
+        unreachable!()
+    }
+}
+
+impl Survey for Mapper<'_> {
+    type Tree = ();
+    /// Whether the folder above is counted with the one above it.
+    type Place = bool;
+    type Found = Mapped;
+    type Output = io::Result<(SpaceMap, Notes)>;
+
+    fn begin(&self, _: usize) -> Begin<Self> {
+        match self.open_folder(self.root, None) {
+            Ok(root) => Begin::Walk {
+                tree: (),
+                root,
+                place: false,
+                found: Mapped {
+                    path: self.root.to_str().map(str::to_owned),
+                    ..Mapped::default()
+                },
+            },
+            Err(e) => Begin::Done(Err(e)),
         }
     }
-    unreachable!()
+
+    fn open(&self, _: &(), path: &Path, expected: Option<u64>, grouped: &bool) -> Opened<Mapped> {
+        let mut found = Mapped::default();
+        match self.open_folder(path, expected) {
+            Ok(frame) => {
+                // Unrepresentable names still contribute their subtree totals.
+                // Never collapse a representable folder to fit a report budget.
+                match path.to_str() {
+                    Some(text) if !grouped => found.path = Some(text.to_owned()),
+                    _ => {
+                        found.info(
+                            |c| &mut c.compacted,
+                            path,
+                            "Folder",
+                            "Folder included in its parent’s totals.",
+                        );
+                        found.truncate();
+                    }
+                }
+                Opened::Folder(frame, found)
+            }
+            Err(e) if cancelled(self.cancel).is_err() => Opened::Lost(e),
+            Err(e) => {
+                found.gap(path, Gap::from_io(&e), FOLDER, e.raw_os_error());
+                Opened::Skip(Some(found))
+            }
+        }
+    }
+
+    fn list(
+        &self,
+        _: &(),
+        folder: &mut OpenFolder<'_, Self>,
+        grouped: &bool,
+        found: &mut Mapped,
+    ) -> io::Result<()> {
+        let grouped = *grouped || folder.path().to_str().is_none();
+        loop {
+            folder.go_on()?;
+            let entry = match folder.next_map() {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return Ok(()),
+                Err(e) if folder.first() => return Err(e),
+                Err(e) => {
+                    // Never restart a partially consumed cursor and count files twice.
+                    found.gap(folder.path(), Gap::from_io(&e), FOLDER, e.raw_os_error());
+                    return Ok(());
+                }
+            };
+            let (path, len) = match entry {
+                MapEntry::Reference(path) => {
+                    found.info(
+                        |c| &mut c.links,
+                        &path,
+                        "Link",
+                        "Link recorded without following its target.",
+                    );
+                    continue;
+                }
+                #[cfg(not(windows))]
+                MapEntry::Failed(path, error, folder) => {
+                    found.gap(
+                        &path,
+                        Gap::from_io(&error),
+                        if folder { FOLDER } else { ENTRY },
+                        error.raw_os_error(),
+                    );
+                    continue;
+                }
+                MapEntry::Unavailable(path, gap) => {
+                    let kind = match gap {
+                        Gap::Device => DEVICE,
+                        Gap::Unreadable => FILE,
+                        _ => FOLDER,
+                    };
+                    found.gap(&path, gap, kind, None);
+                    continue;
+                }
+                MapEntry::Normal(Entry::Skipped) => {
+                    found.gap(folder.path(), Gap::Other, FOLDER, None);
+                    continue;
+                }
+                MapEntry::Normal(Entry::Directory(path, expected)) => {
+                    folder.enter(path, expected, grouped);
+                    continue;
+                }
+                MapEntry::Normal(Entry::File(path, len, ..)) => (path, len),
+                MapEntry::Metadata(path, len) => {
+                    found.info(
+                        |c| &mut c.metadata,
+                        &path,
+                        "File",
+                        "File size read without opening the file.",
+                    );
+                    (path, len)
+                }
+            };
+            // Use the existing directory record, even for locked system files.
+            found.bytes = found.bytes.saturating_add(len);
+            found.files += 1;
+            if let Some(file) = measured_file(path, len) {
+                found.largest.push(file);
+            } else {
+                // The file remains part of the measured totals.
+                found.truncate();
+            }
+        }
+    }
+
+    fn files(&self, _: &(), _: Vec<Entry>) -> io::Result<Mapped> {
+        unreachable!("the map never opens a file")
+    }
+
+    fn finish(&self, _: usize, _: &(), found: io::Result<Parts<Mapped>>) -> Self::Output {
+        let found = found?;
+        let mut map = SpaceMap::default();
+        let mut notes = Notes::default();
+        let (mut folders, mut files) = (0, 0);
+        for part in found.iter() {
+            folders += usize::from(part.path.is_some());
+            files += part.largest.len();
+        }
+        map.folders.reserve_exact(folders);
+        map.largest.reserve_exact(files);
+        // The row that each open folder is counted in.
+        let mut rows: Vec<usize> = Vec::new();
+        found.each(|step| match step {
+            Step::Enter(part) => {
+                let row = if let Some(path) = part.path {
+                    if rows.is_empty() {
+                        map.root = path.clone();
+                    }
+                    map.folders.push(Folder {
+                        path,
+                        bytes: part.bytes,
+                        files: part.files,
+                        ..Folder::default()
+                    });
+                    map.folders.len() - 1
+                } else {
+                    let row = rows.last().copied().unwrap_or(0);
+                    if let Some(folder) = map.folders.get_mut(row) {
+                        folder.bytes = folder.bytes.saturating_add(part.bytes);
+                        folder.files += part.files;
+                        folder.grouped_bytes = folder.grouped_bytes.saturating_add(part.bytes);
+                        folder.grouped_files += part.files;
+                    }
+                    row
+                };
+                if let Some(found) = part.notes {
+                    let (counts, more) = *found;
+                    map.skipped += counts.skipped;
+                    map.truncated |= counts.truncated;
+                    map.coverage.add(&counts.coverage);
+                    notes.errors.extend(more.errors);
+                    notes.extra.extend(more.extra);
+                }
+                // Only files directly in a drive's root can be system files.
+                if self.whole_drive && rows.is_empty() {
+                    for file in &part.largest {
+                        map.record_system_file(&file.path, file.bytes);
+                    }
+                }
+                map.largest.extend(part.largest);
+                rows.push(row);
+            }
+            Step::Leave => {
+                if let Some(row) = rows.pop()
+                    && let Some(&above) = rows.last()
+                    && above != row
+                {
+                    let (bytes, files) = (map.folders[row].bytes, map.folders[row].files);
+                    let above = &mut map.folders[above];
+                    above.bytes = above.bytes.saturating_add(bytes);
+                    above.files = above.files.saturating_add(files);
+                }
+            }
+        });
+        Ok((map, notes))
+    }
 }
 
 /// Read directory metadata only. Logical sizes count each path, including
@@ -848,150 +1143,25 @@ pub(crate) fn scan_detailed(
     root: &Path,
     cancel: &AtomicBool,
 ) -> io::Result<(SpaceMap, Vec<MapNote>)> {
-    let mut notes = Notes::default();
-    let mut retries = 144;
     cancelled(cancel)?;
     let ancestors = hold_chain(root, |p| DirGuard::open_with(p, Access::MapParent))?;
-    let root_text = root.to_str().ok_or_else(invalid_directory)?.to_owned();
-    let mut map = SpaceMap {
-        root: root_text.clone(),
-        folders: vec![Folder {
-            path: root_text,
-            ..Folder::default()
-        }],
-        ..SpaceMap::default()
+    let root_text = root.to_str().ok_or_else(invalid_directory)?;
+    let mapper = Mapper {
+        root,
+        whole_drive: drive_root(root_text).is_some()
+            && crate::Core::platform::local_capacity_drive(root),
+        retries: AtomicUsize::new(144),
+        cancel,
     };
-    let mut stack = vec![open_for_map(root, 0, None, cancel, &mut retries)?];
-    let whole_drive =
-        drive_root(&map.root).is_some() && crate::Core::platform::local_capacity_drive(root);
-    while let Some(frame) = stack.last_mut() {
-        cancelled(cancel)?;
-        let row = frame.row;
-        let entry = match frame.next_map() {
-            Ok(item) => item,
-            Err(e) if row == 0 && frame.guard.path == root => return Err(e),
-            Err(e) => {
-                // Never restart a partially consumed cursor and count files twice.
-                map.gap(
-                    &mut notes,
-                    &frame.guard.path,
-                    Gap::from_io(&e),
-                    FOLDER,
-                    e.raw_os_error(),
-                );
-                None
-            }
-        };
-        let Some(entry) = entry else {
-            frame.guard.revalidate()?;
-            stack.pop();
-            if let Some(parent) = stack.last().filter(|parent| parent.row != row) {
-                let (bytes, files) = (map.folders[row].bytes, map.folders[row].files);
-                let parent = &mut map.folders[parent.row];
-                parent.bytes = parent.bytes.saturating_add(bytes);
-                parent.files = parent.files.saturating_add(files);
-            }
-            continue;
-        };
-        let (path, len) = match entry {
-            MapEntry::Reference(path) => {
-                map.coverage.links += 1;
-                notes.info(&path, "Link", "Link recorded without following its target.");
-                continue;
-            }
-            #[cfg(not(windows))]
-            MapEntry::Failed(path, error, folder) => {
-                map.gap(
-                    &mut notes,
-                    &path,
-                    Gap::from_io(&error),
-                    if folder { FOLDER } else { ENTRY },
-                    error.raw_os_error(),
-                );
-                continue;
-            }
-            MapEntry::Unavailable(path, gap) => {
-                let kind = match gap {
-                    Gap::Device => DEVICE,
-                    Gap::Unreadable => FILE,
-                    _ => FOLDER,
-                };
-                map.gap(&mut notes, &path, gap, kind, None);
-                continue;
-            }
-            MapEntry::Normal(Entry::Skipped) => {
-                map.gap(&mut notes, &frame.guard.path, Gap::Other, FOLDER, None);
-                continue;
-            }
-            MapEntry::Normal(Entry::Directory(path, expected)) => {
-                let index = map.folders.len();
-                let text = path.to_str();
-                // Unrepresentable names still contribute their subtree totals.
-                // Never collapse a representable folder to fit a report budget.
-                let grouped = text.is_none() || frame.grouped;
-                let target = if grouped { row } else { index };
-                let mut next = match open_for_map(&path, target, expected, cancel, &mut retries) {
-                    Ok(next) => next,
-                    Err(e) => {
-                        cancelled(cancel)?;
-                        map.gap(
-                            &mut notes,
-                            &path,
-                            Gap::from_io(&e),
-                            FOLDER,
-                            e.raw_os_error(),
-                        );
-                        continue;
-                    }
-                };
-                next.grouped = grouped;
-                if grouped {
-                    map.coverage.compacted += 1;
-                    map.truncated = true;
-                    notes.info(&path, "Folder", "Folder included in its parent’s totals.");
-                } else {
-                    map.folders.push(Folder {
-                        path: text.unwrap().to_owned(),
-                        ..Default::default()
-                    });
-                }
-                stack.push(next);
-                continue;
-            }
-            MapEntry::Normal(Entry::File(path, len, ..)) => (path, len),
-            MapEntry::Metadata(path, len) => {
-                map.coverage.metadata += 1;
-                notes.info(&path, "File", "File size read without opening the file.");
-                (path, len)
-            }
-        };
-        // Use the existing directory record, even for locked system files.
-        // A compacted subtree can also write totals into row zero.
-        if whole_drive
-            && row == 0
-            && !frame.grouped
-            && let Some(name) = path.to_str()
-        {
-            map.record_system_file(name, len);
-        }
-        let folder = &mut map.folders[row];
-        folder.bytes = folder.bytes.saturating_add(len);
-        folder.files += 1;
-        if frame.grouped {
-            folder.grouped_bytes = folder.grouped_bytes.saturating_add(len);
-            folder.grouped_files += 1;
-        }
-        if let Some(file) = measured_file(path, len) {
-            map.largest.push(file);
-        } else {
-            // The file remains part of the measured totals.
-            map.truncated = true;
-        }
-    }
+    let mut lanes = Lanes::default();
+    let lane = lanes.drive(root);
+    let output = walk::walk(&mapper, Plan::new(lanes.media), &[lane], cancel, |next| next());
+    cancelled(cancel)?;
+    let (mut map, notes) = output.ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))??;
     revalidate_read_directories(&ancestors)?;
     map.bytes = map.folders[0].bytes;
     map.files = map.folders[0].files;
-    if whole_drive {
+    if mapper.whole_drive {
         map.used_bytes = crate::Core::platform::disk_space(root)
             .ok()
             .and_then(|(free, total)| total.checked_sub(free).filter(|_| total > 0));
@@ -1549,7 +1719,7 @@ mod tests {
         let mut guard = DirGuard::open_read(&a).unwrap();
         verify_read_path(&guard.handle, &a).unwrap();
         assert!(verify_read_path(&guard.handle, &b).is_err());
-        assert!(Frame::open(&b, 0, Some(guard.id.index)).is_err());
+        assert!(Frame::open(&b, Some(guard.id.index)).is_err());
         // Model an ancestor redirect without requiring a privileged junction.
         // The old handle still identifies a normal directory, but the reopened
         // path now reaches another one.

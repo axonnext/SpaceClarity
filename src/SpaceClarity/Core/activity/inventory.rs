@@ -2,8 +2,9 @@
 //! Each location is a top-level application or vendor directory. A truncated
 //! or inaccessible listing is never proof that an unseen path was deleted.
 use super::{LocationChange, MAX_PATH, MAX_ROWS, Observation, check};
-use crate::Core::spacemap::{
-    self, Entry, Frame, hold_read_directories, revalidate_read_directories,
+use crate::Core::{
+    spacemap::{self, Entry, Frame, hold_read_directories, revalidate_read_directories},
+    threads::{self, Lanes},
 };
 use std::{
     cmp::Reverse,
@@ -88,6 +89,19 @@ impl Details {
             self.first.push(row);
         } else {
             self.other.push(row);
+        }
+    }
+    /// Add what another thread recorded.
+    fn append(&mut self, more: Self) {
+        self.omitted |= more.omitted;
+        for row in more.first.iter().chain(&more.other) {
+            self.record(
+                Path::new(&row.group),
+                Path::new(&row.location),
+                &row.reason,
+                row.code,
+                row.stage,
+            );
         }
     }
     fn error(&mut self, group: &Path, location: &Path, error: &io::Error) {
@@ -191,11 +205,15 @@ pub(super) fn read(roots: &Roots, stop: &AtomicBool, install: bool) -> io::Resul
             0,
         );
     }
-    for root in &roots.paths {
-        check(stop)?;
+    // Each folder has its own allowance, so several can be read at once.
+    let mut lanes = Lanes::default();
+    let places: Vec<_> = roots.paths.iter().map(|root| lanes.drive(root)).collect();
+    let read = |index: usize| {
+        let root = &roots.paths[index];
+        let mut details = Details::default();
         let mut budget = Budget {
             stop,
-            details: &mut result.details,
+            details: &mut details,
             remaining: if install { 80_000 } else { 12_000 },
             path_bytes: if install { 8 << 20 } else { 2 << 20 },
             deadline: Instant::now()
@@ -212,10 +230,16 @@ pub(super) fn read(roots: &Roots, stop: &AtomicBool, install: bool) -> io::Resul
                 ..Default::default()
             }
         });
+        (listing, details)
+    };
+    let readings =
+        threads::map_lanes(lanes.media, places.len(), |index| places[index], read);
+    check(stop)?;
+    for (root, (listing, details)) in roots.paths.iter().zip(readings) {
+        result.details.append(details);
         result.partial |= listing.incomplete || listing.groups.values().any(|g| g.partial);
         result.roots.insert(root.clone(), listing);
     }
-    check(stop)?;
     if result.roots.is_empty()
         || result
             .roots
@@ -238,7 +262,7 @@ pub(super) fn read(roots: &Roots, stop: &AtomicBool, install: bool) -> io::Resul
 
 fn list(root: &Path, budget: &mut Budget<'_>, install: bool) -> io::Result<Listing> {
     let guards = hold_read_directories(root)?;
-    let mut frame = Frame::open(root, 0, None)?;
+    let mut frame = Frame::open(root, None)?;
     let mut dirs = Vec::new();
     let mut direct = Group::default();
     let mut listing = Listing::default();
@@ -314,7 +338,7 @@ fn subtree(
         group.partial = true;
         return Ok(());
     }
-    let mut frame = match Frame::open(path, 0, index) {
+    let mut frame = match Frame::open(path, index) {
         Ok(frame) => frame,
         Err(e) => {
             budget.details.error(base, path, &e);

@@ -13,14 +13,9 @@ pub(super) fn report_name(name: &OsStr) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("axn2"))
-        && ![
-            SAMPLE_NAME,
-            "settings.axn2",
-            "history.axn2",
-            "installations.axn2",
-        ]
-        .iter()
-        .any(|n| name.eq_ignore_ascii_case(n))
+        && !name.eq_ignore_ascii_case(SAMPLE_NAME)
+        && !name.eq_ignore_ascii_case(PROVISIONAL)
+        && !STATE_DOCUMENTS.iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// A CLI file name can specify the managed directory explicitly, but never
@@ -286,6 +281,29 @@ pub(super) fn saved_display() -> io::Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_output_cannot_claim_a_pending_settings_filename() {
+        let root = super::super::tests::Fixture::new();
+        let dir = &root.0;
+        for name in [PROVISIONAL, "SETTINGS.Provisional.AXN2"] {
+            assert!(destination(dir, Path::new(name)).is_err());
+            assert!(destination(dir, &dir.join(name)).is_err());
+        }
+        assert!(!dir.join(PROVISIONAL).exists());
+    }
+
+    #[test]
+    fn report_list_excludes_pending_settings_but_keeps_custom_reports() {
+        let root = super::super::tests::Fixture::new();
+        let dir = &root.0;
+        let custom = dir.join("review.provisional.axn2");
+        fs::write(&custom, EXAMPLE).unwrap();
+        let pending = dir.join(PROVISIONAL);
+        write_settings_at(&pending, &Settings::default()).unwrap();
+        assert_eq!(report_paths_from(dir).unwrap(), vec![custom]);
+        assert_eq!(read_settings_at(&pending).unwrap(), Settings::default());
+    }
 
     #[test]
     fn account_data_reopens_the_same_account_directory() {

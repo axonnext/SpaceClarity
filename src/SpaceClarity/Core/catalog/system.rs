@@ -108,7 +108,9 @@ pub(super) fn user_temp() -> Option<PathBuf> {
         return None;
     }
     let path = PathBuf::from(OsString::from_wide(&buffer[..size]));
-    local_volume(&path).then_some(path)
+    // By its full name, TEMP is the usual folder that is already listed, or
+    // a folder of its own that can be opened.
+    local_volume(&path).then(|| crate::Core::platform::long_path(&path))
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -196,7 +198,7 @@ pub(super) fn steam_root(loc: &Locations) -> Option<PathBuf> {
         .ok()
         .flatten()
         .and_then(|k| string(&k, "SteamPath"))
-        .map(PathBuf::from);
+        .map(|p| crate::Core::platform::long_path(Path::new(&p)));
     configured
         .into_iter()
         .chain(loc.programs.iter().map(|p| p.join("Steam")))

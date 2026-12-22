@@ -1,8 +1,13 @@
 //! The only path from a disk scan to a destructive operation.
 //! Saved scan reports contain summaries and cannot construct a live review.
 pub(crate) mod fs_guard;
+mod measure;
 pub mod progress;
 mod recycling;
+mod remove;
+use measure::{Measured, Walk};
+#[cfg(test)]
+use measure::{inventory_outside_protected_directories, managed_size};
 use progress::Progress;
 use recycling::Destination;
 
@@ -395,13 +400,6 @@ impl ProtectedDirectories {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Walk<'a> {
-    Cleanup(&'a ProtectedDirectories),
-    Leftover(&'a ProtectedDirectories, u64),
-    Managed,
-}
-
 fn directory_identity(path: &Path) -> io::Result<Identity> {
     let (_, dir) = open(path, Access::Inventory)?;
     if !dir.directory {
@@ -420,97 +418,6 @@ fn protected_directories() -> io::Result<ProtectedDirectories> {
     Ok(ProtectedDirectories { installation, data })
 }
 
-/// A leftover is offered as a single folder. A missing entry, recent change
-/// or excluded subtree makes the inventory incomplete, so reject the folder.
-fn walk_entry(
-    next: ScanEntry,
-    mode: &Walk<'_>,
-    progress: Option<&Progress>,
-) -> Option<(Entry, fs::File, Option<Frame>)> {
-    let (path, child) = match &next {
-        ScanEntry::Skipped => return None,
-        ScanEntry::Directory(path, expected) => {
-            if (!matches!(mode, Walk::Managed) && is_runtime(path)) || !regular_absolute(path) {
-                return None;
-            }
-            (path, Some(Frame::open(path, 0, *expected).ok()?))
-        }
-        ScanEntry::File(path, ..) => {
-            if !regular_absolute(path) {
-                return None;
-            }
-            (path, None)
-        }
-    };
-    let (handle, stamp) = if let Walk::Leftover(_, age) = mode {
-        let (handle, stamp, _) = fs_guard::open_enumerated(&next).ok()?;
-        if stamp.readonly {
-            if let Some(p) = progress {
-                p.exclude_readonly_leftover();
-            }
-            return None;
-        }
-        if !old_enough(stamp.modified, *age) {
-            return None;
-        }
-        (handle, stamp)
-    } else {
-        open(path, Access::Inventory).ok()?
-    };
-    if stamp.directory != child.is_some()
-        || (!matches!(mode, Walk::Managed) && !stamp.cleanup_allowed())
-        || matches!(mode, Walk::Cleanup(protected) | Walk::Leftover(protected, _) if protected.contains(&stamp.id))
-    {
-        return None;
-    }
-    let path = match next {
-        ScanEntry::Directory(path, _) | ScanEntry::File(path, ..) => path,
-        ScanEntry::Skipped => unreachable!(),
-    };
-    Some((Entry { path, stamp }, handle, child))
-}
-
-/// The caller pins the root's ancestors. Each frame owns one directory guard
-/// until its enumeration and all descendants are complete. A failed guard
-/// skips that subtree; there is no less restrictive fallback.
-fn walk(
-    root: Frame,
-    mode: Walk<'_>,
-    cancel: &AtomicBool,
-    progress: Option<&Progress>,
-    mut visit: impl FnMut(PathBuf, Stamp, &fs::File) -> Option<()>,
-) -> Option<()> {
-    let mut stack = vec![root];
-    while let Some(frame) = stack.last_mut() {
-        if stopped(cancel) {
-            return None;
-        }
-        // Windows enumerates the held directory handle itself. Do not follow
-        // a path that might now resolve to a newly created junction.
-        let Some(next) = frame.next().ok()? else {
-            // A path or identity change invalidates the entire location. No
-            // measurements from a redirected subtree enter a live review.
-            frame.guard.revalidate().ok()?;
-            stack.pop();
-            continue;
-        };
-        if let Some(p) = progress {
-            p.examine(1);
-        }
-        let Some((entry, handle, child)) = walk_entry(next, &mode, progress) else {
-            if matches!(mode, Walk::Leftover(..)) {
-                return None;
-            }
-            continue;
-        };
-        if let Some(child) = child {
-            stack.push(child);
-        }
-        visit(entry.path, entry.stamp, &handle)?;
-    }
-    Some(())
-}
-
 #[cfg(test)]
 fn inventory(
     rule: Rule,
@@ -527,204 +434,6 @@ fn inventory(
         include_readonly_caches,
         &protected_directories().ok()?,
     )
-}
-
-fn inventory_outside_protected_directories(
-    rule: Rule,
-    cancel: &AtomicBool,
-    known: &mut HashSet<Identity>,
-    progress: Option<&Progress>,
-    include_readonly_caches: bool,
-    protected: &ProtectedDirectories,
-) -> Option<Finding> {
-    if stopped(cancel) || !rule.action.removes_files() || unsafe_root(&rule.path) {
-        return None;
-    }
-    let windows = rule.windows_target();
-    if (rule.action.windows_cleanup() && windows.is_none())
-        || (rule.action == Action::Leftover
-            && (!rule.leftover_target() || !catalog::user_access_active()))
-    {
-        return None;
-    }
-    let parents = hold_read_directories(rule.path.parent()?).ok()?;
-    let tree = rule.action.directory();
-    let frame = if tree {
-        Some(Frame::open(&rule.path, 0, None).ok()?)
-    } else {
-        None
-    };
-    let (handle, root) = open(&rule.path, Access::Inventory).ok()?;
-    if let Some(p) = progress {
-        p.examine(1);
-    }
-    #[cfg(windows)]
-    if let Some(drive) = parents.first().and_then(|guard| guard.unindexed_drive()) {
-        if let Some(p) = progress {
-            p.exclude_unindexed_drive(drive);
-        }
-        return None;
-    }
-    if rule.action == Action::Leftover && root.readonly {
-        if let Some(p) = progress {
-            p.exclude_readonly_leftover();
-        }
-        return None;
-    }
-    if root.directory != tree
-        || (tree && is_runtime(&rule.path))
-        || !root.cleanup_allowed()
-        || (rule.action == Action::Leftover && !old_enough(root.modified, rule.min_age_days))
-        || protected.contains(&root.id)
-    {
-        return None;
-    }
-    // A separate catalogue rule may start inside a protected directory, bypassing
-    // the tree walk above it. Check every already-guarded ancestor too.
-    for parent in rule.path.parent()?.ancestors() {
-        if protected.contains(&open(parent, Access::Inventory).ok()?.1.id) {
-            return None;
-        }
-    }
-    let mut bytes = 0u64;
-    let mut readonly_files = 0;
-    let mut allocated = Some(0u64);
-    let mut entries = Vec::new();
-    let mut dirs = Vec::new();
-    let mut overlap = false;
-    let mut collect = |path: PathBuf, stamp: Stamp, file: &fs::File| {
-        if stamp.directory {
-            // Windows owns its directory structure, even when empty.
-            if windows.is_none() {
-                dirs.push(Entry { path, stamp });
-            }
-        } else if known.contains(&stamp.id) {
-            overlap = true;
-        } else if windows.is_none_or(|target| target.accepts(&rule.path, &path))
-            && eligible_file(&stamp, &rule, include_readonly_caches)
-        {
-            allocated =
-                allocated.and_then(|sum| sum.checked_add(fs_guard::allocation(file, &stamp)?));
-            readonly_files += u64::from(stamp.readonly);
-            bytes = bytes.saturating_add(stamp.bytes);
-            if bytes >= rule.min_bytes
-                && let Some(p) = progress
-            {
-                p.measured(bytes);
-            }
-            entries.push(Entry { path, stamp });
-        }
-        Some(())
-    };
-    if let Some(frame) = frame {
-        let mode = match rule.action {
-            Action::Leftover => Walk::Leftover(protected, rule.min_age_days),
-            _ => Walk::Cleanup(protected),
-        };
-        walk(frame, mode, cancel, progress, collect)?;
-    } else {
-        collect(rule.path.clone(), root.clone(), &handle)?;
-    }
-    if entries.is_empty() || bytes < rule.min_bytes || (rule.action == Action::Leftover && overlap)
-    {
-        return None;
-    }
-    revalidate_read_directories(&parents).ok()?;
-    known.extend(entries.iter().map(|entry| entry.stamp.id.clone()));
-    // Children must be empty and removed before their parents.
-    dirs.reverse();
-    let reviewed = Box::new(rule.clone());
-    Some(Finding {
-        rule,
-        bytes,
-        files: entries.len() as u64,
-        review: Arc::new(Review::Files {
-            reviewed,
-            protected: protected.clone(),
-            root,
-            readonly_files,
-            allocated,
-            entries,
-            dirs,
-        }),
-    })
-}
-
-/// System-managed items are shown as estimates. Their tools act on the whole
-/// item (e.g. one Steam game), so no removal list is constructed for them.
-fn managed_size(
-    path: &Path,
-    cancel: &AtomicBool,
-    progress: Option<&Progress>,
-) -> Option<(u64, u64)> {
-    if stopped(cancel) || !regular_absolute(path) {
-        return None;
-    }
-    let parents = hold_read_directories(path.parent()?).ok()?;
-    let meta = fs::symlink_metadata(path).ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return None;
-        }
-    }
-    if meta.is_symlink() {
-        return None;
-    }
-    if let Some(p) = progress {
-        p.examine(1);
-    }
-    if meta.is_file() {
-        let size = match open(path, Access::Inventory) {
-            Ok((_handle, stamp)) if !stamp.directory => stamp.bytes,
-            // Windows can deny opening hiberfil.sys even for attributes.
-            // The caller already holds and revalidates all parent pins.
-            Err(e)
-                if path
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("hiberfil.sys"))
-                    && (e.kind() == io::ErrorKind::PermissionDenied
-                        || e.raw_os_error() == Some(32)) =>
-            {
-                let current = fs::symlink_metadata(path).ok()?;
-                if !current.is_file() || current.is_symlink() {
-                    return None;
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                    if current.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                        return None;
-                    }
-                }
-                current.len()
-            }
-            _ => return None,
-        };
-        revalidate_read_directories(&parents).ok()?;
-        return Some((size, 1));
-    }
-    if !meta.is_dir() {
-        return None;
-    }
-    let frame = Frame::open(path, 0, None).ok()?;
-    let mut bytes = 0u64;
-    let mut files = 0u64;
-    walk(frame, Walk::Managed, cancel, progress, |_, stamp, _| {
-        if !stamp.directory {
-            bytes = bytes.saturating_add(stamp.bytes);
-            if let Some(p) = progress {
-                p.measured(bytes);
-            }
-            files += 1;
-        }
-        Some(())
-    })?;
-    revalidate_read_directories(&parents).ok()?;
-    Some((bytes, files))
 }
 
 fn scan_setup(
@@ -760,10 +469,14 @@ fn scan_setup(
 // Fixed system cleanup roots are the only file-removal rules allowed to
 // run with the process's administrator token. Windows.old and hibernation
 // are handoffs. Personal paths always use the desktop user's limited token.
+fn system_location(action: Action) -> bool {
+    action.windows_cleanup() || matches!(action, Action::WindowsOld | Action::Hibernate)
+}
+
 fn with_action_access<T>(action: Action, run: impl FnOnce() -> T) -> io::Result<T> {
     // Windows enforces access on each handle. A standard account may be
     // able to read a target or remove a file it owns. Never elevate silently.
-    if action.windows_cleanup() || matches!(action, Action::WindowsOld | Action::Hibernate) {
+    if system_location(action) {
         return Ok(run());
     }
     catalog::with_user_access(run)
@@ -829,8 +542,6 @@ fn scan_mode(
     progress: Option<&Progress>,
     include_readonly_caches: bool,
 ) -> Scan {
-    let mut rows = Vec::new();
-    let mut known = HashSet::new();
     // Only the interactive scanner supplies progress. CLI and weekly scans
     // run at full speed, as do cleanup and Disk Atlas.
     let pace = progress.map(|_| progress::ScanPace::begin());
@@ -842,83 +553,98 @@ fn scan_mode(
         scan_setup(discovered.map(|d| d.rules), progress, protected_directories)
     else {
         return Scan {
-            findings: rows,
+            findings: Vec::new(),
             status: scan_status(stopped(cancel), false, false, 0, 0),
         };
     };
     // Without a viewer, removable locations are left out when the
     // SpaceClarity folder can't be verified.
     restricted |= protected.is_none() && rules.iter().any(|r| r.action.removes_files());
-    let (mut checked, mut unavailable, mut interrupted) = (0, 0, false);
     let total = rules.len();
     if total == 0
         && let Some(clock) = &pace
     {
         clock.checkpoint(0, 0, cancel);
     }
-    for (index, rule) in rules.into_iter().enumerate() {
+    let locations = measure::Locations::new(
+        &rules,
+        protected.as_ref(),
+        cancel,
+        progress,
+        include_readonly_caches,
+    );
+    let mut rows = Vec::new();
+    let mut known = HashSet::new();
+    let (mut checked, mut unavailable) = (0, 0);
+    // Several locations are read at once. They are shown and put together one
+    // after the other, in the order of the catalogue. Returns false once the
+    // scan was stopped.
+    let mut settle = |index: usize, next: Option<&mut dyn FnMut() -> Option<Measured>>| {
         if stopped(cancel) {
-            interrupted = true;
-            break;
+            return false;
         }
+        let rule = &rules[index];
         if let Some(p) = progress {
             p.start(&rule.group, &rule.display_label());
         }
-        let row = with_action_access(rule.action, || match rule.action {
-            action if action.removes_files() => protected.as_ref().and_then(|directories| {
-                inventory_outside_protected_directories(
-                    rule,
-                    cancel,
-                    &mut known,
-                    progress,
-                    include_readonly_caches,
-                    directories,
-                )
-            }),
-            Action::RecycleBin => bin_row(rule, platform::bin_items(cancel), stopped(cancel)),
-            _ => managed_size(&rule.path, cancel, progress)
-                .filter(|(bytes, _)| *bytes != 0 && *bytes >= rule.min_bytes)
-                .map(|(bytes, files)| Finding {
-                    rule,
-                    bytes,
-                    files,
-                    review: Arc::new(Review::System),
-                }),
-        });
-        let row = match row {
-            Ok(row) => {
-                checked += 1;
-                row
+        let row = if let Some(next) = next {
+            locations.show(index);
+            let Some(measured) = next() else {
+                return false;
+            };
+            checked += 1;
+            measure::finding(
+                rule.clone(),
+                measured,
+                &mut known,
+                protected.as_ref(),
+                stopped(cancel),
+            )
+        } else {
+            // Never fall back to elevated access. The status discloses
+            // the missing location to every caller.
+            unavailable += 1;
+            if let Some(p) = progress {
+                p.account_unavailable();
             }
-            Err(_) => {
-                // Never fall back to elevated access. The status discloses
-                // the missing location to every caller.
-                unavailable += 1;
-                if let Some(p) = progress {
-                    p.account_unavailable();
-                }
-                None
-            }
+            None
         };
         if let (Some(p), Some(clock)) = (progress, &pace) {
-            // All inventory handles have been released. Keep the active row and
-            // its measured value visible until this location's checkpoint.
+            // Keep the active row and its measured value visible until this
+            // location's checkpoint. Others are being read in the meantime.
             let bytes = row.as_ref().map_or(0, |f| f.bytes);
-            p.measured(bytes);
+            p.settled(bytes);
             if !clock.checkpoint(index + 1, total, cancel) {
-                interrupted = true;
-                break;
+                return false;
             }
             p.finish_location(index as u64 + 1, bytes);
         }
-        if let Some(row) = row {
-            rows.push(row);
-        }
+        rows.extend(row);
+        true
+    };
+    // The system locations and the account's own need different access in an
+    // administrator window. Each group is read with its own.
+    let separate = platform::elevation().unwrap_or(true);
+    let mut start = 0;
+    let mut finished = true;
+    while start < total && finished {
+        let action = rules[start].action;
+        let end = rules[start..]
+            .iter()
+            .position(|r| separate && system_location(r.action) != system_location(action))
+            .map_or(total, |count| start + count);
+        let read = with_action_access(action, || {
+            locations.read(start..end, weekly, |next| {
+                (start..end).all(|index| settle(index, Some(next)))
+            })
+        });
+        finished = read.unwrap_or_else(|_| (start..end).all(|index| settle(index, None)));
+        start = end;
     }
     Scan {
         findings: rows,
         status: scan_status(
-            interrupted || stopped(cancel),
+            !finished || stopped(cancel),
             true,
             restricted,
             checked,
@@ -1048,6 +774,14 @@ fn cleanup_failure(rule: &Rule, error: &io::Error) -> Explanation {
         );
     }
     file_failure(error)
+}
+
+fn removal_failure(rule: &Rule, error: &io::Error, cancel: &AtomicBool) -> Explanation {
+    if stopped(cancel) {
+        CANCELLED
+    } else {
+        cleanup_failure(rule, error)
+    }
 }
 
 fn update_blocked(state: io::Result<bool>) -> Option<Explanation> {
@@ -1191,44 +925,49 @@ fn clean_files(
     let recycle = recycle_downloads && rule.action.is_download();
     let mut recycled = 0u64;
     let before = out.removed;
-    // An empty sibling was never part of the byte/file selection. Only
-    // prune a directory after this operation removed one of its children.
-    let mut touched_dirs = HashSet::<&Path>::new();
-    let updates = matches!(
-        windows,
-        Some(WindowsTarget::Updates | WindowsTarget::Delivery)
-    );
-    let mut checked_at: Option<std::time::Instant> = None;
-    for (index, entry) in entries.iter().enumerate() {
-        if stopped(cancel) {
-            out.skip_entries(&entries[index..], CANCELLED);
-            break;
-        }
-        // Refresh during longer runs. Do not stop Windows services, change
-        // permissions or force an update cache open when its state is unknown.
-        if updates && checked_at.is_none_or(|last| last.elapsed() >= Duration::from_secs(2)) {
-            if let Some(reason) = update_blocked(platform::update_state()) {
-                out.skip_entries(&entries[index..], reason);
-                break;
-            }
-            checked_at = Some(std::time::Instant::now());
+    let results: Vec<Result<bool, Explanation>> = if recycle {
+        // The Shell takes one file at a time and may ask about each of them.
+        let mut results = Vec::with_capacity(entries.len());
+        for entry in entries {
             if stopped(cancel) {
-                out.skip_entries(&entries[index..], CANCELLED);
                 break;
             }
-        }
-        let result = if recycle {
-            recycling::download(
+            let result = recycling::download(
                 rule,
                 entry,
                 cancel,
                 || inspect_pinned(rule, entry, &pins, true, false),
                 |error| confirm_oversized(feedback, error, &entry.path, entry.stamp.bytes, false),
-            )
-            .map(|destination| destination == Destination::Recycled)
-        } else {
-            inspect_pinned(rule, entry, &pins, false, include_readonly_caches).map(|()| false)
-        };
+            );
+            results.push(match result {
+                Ok(destination) => Ok(destination == Destination::Recycled),
+                Err(e) => Err(removal_failure(rule, &e, cancel)),
+            });
+            if let Some(p) = feedback {
+                p.progress.advance(1);
+            }
+        }
+        results.resize_with(entries.len(), || Err(CANCELLED));
+        results
+    } else {
+        remove::files(
+            &remove::Location {
+                rule,
+                pins: &pins,
+                cancel,
+                include_readonly_caches,
+            },
+            entries,
+            feedback.map(|ui| ui.progress),
+        )
+        .into_iter()
+        .map(|result| result.map(|()| false))
+        .collect()
+    };
+    // An empty sibling was never part of the byte/file selection. Only
+    // prune a directory after this operation removed one of its children.
+    let mut touched_dirs = HashSet::<&Path>::new();
+    for (entry, result) in entries.iter().zip(results) {
         match result {
             Ok(was_recycled) => {
                 out.removed += 1;
@@ -1243,17 +982,7 @@ fn clean_files(
                     out.bytes = out.bytes.saturating_add(entry.stamp.bytes);
                 }
             }
-            Err(e) => out.skip(
-                entry.path.to_string_lossy().into_owned(),
-                if stopped(cancel) {
-                    CANCELLED
-                } else {
-                    cleanup_failure(rule, &e)
-                },
-            ),
-        }
-        if let Some(p) = feedback {
-            p.progress.advance(1);
+            Err(explanation) => out.skip(entry.path.to_string_lossy().into_owned(), explanation),
         }
     }
     if recycled > 0 {
@@ -1263,33 +992,21 @@ fn clean_files(
             t("{} file(s) moved to the Recycle Bin.").replacen("{}", &recycled.to_string(), 1)
         ));
     }
-    let mut kept_readonly = false;
-    for entry in dirs.iter().filter(|d| d.path != rule.path) {
-        if stopped(cancel) {
-            return;
-        }
-        // Directories which still contain new, locked or excluded files stay.
-        if !touched_dirs.remove(entry.path.as_path()) {
-            continue;
-        }
-        // Explorer may use this marker for folder customisation. Do not
-        // silently discard it or treat a folder as a read-only cache file.
-        if entry.stamp.readonly {
-            if !kept_readonly {
-                out.messages.push(format!(
-                    "{}: {}",
-                    rule.display_label(),
-                    t("Read-only folders were kept.")
-                ));
-                kept_readonly = true;
-            }
-            continue;
-        }
-        if inspect_pinned(rule, entry, &pins, false, false).is_ok()
-            && let Some(parent) = entry.path.parent()
-        {
-            touched_dirs.insert(parent);
-        }
+    let location = remove::Location {
+        rule,
+        pins: &pins,
+        cancel,
+        include_readonly_caches: false,
+    };
+    if remove::folders(&location, dirs, &mut touched_dirs) {
+        out.messages.push(format!(
+            "{}: {}",
+            rule.display_label(),
+            t("Read-only folders were kept.")
+        ));
+    }
+    if stopped(cancel) {
+        return;
     }
     // Release the root pin only after processing the reviewed descendants.
     // Reopen that exact directory for non-recursive, empty-only disposition.
@@ -1579,6 +1296,7 @@ fn clean_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Core::threads::with_threads;
 
     #[test]
     fn oversized_items_need_an_explicit_answer() {
@@ -1945,9 +1663,9 @@ mod tests {
         assert!(out.messages.is_empty());
     }
 
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static ID: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
                 "spaceclarity-engine-{}-{}",
@@ -2331,6 +2049,143 @@ mod tests {
             min_age_days: 90,
             min_bytes: 50 << 20,
             default_selected: false,
+        }
+    }
+
+    #[test]
+    fn one_recent_file_among_many_rules_out_a_leftover_on_any_number_of_threads() {
+        if platform::inconclusive_without_standard_session() {
+            return;
+        }
+        let fixture = Fixture::new();
+        let rule = leftover_fixture(&fixture);
+        let part = |i: usize| rule.path.join(format!("part {}", i % 11));
+        for i in 0..300 {
+            let folder = part(i).join(i.to_string());
+            fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("data");
+            fs::write(&file, b"old").unwrap();
+            backdate(&file);
+            backdate(&folder);
+        }
+        (0..11).for_each(|i| backdate(&part(i)));
+        backdate(&rule.path);
+        let stop = AtomicBool::new(false);
+        let scan = |threads| {
+            with_threads(threads, || {
+                inventory(rule.clone(), &stop, &mut HashSet::new(), None, false)
+            })
+        };
+        for threads in [1, 8] {
+            assert_eq!(scan(threads).unwrap().files, 302);
+        }
+        fs::write(part(70).join("70/data"), b"new").unwrap();
+        for threads in [1, 8] {
+            assert!(scan(threads).is_none());
+        }
+    }
+
+    /// The files below a folder, by their names inside it.
+    fn listed(root: &Path) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut folders = vec![root.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                names.insert(name.replace('\\', "/"));
+                if path.is_dir() {
+                    folders.push(path);
+                }
+            }
+        }
+        names
+    }
+
+    /// 400 files in folders inside folders, reviewed.
+    fn reviewed(stop: &AtomicBool) -> (Fixture, Finding) {
+        let fixture = Fixture::new();
+        for i in 0..400 {
+            let folder = fixture.0.join(format!("{}/{}", i % 5, i % 40));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(format!("file {i}")), vec![0; i]).unwrap();
+        }
+        let row = inventory(fixture.rule(), stop, &mut HashSet::new(), None, false).unwrap();
+        assert_eq!(row.files, 400);
+        (fixture, row)
+    }
+
+    fn no_questions(_: &str) -> bool {
+        panic!("nothing here is recycled")
+    }
+
+    #[test]
+    fn files_removed_on_several_threads_leave_the_same_folders_and_receipt() {
+        let clean = |threads| {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (fixture, row) = reviewed(&stop);
+            // One file changes, and one arrives, after the review.
+            fs::write(fixture.0.join("2/7/file 87"), b"changed").unwrap();
+            fs::write(fixture.0.join("4/9/arrived"), b"new").unwrap();
+            let progress = Progress::default();
+            progress.prepare([("Temporary", 400)]);
+            let ui = CleanupFeedback {
+                progress: &progress,
+                confirm: no_questions,
+            };
+            let mut out = Outcome::default();
+            with_threads(threads, || {
+                let rule = fixture.rule();
+                clean_files(&row, &rule, false, &stop, &mut out, Some(ui), false);
+            });
+            assert_eq!(progress.snapshot().finished, 400);
+            let skips: Vec<_> = out.skips.iter().map(|skip| skip.title.clone()).collect();
+            (out.removed, out.bytes, skips, listed(&fixture.0))
+        };
+        let one = clean(1);
+        assert_eq!((one.0, one.1), (399, (0..400).sum::<u64>() - 87));
+        assert_eq!(one.2, ["file 87"]);
+        assert_eq!(
+            one.3.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["2", "2/7", "2/7/file 87", "4", "4/9", "4/9/arrived"]
+        );
+        for threads in [2, 9] {
+            assert_eq!(clean(threads), one);
+        }
+    }
+
+    #[test]
+    fn a_stop_during_removal_accounts_for_every_file() {
+        for threads in [1, 6] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (fixture, row) = reviewed(&stop);
+            let progress = Progress::default();
+            progress.prepare([("Temporary", 400)]);
+            let ui = CleanupFeedback {
+                progress: &progress,
+                confirm: no_questions,
+            };
+            let mut out = Outcome::default();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while progress.snapshot().finished < 40 {
+                        std::thread::yield_now();
+                    }
+                    stop.store(true, Ordering::Relaxed);
+                });
+                with_threads(threads, || {
+                    let rule = fixture.rule();
+                    clean_files(&row, &rule, false, &stop, &mut out, Some(ui), false);
+                });
+            });
+            // The stop may come too late on a fast drive. Either way, each
+            // file is gone and counted, or still here and listed.
+            assert_eq!(out.removed + out.skipped, 400);
+            let left = listed(&fixture.0);
+            let files = left.iter().filter(|name| name.contains("file")).count();
+            assert_eq!(files as u64, out.skipped);
+            assert_eq!(out.skips.len() as u64, out.skipped);
+            assert!(out.skips.iter().all(|skip| skip.reason == CANCELLED.0));
         }
     }
 

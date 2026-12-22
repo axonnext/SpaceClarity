@@ -6,7 +6,7 @@ use crate::Core::{
         self, InstallReport, LocationChange, Monitor, Observation, Snapshot, TrackEvent, Tracker,
     },
     format_bytes,
-    localise::t,
+    localise::{count, t},
     storage::local_date,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -619,13 +619,10 @@ fn folder_rows(locations: &[LocationChange], compact: bool) -> Vec<ActivityRow> 
                 }
             } else if compact {
                 format!(
-                    "{} {} · {} {} · {} {}",
-                    v.added,
-                    t("added"),
-                    v.modified,
-                    t("edited"),
-                    v.removed,
-                    t("removed")
+                    "{} · {} · {}",
+                    count(v.added.into(), "1 added", "{} added"),
+                    count(v.modified.into(), "1 edited", "{} edited"),
+                    count(v.removed.into(), "1 removed", "{} removed")
                 )
             } else {
                 v.path.clone()

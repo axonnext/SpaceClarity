@@ -1,6 +1,7 @@
 //! One slice per leading entry, with a neutral tail for all remaining rows.
 //! The full legend remains virtualised and every directory remains navigable.
 use super::{FolderList, MapFolder, format_bytes, t};
+use crate::Core::threads;
 use slint::{Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer};
 use std::f32::consts::TAU;
 
@@ -95,13 +96,13 @@ pub(super) fn render(rows: &[MapFolder]) -> Image {
             (start, end, row.tint)
         })
         .collect();
-    for (i, px) in pixels.make_mut_slice().iter_mut().enumerate() {
+    let paint = |i: usize, px: &mut Rgba8Pixel| {
         let x = (i as u32 % SIDE) as f32 + 0.5 - radius;
         let y = (i as u32 / SIDE) as f32 + 0.5 - radius;
         let r = (x * x + y * y).sqrt();
         let mut coverage = (radius - r).min(r - radius * HOLE) + 0.5;
         if coverage <= 0. {
-            continue;
+            return;
         }
         let colour = if arcs.is_empty() {
             Color::from_rgb_u8(230, 238, 235)
@@ -124,7 +125,14 @@ pub(super) fn render(rows: &[MapFolder]) -> Image {
             colour.blue(),
             (coverage.clamp(0., 1.) * 255.) as u8,
         );
-    }
+    };
+    // Opening a folder waits for this, so the threads share it in bands.
+    let band = (SIDE * 34) as usize;
+    threads::parts(pixels.make_mut_slice(), band, |first, band| {
+        for (i, px) in band.iter_mut().enumerate() {
+            paint(first + i, px);
+        }
+    });
     Image::from_rgba8(pixels)
 }
 

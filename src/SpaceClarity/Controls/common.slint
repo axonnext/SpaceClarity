@@ -49,6 +49,28 @@ export component LabelText inherits Text {
     vertical-alignment: center;
 }
 
+// One line in full. A long translation gets smaller letters, down to seven
+// tenths of the size, before it is cut off.
+export component FittedText inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 14px;
+    in property <int> font-weight: 400;
+    in property <color> ink: Ui.ink;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    preferred-width: measure.preferred-width + 1px;
+    preferred-height: measure.preferred-height;
+    measure := Text {
+        visible: false;
+        text: root.text; font-size: root.font-size; font-weight: root.font-weight;
+    }
+    LabelText {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        text: root.text; font-weight: root.font-weight; color: root.ink;
+        horizontal-alignment: root.horizontal-alignment;
+        font-size: root.font-size * clamp(root.width / max(1px, measure.preferred-width + 1px), 0.7, 1);
+    }
+}
+
 export component Card inherits Rectangle {
     background: Ui.surface;
     border-radius: 16px;
@@ -109,6 +131,28 @@ export component Btn inherits Rectangle {
         key-pressed(e) => {
             if e.text == " " || e.text == "\n" { root.clicked(); return accept; }
             return reject;
+        }
+    }
+}
+
+// Tabs of equal width, unless a translation is too long for its share. Each
+// tab then fits its own label, and what is left is divided among them.
+export component TabRow inherits Rectangle {
+    in property <[string]> names;
+    in property <int> current;
+    callback pick(int);
+    private property <length> share: self.width / max(1, names.length);
+    labels := VerticalLayout {
+        visible: false; width: self.preferred-width;
+        for name in root.names : Text { text: name; font-size: 13px; font-weight: 600; }
+    }
+    HorizontalLayout {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for name[i] in root.names : Btn {
+            height: root.height; horizontal-stretch: 1;
+            preferred-width: labels.preferred-width + 6px <= root.share ? root.share : self.label-width + 8px;
+            compact: true; flat: true; selected: root.current == i; text: name;
+            clicked => { root.pick(i); }
         }
     }
 }

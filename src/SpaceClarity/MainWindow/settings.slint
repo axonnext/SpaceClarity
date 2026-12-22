@@ -365,16 +365,21 @@ component ApplicationSettings inherits Card {
         selected(value) => { SettingsData.change("theme", self.current-index); }
     }
     private property <bool> split-actions: SettingsData.privacy-review && self.height < self.label-y + 134px;
+    // Side by side, a long label takes some of the language's width. That
+    // text continues on a second line.
+    protect-label := Text { visible: false; text: Ui.tr("Protect Existing Files"); font-size: 13px; font-weight: 600; }
+    private property <length> protect-width: root.split-actions
+        ? clamp(protect-label.preferred-width + 28px, root.field-width, self.width - 166px) : self.width - 44px;
     progress := LanguageProgress {
         x: 22px; y: root.label-y + (root.tight ? 60px : 62px);
-        width: root.split-actions ? root.field-width : parent.width - 44px;
+        width: root.split-actions ? parent.width - 56px - root.protect-width : parent.width - 44px;
         height: 34px;
         inspect => { root.inspect(); }
     }
     if SettingsData.privacy-review : Btn {
-        x: root.split-actions ? 34px + root.field-width : 22px;
+        x: parent.width - self.width - 22px;
         y: root.split-actions ? progress.y : progress.y + progress.height + 4px;
-        width: root.split-actions ? root.field-width : parent.width - 44px;
+        width: root.protect-width;
         compact: true; text: Ui.tr("Protect Existing Files");
         enabled: !SettingsData.protecting;
         clicked => { root.protect(); }

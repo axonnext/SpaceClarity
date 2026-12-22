@@ -1,7 +1,7 @@
 //! Layout for SpaceClarity's own serde_axon output. Never rewrite a document
 //! supplied by the user. In particular, path punctuation is part of the value.
 use super::*;
-use crate::Core::spacemap::BigFile;
+use crate::Core::{spacemap::BigFile, threads};
 use std::fmt::Write as _;
 
 pub(super) const PREFIX: &str = "axondoc{\n  document_type: \"spaceclarity/scan-report\"\n";
@@ -84,15 +84,30 @@ fn batch<T: Serialize>(out: &mut String, items: &[T], depth: usize) -> io::Resul
     Ok(())
 }
 
-fn list<T: Serialize>(out: &mut String, key: &str, items: &[T], depth: usize) -> io::Result<()> {
+fn text<T: Serialize>(items: &[T], depth: usize) -> io::Result<String> {
+    let mut out = String::new();
+    batch(&mut out, items, depth).map(|()| out)
+}
+
+fn list<T: Serialize + Sync>(
+    out: &mut String,
+    key: &str,
+    items: &[T],
+    depth: usize,
+) -> io::Result<()> {
     let pad = "  ".repeat(depth);
     write!(out, "{pad}{key}: [").unwrap();
     if !items.is_empty() {
         out.push('\n');
-        for group in items.chunks(RUN) {
-            batch(out, group, depth + 1)?;
-            check_report_size(out.len())?;
-        }
+        threads::batches(
+            items,
+            RUN,
+            |group| text(group, depth + 1),
+            |group| {
+                out.push_str(&group?);
+                check_report_size(out.len())
+            },
+        )?;
         out.push_str(&pad);
     }
     out.push_str("]\n");
@@ -174,21 +189,26 @@ fn largest_files(files: &[BigFile]) -> Vec<&BigFile> {
 
 // Measure the exact escaped size a batch at a time. Do not first allocate a
 // 512 MiB buffer just to discover that a full index will not fit.
-fn index_size<T: Serialize>(files: &[T], budget: usize) -> io::Result<Option<usize>> {
+fn index_size<T: Serialize + Sync>(files: &[T], budget: usize) -> io::Result<Option<usize>> {
     let mut len = "      largest: []\n".len();
     if !files.is_empty() {
         len += "\n      ".len();
     }
-    let mut row = String::new();
-    for group in files.chunks(RUN) {
-        row.clear();
-        batch(&mut row, group, 4)?;
-        len = len.saturating_add(row.len());
-        if len > budget {
-            return Ok(None);
-        }
+    // An error of `None` stops at the first batch that doesn't fit.
+    let measured = threads::batches(
+        files,
+        RUN,
+        |group| text(group, 4).map(|text| text.len()),
+        |size| {
+            len = len.saturating_add(size.map_err(Some)?);
+            if len > budget { Err(None) } else { Ok(()) }
+        },
+    );
+    match measured {
+        Err(Some(error)) => Err(error),
+        Err(None) => Ok(None),
+        Ok(()) => Ok((len <= budget).then_some(len)),
     }
-    Ok((len <= budget).then_some(len))
 }
 
 fn file_index(
@@ -278,12 +298,13 @@ pub(super) fn encode_snapshot(
 
 // Use only writer-generated row boundaries. Every chunk must be exactly the
 // output of the typed serializer. Other valid AXON layouts use the full parser.
-fn rows<T: Serialize + DeserializeOwned>(
+fn rows<T: Serialize + DeserializeOwned + Send>(
     mut body: &str,
     dest: &mut Vec<T>,
     depth: usize,
 ) -> io::Result<()> {
     let ending = format!("\n{}}}\n", "  ".repeat(depth));
+    let mut chunks = Vec::new();
     while !body.is_empty() {
         let end = body
             .match_indices(&ending)
@@ -294,19 +315,29 @@ fn rows<T: Serialize + DeserializeOwned>(
         if chunk.len() > 64 * 1024 * 1024 {
             return Err(invalid("Report batch exceeds the supported size"));
         }
-        let text = format!("[{chunk}]");
-        let mut items: Vec<T> =
-            serde_axon::from_str_with(&text, report_options(text.len())).map_err(invalid)?;
-        let mut check = String::new();
-        batch(&mut check, &items, depth)?;
-        if items.is_empty() || check != chunk {
-            return Err(invalid("Unexpected report rows"));
-        }
-        dest.try_reserve(items.len()).map_err(io::Error::other)?;
-        dest.append(&mut items);
+        chunks.push(chunk);
         body = tail;
     }
-    Ok(())
+    let read = |chunk: &str| -> io::Result<Vec<T>> {
+        let source = format!("[{chunk}]");
+        let items: Vec<T> =
+            serde_axon::from_str_with(&source, report_options(source.len())).map_err(invalid)?;
+        if items.is_empty() || text(&items, depth)? != chunk {
+            return Err(invalid("Unexpected report rows"));
+        }
+        Ok(items)
+    };
+    threads::batches(
+        &chunks,
+        1,
+        |chunk| read(chunk[0]),
+        |items| {
+            let mut items = items?;
+            dest.try_reserve(items.len()).map_err(io::Error::other)?;
+            dest.append(&mut items);
+            Ok(())
+        },
+    )
 }
 
 pub(super) fn read(text: &str) -> io::Result<Report> {

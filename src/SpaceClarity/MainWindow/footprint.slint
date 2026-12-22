@@ -1,5 +1,5 @@
 import { LineEdit, ListView, ProgressIndicator, ScrollView, TextEdit } from "std-widgets.slint";
-import { Btn, Card, LabelText, Ui } from "../Controls/common.slint";
+import { Btn, Card, LabelText, FittedText, Ui } from "../Controls/common.slint";
 
 export struct FootprintApp {
     title: string, amount: string, fraction: float, index: int, selected: bool,
@@ -171,7 +171,9 @@ component Overview inherits Rectangle {
         app-list := ListView {
             horizontal-scrollbar-policy: always-off;
             x: 9px; y: 85px; width: parent.width - 18px; height: parent.height - 95px;
-            for app in FootprintData.apps : AppRow { width: app-list.visible-width; item: app; }
+            for app in FootprintData.apps : AppRow {
+                width: app-list.visible-width - (app-list.content-height > app-list.visible-height ? 14px : 0px); item: app;
+            }
         }
     }
     detail := Card {
@@ -209,7 +211,10 @@ component Overview inherits Rectangle {
             part-list := ListView {
                 horizontal-scrollbar-policy: always-off;
                 x: 0px; y: 89px; width: parent.width; height: parent.height - 89px;
-                for piece in FootprintData.parts : PartRow { width: part-list.visible-width; item: piece; }
+                // Rows leave room for the scrollbar when the list scrolls.
+                for piece in FootprintData.parts : PartRow {
+                    width: part-list.visible-width - (part-list.content-height > part-list.visible-height ? 14px : 0px); item: piece;
+                }
             }
         }
     }
@@ -317,7 +322,7 @@ component SkippedEntries inherits Rectangle {
     changed current => { location.content-y = 0px; }
     changed query => { entries.content-y = 0px; location.content-y = 0px; }
     private property <length> top: FootprintData.partial-issues ? 86px : 61px;
-    LabelText {
+    FittedText {
         x: 0px; y: 0px; height: 42px; width: back.x - 12px;
         text: Ui.tr("Application storage footprint") + "   ·   " + Ui.tr("Skipped entries");
         font-size: 23px; font-weight: 700;

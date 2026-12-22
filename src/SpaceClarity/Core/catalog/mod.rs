@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 mod access;
-pub(crate) use access::{user_access_active, user_access_available, with_user_access};
+pub(crate) use access::{
+    ThreadAccess, thread_access, user_access_active, user_access_available, with_user_access,
+};
+mod look;
 pub(crate) mod steam;
 #[cfg(windows)]
 pub(crate) mod system;
@@ -265,6 +268,9 @@ const MIB: u64 = 1024 * 1024;
 const DAY: u64 = 86_400;
 const LEFTOVER_DAYS: u64 = 90;
 const LEFTOVER_BYTES: u64 = 50 * MIB;
+const INSTALLER_DAYS: u64 = 7;
+const DOWNLOAD_DAYS: u64 = 30;
+const LARGE_DOWNLOAD: u64 = 250 * MIB;
 // Exact disposable leaves only. A Chromium profile also contains passwords,
 // offline application data, signed-in sessions and extension storage.
 const CACHE_NAMES: [&str; 3] = ["Cache", "Code Cache", "GPUCache"];
@@ -998,115 +1004,39 @@ impl Catalogue<'_> {
         {
             return;
         }
-        use crate::Core::spacemap::{Entry, Frame, revalidate_read_directories};
-        // Each cursor already owns a read/write-shared directory guard.
-        // Retain it until the subtree has been enumerated and revalidated.
-        let Some(parents) = hold(root) else { return };
-        let Ok(first) = Frame::open(root, 0, None) else {
-            return;
-        };
-        let start = self.rules.len();
-        let mut stack = vec![(first, start)];
-        while let Some((frame, checkpoint)) = stack.last_mut() {
-            if cancelled(self.stop) {
-                self.discard_downloads_since(start);
-                return;
-            }
-            let entry = match frame.next() {
-                Ok(Some(entry)) => entry,
-                end => {
-                    if end.is_err() || frame.guard.revalidate().is_err() {
-                        self.discard_downloads_since(*checkpoint);
-                    }
-                    stack.pop();
-                    continue;
-                }
-            };
-            let (path, packaged, m) = match &entry {
-                Entry::Skipped => continue,
-                Entry::Directory(path, expected) => {
-                    if !crate::Core::engine::fs_guard::regular_absolute(path) {
-                        continue;
-                    }
-                    let Ok(child) = Frame::open(path, 0, *expected) else {
-                        continue;
-                    };
-                    if crate::Core::engine::fs_guard::enumerated_metadata(&entry)
-                        .is_ok_and(|m| !is_system(&m))
-                    {
-                        stack.push((child, self.rules.len()));
-                    }
-                    continue;
-                }
-                Entry::File(path, bytes, ..) => {
-                    let packaged = installer(path);
-                    // Subfolders can contain unpacked applications. Keep
-                    // installer extensions out of both lists below Downloads.
-                    if (packaged && path.parent() != Some(root.as_path()))
-                        || (!packaged && *bytes < 250 * MIB)
-                    {
-                        continue;
-                    }
-                    let Ok(m) = crate::Core::engine::fs_guard::enumerated_metadata(&entry) else {
-                        continue;
-                    };
-                    if is_system(&m) {
-                        continue;
-                    }
-                    (path.clone(), packaged, m)
-                }
-            };
-            let days = if packaged { 7 } else { 30 };
-            let min = if packaged { 0 } else { 250 * MIB };
-            if m.len() < min {
-                continue;
-            }
-            let (Ok(created), Ok(modified)) = (m.created(), m.modified()) else {
-                continue;
-            };
-            let mut touched = created.max(modified);
-            if !packaged {
-                let Ok(accessed) = m.accessed() else { continue };
-                touched = touched.max(accessed);
-            }
-            let Ok(elapsed) = self.now.duration_since(touched) else {
-                continue;
-            };
-            let elapsed = elapsed.as_secs() / DAY;
-            if elapsed < days {
-                continue;
-            }
-            let name = path
+        for file in look::downloads(root, self.now, self.stop) {
+            let name = file
+                .path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            // The later of the file's creation and last change on this PC. A
-            // copy or an edit restarts it, so it isn't a download date.
-            let (group, action, detail) = if packaged {
-                (
+            let days = file.days;
+            if file.installer {
+                let detail = format!("Added or changed {days} days ago.");
+                self.add(
                     "Old installers",
+                    &name,
+                    &detail,
+                    file.path,
                     Action::Installer,
-                    format!("Added or changed {elapsed} days ago."),
-                )
+                    false,
+                    INSTALLER_DAYS,
+                    0,
+                );
             } else {
-                (
+                let detail = format!("Untouched for {days} days.");
+                self.add(
                     "Large downloads",
+                    &name,
+                    &detail,
+                    file.path,
                     Action::LargeDownload,
-                    format!("Untouched for {elapsed} days."),
-                )
-            };
-            self.add(group, &name, &detail, path, action, false, days, min);
-        }
-        if revalidate_read_directories(&parents).is_err() {
-            self.discard_downloads_since(start);
-        }
-    }
-
-    // Roll back only this subtree, including its duplicate-detection keys.
-    fn discard_downloads_since(&mut self, checkpoint: usize) {
-        for rule in self.rules.drain(checkpoint..) {
-            self.seen.remove(&folded(&rule.path));
+                    false,
+                    DOWNLOAD_DAYS,
+                    LARGE_DOWNLOAD,
+                );
+            }
         }
     }
 
@@ -1119,6 +1049,8 @@ impl Catalogue<'_> {
         } else {
             "Leftover app folders"
         };
+        let mut names = Vec::new();
+        let mut paths = Vec::new();
         for root in [
             Some(&self.loc.local),
             Some(&self.loc.roaming),
@@ -1160,21 +1092,26 @@ impl Catalogue<'_> {
                 {
                     continue;
                 }
-                let Some(days) = old_tree(&path, self.now, self.stop) else {
-                    continue;
-                };
-                let detail = format!("Last changed {days} days ago. Review for saved data.");
-                self.add(
-                    group,
-                    &name,
-                    &detail,
-                    path,
-                    Action::Leftover,
-                    false,
-                    LEFTOVER_DAYS,
-                    LEFTOVER_BYTES,
-                );
+                names.push(name);
+                paths.push(path);
             }
+        }
+        let ages = look::old_trees(&paths, self.now, self.stop);
+        for ((name, path), age) in names.into_iter().zip(paths).zip(ages) {
+            let Some(days) = age else {
+                continue;
+            };
+            let detail = format!("Last changed {days} days ago. Review for saved data.");
+            self.add(
+                group,
+                &name,
+                &detail,
+                path,
+                Action::Leftover,
+                false,
+                LEFTOVER_DAYS,
+                LEFTOVER_BYTES,
+            );
         }
     }
 }
@@ -1250,7 +1187,7 @@ impl InstalledApps {
                 {
                     return Some(Err(()));
                 }
-                return Some(Ok(path.to_owned()));
+                return Some(Ok(crate::Core::platform::long_path(path)));
             }
         };
         // Either separator. Never climb out of the folder it starts from.
@@ -1260,7 +1197,8 @@ impl InstalledApps {
             }
             path.push(part);
         }
-        Some(Ok(path))
+        // Folders are compared by their full names.
+        Some(Ok(crate::Core::platform::long_path(&path)))
     }
 
     fn add_name(&mut self, label: &str) {
@@ -1285,6 +1223,10 @@ impl InstalledApps {
                     let place = self.install_location(&value);
                     if let Some(Ok(location)) = &place {
                         self.locations.insert(location.clone());
+                        // The value may name the folder in its short form.
+                        if let Some(name) = location.file_name().and_then(|n| n.to_str()) {
+                            self.add_name(name);
+                        }
                     }
                     // A location that can't be placed may contain any folder,
                     // so no folder is confirmed as a leftover.
@@ -1392,42 +1334,9 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
             .any(|i| i.contains(&n) || (i.len() >= 4 && n.contains(i)))
 }
 
-// Return the age of the newest change, including the root and every child
-// directory. A skipped, linked, special or replaced entry invalidates the tree.
+#[cfg(test)]
 fn old_tree(path: &Path, now: SystemTime, stop: &AtomicBool) -> Option<u64> {
-    use crate::Core::spacemap::{Entry, Frame, revalidate_read_directories};
-    let parents = hold(path)?;
-    let root = fs::symlink_metadata(path).ok()?;
-    let mut newest = root.modified().ok()?;
-    if !root.is_dir() || is_link(&root) || is_system(&root) || !age_ok(newest, now, LEFTOVER_DAYS) {
-        return None;
-    }
-    let mut stack = vec![Frame::open(path, 0, None).ok()?];
-    let mut bytes = 0u64;
-    while let Some(frame) = stack.last_mut() {
-        if cancelled(stop) {
-            return None;
-        }
-        let Some(entry) = frame.next().ok()? else {
-            frame.guard.revalidate().ok()?;
-            stack.pop();
-            continue;
-        };
-        let m = crate::Core::engine::fs_guard::enumerated_metadata(&entry).ok()?;
-        newest = newest.max(m.modified().ok()?);
-        if is_system(&m) || !age_ok(newest, now, LEFTOVER_DAYS) {
-            return None;
-        }
-        match entry {
-            Entry::Directory(path, expected) => {
-                stack.push(Frame::open(&path, 0, expected).ok()?);
-            }
-            Entry::File(_, size, ..) => bytes = bytes.checked_add(size)?,
-            Entry::Skipped => return None,
-        }
-    }
-    revalidate_read_directories(&parents).ok()?;
-    (bytes >= LEFTOVER_BYTES).then_some(now.duration_since(newest).ok()?.as_secs() / DAY)
+    look::old_trees(&[path.to_owned()], now, stop)[0]
 }
 
 pub fn discover_scoped(stop: &AtomicBool, weekly: bool) -> Vec<Rule> {
@@ -1648,7 +1557,7 @@ mod catalogue_fixtures {
             .set_len(250 * MIB)
             .unwrap();
         let pins = hold(root).unwrap();
-        let cursor = crate::Core::spacemap::Frame::open(&nested, 0, None).unwrap();
+        let cursor = crate::Core::spacemap::Frame::open(&nested, None).unwrap();
         fs::rename(&pending, &file).unwrap();
         cursor.guard.revalidate().unwrap();
         crate::Core::spacemap::revalidate_read_directories(&pins).unwrap();
@@ -1705,8 +1614,6 @@ mod catalogue_fixtures {
                 assert_eq!(row.detail, age);
                 assert!(!row.default_selected);
             }
-            c.discard_downloads_since(0);
-            assert!(c.rules.is_empty() && c.seen.is_empty());
         }
     }
 
@@ -1770,7 +1677,7 @@ mod catalogue_fixtures {
         fs::create_dir(root).unwrap();
         let path = root.join("setup.msi");
         fs::write(&path, b"old").unwrap();
-        let mut frame = crate::Core::spacemap::Frame::open(root, 0, None).unwrap();
+        let mut frame = crate::Core::spacemap::Frame::open(root, None).unwrap();
         let entry = frame.next().unwrap().unwrap();
         assert!(crate::Core::engine::fs_guard::enumerated_metadata(&entry).is_ok());
         fs::rename(&path, root.join("previous")).unwrap();
@@ -2604,6 +2511,54 @@ mod catalogue_fixtures {
                 "{value}"
             );
         }
+    }
+
+    // Windows gives TEMP in its short form for a long user name, and some
+    // installers register a short path.
+    #[cfg(windows)]
+    #[test]
+    fn a_short_path_is_matched_by_its_full_name() {
+        use crate::Core::platform::{long_path, short_path};
+        let (_fixture, mut loc) = fixture();
+        let stop = AtomicBool::new(false);
+        for folder in ["Temp", "Different Vendor/Product folder"] {
+            fs::create_dir_all(loc.local.join(folder)).unwrap();
+        }
+        loc.local = long_path(&loc.local);
+        let location = loc.local.join("Different Vendor").join("Product folder");
+        fs::File::create(location.join("old.dat"))
+            .unwrap()
+            .set_len(LEFTOVER_BYTES)
+            .unwrap();
+        let (Some(temp), Some(value)) =
+            (short_path(&loc.local.join("Temp")), short_path(&location))
+        else {
+            println!("This volume keeps no short names.");
+            return;
+        };
+        // The same folder is listed once.
+        let mut c = catalogue(&loc, &stop);
+        c.routine();
+        c.configured_temp(long_path(&temp));
+        let listed = c.rules.iter().filter(|r| r.group == "Temporary").count();
+        assert_eq!(listed, 1);
+        // An app registered by a short path keeps its folder.
+        let leftovers = |value: Option<&PathBuf>| {
+            let mut installed = InstalledApps::default();
+            installed.record("{key}", |field| {
+                Ok(value
+                    .filter(|_| field == "InstallLocation")
+                    .map(|p| p.display().to_string()))
+            });
+            let mut c = catalogue(&loc, &stop);
+            c.now += Duration::from_secs(120 * DAY);
+            c.leftovers(&installed);
+            (c.rules.len(), installed.names)
+        };
+        assert_eq!(leftovers(None).0, 1);
+        let (offered, names) = leftovers(Some(&value));
+        assert_eq!(offered, 0);
+        assert!(names.contains("productfolder"));
     }
 
     #[test]

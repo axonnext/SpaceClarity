@@ -147,6 +147,33 @@ fn changes_match_locations_not_duplicate_labels_and_never_invent_missing_values(
 }
 
 #[test]
+fn changes_and_trails_use_the_same_last_reading_per_second_and_scope() {
+    let mut h = empty();
+    let path = r"C:\Cache";
+    let gib = 1_u64 << 30;
+    h.data.readings = vec![
+        read(10, path, gib, false),
+        read(10, path, 3 * gib, true),
+        read(10, r"C:\CACHE", 4 * gib, false),
+        read(20, path, 8 * gib, false),
+        read(20, path, 2 * gib, true),
+        read(20, path, 4 * gib + 1, false),
+    ];
+    let changes = h.changes(10, 20);
+    assert_eq!(changes.len(), 2);
+    for row in &changes {
+        let trail = h.trail(&row.path, &row.scope, 10, 20);
+        assert_eq!(trail.len(), 2);
+        assert_eq!(row.delta, i128::from(trail[1].1) - i128::from(trail[0].1));
+        assert!(!row.sudden);
+    }
+    assert_eq!(changes[0].delta, -i128::from(gib));
+    assert_eq!(changes[1].delta, 1);
+    h.data.readings.push(read(20, path, 4 * gib, false));
+    assert_eq!(h.changes(10, 20).len(), 1);
+}
+
+#[test]
 fn map_readings_exclude_nested_rows_and_skip_truncated_snapshots() {
     let mut h = empty();
     let mut map = crate::Core::demo::map();

@@ -261,6 +261,7 @@ fn movers(changes: Vec<Delta>) -> Vec<TimelineRow> {
                 }
                 .into(),
                 path: Default::default(),
+                lookup_path: d.path.into(),
                 scope: d.scope.into(),
                 fraction: scale(d.delta.unsigned_abs(), peak),
                 warm: d.delta > 0,
@@ -341,15 +342,16 @@ fn regrowth(h: &History, data: &TimelineData) -> Vec<TimelineRow> {
                 }
                 .into(),
                 scope: Default::default(),
+                lookup_path: Default::default(),
                 path: if measured {
                     format!(
                         "{}  →  {}\n{}",
                         local_date(r.at),
                         local_date(r.measured),
-                        r.path
+                        safe_display(&r.path)
                     )
                 } else {
-                    r.path
+                    safe_display(&r.path)
                 }
                 .into(),
                 fraction: if measured { ratio } else { 0. },
@@ -479,6 +481,7 @@ fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Ve
             value: rate(f.rate).into(),
             note: crate::Core::localise::confidence(&f.confidence).into(),
             scope: Default::default(),
+            lookup_path: Default::default(),
             path: format!(
                 "{} {} … {}\n{} {}",
                 t("95% rate interval"),
@@ -605,7 +608,7 @@ impl TimelineState {
                     let points = h.points(self.days);
                     if let (Some(first), Some(selected)) = (points.first(), points.get(current)) {
                         let samples = h.trail(
-                            row.detail.as_str(),
+                            row.lookup_path.as_str(),
                             row.scope.as_str(),
                             first.at,
                             selected.at,
@@ -722,9 +725,19 @@ mod tests {
         let rows = movers(vec![
             change(key, true, r"C:\Steam\steamapps\common\Game"),
             change(key, false, r"C:\Users\Demo\AppData\Local\Temp"),
-            change("clip\u{202e}4pm.exe", true, "C:\\Downloads\\clip\u{202e}4pm.exe"),
+            change(
+                "clip\u{202e}4pm.exe",
+                true,
+                "C:\\Downloads\\clip\u{202e}4pm.exe",
+            ),
             change("", false, "C:\\Downloads\\a\u{2066}b"),
+            change("", false, "C:\\Downloads\\a\u{fffd}b"),
         ]);
+        // These names look the same after display filtering. They must
+        // still open their own histories when selected.
+        assert_eq!(rows[3].detail, rows[4].detail);
+        assert_eq!(rows[3].lookup_path.as_str(), "C:\\Downloads\\a\u{2066}b");
+        assert_eq!(rows[4].lookup_path.as_str(), "C:\\Downloads\\a\u{fffd}b");
         let shown: Vec<_> = rows
             .iter()
             .map(|r| (r.label.as_str(), r.detail.as_str()))
@@ -736,6 +749,7 @@ mod tests {
                 (key, r"C:\Steam\steamapps\common\Game"),
                 (translated.as_str(), r"C:\Users\Demo\AppData\Local\Temp"),
                 ("clip\u{fffd}4pm.exe", "C:\\Downloads\\clip\u{fffd}4pm.exe"),
+                ("C:\\Downloads\\a\u{fffd}b", "C:\\Downloads\\a\u{fffd}b"),
                 ("C:\\Downloads\\a\u{fffd}b", "C:\\Downloads\\a\u{fffd}b"),
             ]
         );

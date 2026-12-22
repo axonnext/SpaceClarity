@@ -127,8 +127,9 @@ fn privacy_review_is_limited_to_generated_names() {
 use crate::Core::catalog::Action;
 use crate::Core::engine::Finding;
 use crate::Core::spacemap::{
-    DirGuard, SpaceMap, hold_read_directories, revalidate_read_directories,
+    DirGuard, Folder, SpaceMap, hold_read_directories, revalidate_read_directories,
 };
+use crate::Core::threads;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1649,34 +1650,41 @@ pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
             // A folder that contains an entry either map could not read, and
             // every folder above it, may only seem to have shrunk or grown.
             let (gaps_a, gaps_b) = (a.gaps(), b.gaps());
-            let mut folders = BTreeMap::new();
-            for (side, sign, map) in [(1u8, -1i128, a), (2, 1, b)] {
-                for folder in &map.folders {
-                    let entry = folders
-                        .entry(map_key(&folder.path))
-                        .or_insert((0u8, 0i128, ""));
-                    // The folder index uses the first observation per path.
-                    if entry.0 & side != 0 {
-                        continue;
-                    }
-                    entry.0 |= side;
-                    entry.1 += sign * i128::from(folder.bytes);
-                    entry.2 = folder.path.as_str();
-                }
-            }
+            let keys = |map: &SpaceMap| {
+                let mut keys = Vec::with_capacity(map.folders.len());
+                let key = |rows: &[Folder]| rows.iter().map(|row| map_key(&row.path)).collect();
+                let Ok(()) = threads::batches(&map.folders, 4096, key, |found: Vec<String>| {
+                    keys.extend(found);
+                    Ok::<_, std::convert::Infallible>(())
+                });
+                keys.into_iter().enumerate()
+            };
+            // Each folder's key, the map it is in and its row there.
+            let mut folders: Vec<_> = (keys(a).map(|(row, key)| (key, 1u8, row)))
+                .chain(keys(b).map(|(row, key)| (key, 2, row)))
+                .collect();
+            threads::sort(&mut folders, Ord::cmp);
             let mut changes: Vec<_> = folders
-                .into_values()
-                .filter(|(sides, delta, path)| {
-                    *delta != 0
+                .chunk_by(|a, b| a.0 == b.0)
+                .filter_map(|same| {
+                    // The folder index uses the first observation per path.
+                    let first = |side| Some(same.iter().find(|row| row.1 == side)?.2);
+                    let older = first(1).map(|row| &a.folders[row]);
+                    let newer = first(2).map(|row| &b.folders[row]);
+                    let both = older.is_some() && newer.is_some();
+                    let bytes = |row: Option<&Folder>| row.map_or(0, |row| i128::from(row.bytes));
+                    let delta = bytes(newer) - bytes(older);
+                    let path = &newer.or(older)?.path;
+                    (delta != 0
                         && (!partial
-                            || (*sides == 3 && !gaps_a.contains(path) && !gaps_b.contains(path)))
-                })
-                .map(|(_, delta, path)| Change {
-                    path: path.to_owned(),
-                    delta,
+                            || (both && !gaps_a.contains(path) && !gaps_b.contains(path))))
+                    .then(|| Change {
+                        path: path.clone(),
+                        delta,
+                    })
                 })
                 .collect();
-            changes.sort_unstable_by(|a, b| {
+            threads::sort(&mut changes, |a, b| {
                 b.delta.abs().cmp(&a.delta.abs()).then(a.path.cmp(&b.path))
             });
             return changes;
@@ -1713,7 +1721,6 @@ pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Core::spacemap::Folder;
 
     pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
@@ -1730,6 +1737,105 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Every folder in one map, looked for in the other, one after the other.
+    fn compared_one_by_one(a: &SpaceMap, b: &SpaceMap) -> Vec<Change> {
+        let partial = a.skipped != 0 || b.skipped != 0;
+        let (gaps_a, gaps_b) = (a.gaps(), b.gaps());
+        let mut rows = BTreeMap::<String, [Option<&Folder>; 2]>::new();
+        for (side, map) in [a, b].into_iter().enumerate() {
+            for folder in &map.folders {
+                rows.entry(map_key(&folder.path)).or_default()[side].get_or_insert(folder);
+            }
+        }
+        let mut changes = Vec::new();
+        for [older, newer] in rows.into_values() {
+            let path = &newer.or(older).unwrap().path;
+            let bytes = |row: Option<&Folder>| row.map_or(0, |row| i128::from(row.bytes));
+            let delta = bytes(newer) - bytes(older);
+            let certain = older.is_some()
+                && newer.is_some()
+                && !gaps_a.contains(path)
+                && !gaps_b.contains(path);
+            if delta != 0 && (!partial || certain) {
+                changes.push(Change {
+                    path: path.clone(),
+                    delta,
+                });
+            }
+        }
+        changes.sort_by(|a, b| b.delta.abs().cmp(&a.delta.abs()).then(a.path.cmp(&b.path)));
+        changes
+    }
+
+    #[test]
+    fn large_maps_compare_and_reopen_the_same_on_any_number_of_threads() {
+        let mut number = 3u64;
+        let mut next = |below: u64| {
+            number = number.wrapping_mul(6364136223846793005).wrapping_add(99);
+            (number >> 33) % below
+        };
+        let mut map = |count: usize| {
+            let mut map = SpaceMap {
+                root: r"C:\".into(),
+                files: count as u64,
+                ..Default::default()
+            };
+            for _ in 0..count {
+                let path = format!(r"C:\Folder {}\Été {}", next(90), next(400));
+                map.folders.push(Folder {
+                    // Another spelling is the same folder. A repeated row isn't.
+                    path: if next(9) == 0 {
+                        path.replace('\\', "/")
+                    } else {
+                        path
+                    },
+                    bytes: next(1000),
+                    ..Default::default()
+                });
+                map.largest.push(crate::Core::spacemap::BigFile {
+                    path: format!(r"C:\file {}", next(1 << 30)),
+                    bytes: next(1 << 40),
+                });
+            }
+            Report::new(&[], Some(map))
+        };
+        let (older, mut newer) = (map(9000), map(11000));
+        for gap in [false, true] {
+            if gap {
+                let map = newer.space_map.as_mut().unwrap();
+                let path = &map.folders[4000].path;
+                map.unreadable = vec![crate::Core::spacemap::sample_gap(path)];
+                map.skipped = 1;
+            }
+            let expected = compared_one_by_one(
+                older.space_map.as_ref().unwrap(),
+                newer.space_map.as_ref().unwrap(),
+            );
+            assert!(expected.len() > 1000);
+            for threads in [1, 2, 8] {
+                threads::with_threads(threads, || {
+                    assert_eq!(compare(&older, &newer), expected);
+                });
+            }
+        }
+        let encode = |threads| {
+            threads::with_threads(threads, || {
+                let text = encode_report(&newer).unwrap();
+                assert_eq!(decode_report(&text).unwrap(), newer);
+                // One changed byte in any row is noticed by its own thread.
+                let place = text.rfind("bytes: ").unwrap();
+                let broken = format!("{}bytes:  {}", &text[..place], &text[place + 7..]);
+                assert!(pretty::read(&broken).is_err());
+                let copy = crate::Core::document::report_text(&newer).unwrap();
+                (text, copy)
+            })
+        };
+        let one = encode(1);
+        for threads in [3, 8] {
+            assert!(encode(threads) == one);
         }
     }
 

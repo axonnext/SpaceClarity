@@ -8,14 +8,16 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0},
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
     System::{
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW, GetTickCount},
         Threading::{
-            GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
+            GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, GetProcessTimes,
+            GetSystemTimes, INFINITE, OpenProcessToken, SetThreadPriority,
+            THREAD_MODE_BACKGROUND_BEGIN, WaitForSingleObject,
         },
     },
     UI::{
@@ -182,6 +184,59 @@ pub(super) fn ordinary_local_path(path: &Path) -> io::Result<PathBuf> {
         result.push(name);
     }
     Ok(result)
+}
+
+/// A path with its short names written out in full. Windows gives programs
+/// TEMP in its short form, such as `C:\Users\ALEXAN~1\AppData\Local\Temp`,
+/// when the user name is long or has a space, and some installers register
+/// one. Scans compare names and open a folder only by its full name. A path
+/// that Windows can't look up stays as it is.
+pub fn long_path(path: &Path) -> PathBuf {
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    // Every short name Windows makes has a tilde. Never ask a network share.
+    let tilde = |name: &OsStr| name.encode_wide().any(|unit| unit == u16::from(b'~'));
+    if !path
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if tilde(name)))
+        || !crate::Core::catalog::local_volume(path)
+    {
+        return path.to_owned();
+    }
+    let Ok(source) = checked_wide(path.as_os_str()) else {
+        return path.to_owned();
+    };
+    let mut buf = vec![0u16; 512];
+    loop {
+        // SAFETY: a live nul-terminated path and a buffer of the stated size.
+        let len = unsafe {
+            GetLongPathNameW(source.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
+        } as usize;
+        if len == 0 || buf.len() > 32_768 {
+            return path.to_owned();
+        }
+        if len < buf.len() {
+            return PathBuf::from(OsString::from_wide(&buf[..len]));
+        }
+        // Too small: the length then includes the terminator.
+        buf.resize(len.max(buf.len() + 1), 0);
+    }
+}
+
+/// The short form of an existing path. None on a volume set not to keep
+/// short names, where no test can use one.
+#[cfg(test)]
+pub(crate) fn short_path(path: &Path) -> Option<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let source = checked_wide(path.as_os_str()).unwrap();
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: a live nul-terminated path and a buffer of the stated size.
+    let len = unsafe { GetShortPathNameW(source.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    assert!(len != 0 && (len as usize) < buf.len());
+    let short = OsString::from_wide(&buf[..len as usize]);
+    short
+        .encode_wide()
+        .any(|unit| unit == u16::from(b'~'))
+        .then(|| short.into())
 }
 
 fn shell(verb: &str, target: &OsStr, args: Option<&OsStr>, wait: bool) -> io::Result<()> {
@@ -377,6 +432,104 @@ pub fn on_ac_power() -> bool {
     unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 1 }
 }
 
+/// A computer that can't say how it is powered has no battery to save.
+pub fn power() -> super::Power {
+    let mut status: SYSTEM_POWER_STATUS = unsafe { zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        super::Power::Mains
+    } else if status.SystemStatusFlag == 1 {
+        super::Power::Saver
+    } else if status.ACLineStatus == 0 {
+        super::Power::Battery
+    } else {
+        super::Power::Mains
+    }
+}
+
+pub fn processor_time() -> Option<super::ProcessorTime> {
+    let mut times = [FILETIME::default(); 7];
+    let [idle, kernel, user, created, ended, own_kernel, own_user] = &mut times;
+    // SAFETY: every output is a separate, writable FILETIME, and the pseudo
+    // handle always refers to this program.
+    let read = unsafe {
+        GetSystemTimes(idle, kernel, user) != 0
+            && GetProcessTimes(GetCurrentProcess(), created, ended, own_kernel, own_user) != 0
+    };
+    let [idle, kernel, user, _, _, own_kernel, own_user] =
+        times.map(|time| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime));
+    read.then_some(super::ProcessorTime {
+        // Windows counts idle time as kernel time.
+        total: kernel + user,
+        idle,
+        own: own_kernel + own_user,
+    })
+}
+
+/// Give this thread the processor and the drive only when nothing else needs
+/// them. It lasts until the thread ends.
+pub fn work_in_background() {
+    // SAFETY: the pseudo handle always refers to the calling thread.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
+/// Whether the path's drive has to move its heads between two places, as a
+/// hard disk does. `None` for a drive that isn't built in, or that doesn't say.
+pub fn seek_penalty(path: &Path) -> Option<bool> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{
+                DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY,
+                PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+            },
+        },
+    };
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    let letter = char::from(letter);
+    // DRIVE_FIXED. Never wake a card reader or ask a network share.
+    if unsafe { GetDriveTypeW(wide(format!(r"{letter}:\")).as_ptr()) } != 3 {
+        return None;
+    }
+    // Asks for no access to the volume, which any account may do.
+    let volume = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(format!(r"\\.\{letter}:"))
+        .ok()?;
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    // Read as plain bytes. A driver's answer is never trusted to be a bool.
+    let mut answer = [0u8; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()];
+    let mut read = 0;
+    // SAFETY: the volume stays open, and both buffers have the stated sizes.
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            answer.as_mut_ptr().cast(),
+            answer.len() as u32,
+            &mut read,
+            null_mut(),
+        )
+    };
+    let place = std::mem::offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty);
+    (ok != 0 && read as usize > place).then(|| answer[place] != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,6 +551,39 @@ mod tests {
                 ordinary_local_path(&root.join(component)).is_err(),
                 "{component}"
             );
+        }
+    }
+
+    #[test]
+    fn a_short_path_is_written_out_in_full() {
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+        let parent = env::temp_dir().join(format!("spaceclarity long names {}", std::process::id()));
+        let folder = parent.join("A folder with spaces");
+        fs::create_dir_all(&folder).unwrap();
+        // Whichever form TEMP has here, the result is the only name a scan
+        // accepts for the folder.
+        let full = long_path(&folder);
+        let handle = fs::OpenOptions::new()
+            .access_mode(0x80) // FILE_READ_ATTRIBUTES
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(&folder)
+            .unwrap();
+        crate::Core::spacemap::verify_read_path(&handle, &full).unwrap();
+        drop(handle);
+        if let Some(short) = short_path(&folder) {
+            assert_ne!(short, full);
+            assert!(long_path(&short).as_os_str().eq_ignore_ascii_case(&full));
+        }
+        fs::remove_dir_all(&parent).unwrap();
+        // A tilde can be part of a full name, and nothing is looked up on a
+        // network share or for a relative path.
+        for same in [
+            r"\\server\share\FOLDER~1",
+            r"FOLDER~1\file",
+            r"C:\no such folder~1\file",
+            r"C:\Windows",
+        ] {
+            assert_eq!(long_path(Path::new(same)), Path::new(same));
         }
     }
 

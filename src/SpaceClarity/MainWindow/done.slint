@@ -306,7 +306,8 @@ component SkipInspector inherits Card {
         x: 12px; y: 74px; width: parent.width * 0.38 - 22px; height: parent.height - self.y - 78px;
         horizontal-scrollbar-policy: always-off;
         for row[i] in DoneData.skip-rows : SkipEntry {
-            width: records.visible-width; item: row; index: i;
+            width: records.visible-width - (records.content-height > records.visible-height ? 14px : 0px);
+            item: row; index: i;
         }
     }
     if DoneData.skip-rows.length > 0 : Rectangle {

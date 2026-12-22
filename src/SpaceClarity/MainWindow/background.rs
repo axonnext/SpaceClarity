@@ -231,17 +231,8 @@ impl Background {
             let started = thread::Builder::new()
                 .name("Weekly cache review".into())
                 .spawn(move || {
-                    #[cfg(windows)]
-                    {
-                        use windows_sys::Win32::System::Threading::{
-                            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-                        };
-                        // SAFETY: the pseudo-handle belongs to this dedicated worker.
-                        // Its background scheduling mode ends with the thread.
-                        unsafe {
-                            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)
-                        };
-                    }
+                    // The threads that help with the scan do the same.
+                    platform::work_in_background();
                     let _ = send.send(weekly_total(engine::scan_weekly(&token)));
                 });
             if started.is_err() {

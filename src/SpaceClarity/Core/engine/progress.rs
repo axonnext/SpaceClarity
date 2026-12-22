@@ -166,8 +166,16 @@ impl Progress {
         }
     }
 
+    /// Bytes found so far at the active location. Several threads count, so
+    /// an older total can arrive after a newer one.
     pub fn measured(&self, current_bytes: u64) {
-        self.current_bytes.store(current_bytes, Ordering::Relaxed);
+        self.current_bytes
+            .fetch_max(current_bytes, Ordering::Relaxed);
+    }
+
+    /// What the active location comes to, once its files are all known.
+    pub(super) fn settled(&self, bytes: u64) {
+        self.current_bytes.store(bytes, Ordering::Relaxed);
     }
 
     pub fn examine(&self, count: u64) {

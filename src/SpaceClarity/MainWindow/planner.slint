@@ -71,10 +71,10 @@ component Quantity inherits Rectangle {
 component Controls inherits Card {
     in property <bool> simulation;
     ScrollView {
-        x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px;
+        x: 12px; y: 8px; width: parent.width - 19px; height: parent.height - 16px;
         content-height: content.height;
         content := Rectangle {
-            x: 5px; width: parent.width - 14px;
+            x: 5px; width: parent.width - 19px;
             height: root.simulation ? 384px : (root.height >= 514px ? 494px : 405px);
             LabelText {
                 x: 0px; width: parent.width - 132px; height: 34px; y: 5px;

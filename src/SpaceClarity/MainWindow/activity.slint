@@ -1,5 +1,5 @@
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText, TabRow } from "../Controls/common.slint";
 
 export struct ActivityRow {
     title: string, detail: string, value: string, before: string, after: string,
@@ -202,7 +202,7 @@ component Comparison inherits Card {
             LabelText { x: 15px; width: parent.width * 0.31; font-size: 12px; color: Ui.muted; text: Ui.tr("Watched folder"); }
             LabelText { x: parent.width * 0.33; width: 12%; font-size: 12px; color: Ui.muted; text: Ui.tr("Size before"); horizontal-alignment: right; }
             LabelText { x: parent.width * 0.46; width: 12%; font-size: 12px; color: Ui.muted; text: Ui.tr("Size after"); horizontal-alignment: right; }
-            LabelText { x: parent.width * 0.59; width: 24%; font-size: 12px; color: Ui.muted; text: Ui.tr("Added / edited / removed"); horizontal-alignment: center; }
+            FittedText { x: parent.width * 0.59; width: 24%; font-size: 12px; ink: Ui.muted; text: Ui.tr("Added / edited / removed"); horizontal-alignment: center; }
             LabelText { x: parent.width * 0.83; width: parent.width * 0.17 - 16px; font-size: 12px; color: Ui.muted; text: Ui.tr("Change"); horizontal-alignment: right; }
         }
     }
@@ -305,13 +305,16 @@ component ActivityOverview inherits Rectangle {
     private property <length> content-y: root.show-installer ? 151px : 82px;
     private property <bool> active: root.tracker ? ActivityData.tracking : ActivityData.monitoring;
     private property <bool> extra: !root.tracker && !root.active && ActivityData.has-data;
+    // A long heading takes the room that the status and buttons leave.
+    private property <length> pill: status.preferred-width + (ActivityData.partial ? 47px : 30px);
+    private property <length> controls-x: field.visible ? field.x : root.extra ? main.x - 106px : main.visible ? main.x : root.width;
     heading := LabelText {
-        x: 0px; y: 0px; height: 37px; width: min(self.preferred-width + 3px, root.width * 0.32);
+        x: 0px; y: 0px; height: 37px; width: min(self.preferred-width + 3px, max(root.width * 0.32, root.controls-x - root.pill - 25px));
         text: root.tracker ? Ui.tr("Install tracker") : Ui.tr("Live monitor"); font-size: 26px; font-weight: 700;
     }
     Rectangle {
         x: heading.width + 13px; y: 5px; height: 26px;
-        width: max(0px, min(status.preferred-width + (ActivityData.partial ? 47px : 30px), main.x - self.x - 12px - (root.extra ? 106px : root.tracker && !root.active ? field.width + 12px : 0px)));
+        width: max(0px, min(root.pill, main.x - self.x - 12px - (root.extra ? 106px : root.tracker && !root.active ? field.width + 12px : 0px)));
         border-radius: 13px; background: ActivityData.partial ? (Ui.dark ? Ui.warning : #fff0d8)
             : root.active ? Ui.soft : (Ui.dark ? Ui.stripe : #e9efed);
         Rectangle { x: 10px; width: 7px; height: 7px; border-radius: 4px; background: ActivityData.partial ? Ui.amber : root.active ? Ui.teal : Ui.muted; }
@@ -349,7 +352,8 @@ component ActivityOverview inherits Rectangle {
         clicked => { ActivityData.secondary-action(root.section); }
     }
     LabelText {
-        x: 1px; y: 39px; width: parent.width - 2px; height: 36px;
+        // Room for a second line, which a translation or a narrow window needs.
+        x: 1px; y: 38px; width: parent.width - 2px; height: 40px;
         text: ActivityData.hint; wrap: word-wrap; color: Ui.muted;
     }
     if root.show-installer : InstallerBar {
@@ -418,7 +422,7 @@ component MeasurementDetails inherits Rectangle {
     changed current => { explanation.content-y = 0px; }
     changed query => { entries.content-y = 0px; explanation.content-y = 0px; }
     changed scope => { entries.content-y = 0px; explanation.content-y = 0px; }
-    LabelText {
+    FittedText {
         x: 0px; y: 0px; height: 42px; width: back.x - 12px;
         text: (root.tracker ? Ui.tr("Install tracker") : Ui.tr("Live monitor")) + "   ·   " + Ui.tr("Measurement details");
         font-size: 23px; font-weight: 700;
@@ -440,10 +444,10 @@ component MeasurementDetails inherits Rectangle {
     }
     if !root.tracker && root.scope != 3 : Card {
         x: 0px; y: 79px; width: root.left-width; height: 42px; border-radius: 11px;
-        for label[i] in [Ui.tr("All issues"), Ui.tr("Process writes"), Ui.tr("Folder changes")] : Btn {
-            x: 4px + i * (parent.width - 8px) / 3; y: 4px; width: (parent.width - 8px) / 3;
-            flat: true; compact: true; text: label; selected: root.scope == i;
-            clicked => { ActivityData.issue-filter(i, root.query); }
+        TabRow {
+            x: 4px; y: 4px; width: parent.width - 8px; height: 34px;
+            names: [Ui.tr("All issues"), Ui.tr("Process writes"), Ui.tr("Folder changes")];
+            current: root.scope; pick(i) => { ActivityData.issue-filter(i, root.query); }
         }
     }
     if root.scope == 3 : Btn {

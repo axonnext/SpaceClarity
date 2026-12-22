@@ -1,14 +1,21 @@
 //! Read-only attribution. No paths or classifications here can become cleanup actions.
 use crate::Core::{
     catalog::{local_volume, steam},
-    spacemap::{self, Entry, Frame},
+    spacemap::{
+        self, DirGuard, Entry, Frame,
+        walk::{self, Begin, Folder, Opened, Parts, Survey},
+    },
+    threads::{self, Lanes},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
 const MAX_ROOTS: usize = 4096;
@@ -101,6 +108,18 @@ impl Issues {
             os_error,
         });
     }
+    /// Add what another thread noted.
+    fn append(&mut self, more: Issues) {
+        self.total += more.total - more.rows.len();
+        for issue in more.rows {
+            self.total += 1;
+            let bytes = issue.path.len() + issue.app.len();
+            if self.rows.len() < MAX_ISSUES && self.bytes + bytes <= MAX_ISSUE_BYTES {
+                self.bytes += bytes;
+                self.rows.push(issue);
+            }
+        }
+    }
     fn error(&mut self, path: &Path, app: &str, e: &io::Error) {
         self.add(path, app, spacemap::inventory_error(e), e.raw_os_error());
     }
@@ -173,7 +192,9 @@ struct Plan<'a> {
     roots: BTreeMap<PathBuf, Root>,
     aliases: HashMap<String, String>,
     remaining: usize,
-    manifest_bytes: u64,
+    /// Manifests are read on several threads, which share this allowance.
+    manifest_bytes: AtomicU64,
+    manifests_limited: AtomicBool,
     issues: Issues,
     limited: bool,
 }
@@ -184,7 +205,8 @@ impl<'a> Plan<'a> {
             roots: BTreeMap::new(),
             aliases: HashMap::new(),
             remaining: MAX_DISCOVERY,
-            manifest_bytes: MAX_MANIFEST_BYTES,
+            manifest_bytes: AtomicU64::new(MAX_MANIFEST_BYTES),
+            manifests_limited: AtomicBool::new(false),
             issues: Issues::default(),
             limited: false,
         }
@@ -278,7 +300,7 @@ impl<'a> Plan<'a> {
                 return Ok(vec![]);
             }
         };
-        let mut dir = match Frame::open(path, 0, None) {
+        let mut dir = match Frame::open(path, None) {
             Ok(dir) => dir,
             Err(e) => {
                 self.issues.error(path, "", &e);
@@ -359,7 +381,7 @@ impl<'a> Plan<'a> {
 
     // Only read bounded, regular manifests. A library path never grants permission
     // to open a UNC share, to follow a junction, or to run an uninstall command.
-    fn document(&mut self, path: &Path) -> io::Result<Option<steam::Value>> {
+    fn document(&self, path: &Path) -> io::Result<Option<steam::Value>> {
         if !acceptable(path) || self.stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -399,11 +421,17 @@ impl<'a> Plan<'a> {
             spacemap::verify_read_path(&file, path)?;
         }
         let size = meta.len();
-        if size > 4 * 1024 * 1024 || size > self.manifest_bytes {
-            self.limited = true;
+        if size > 4 * 1024 * 1024
+            || self
+                .manifest_bytes
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(size)
+                })
+                .is_err()
+        {
+            self.manifests_limited.store(true, Ordering::Relaxed);
             return Ok(None);
         }
-        self.manifest_bytes -= size;
         let mut bytes = Vec::new();
         file.take(size + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != size {
@@ -440,6 +468,7 @@ impl<'a> Plan<'a> {
         for library in libraries.values() {
             check(self.stop)?;
             let apps = library.join("steamapps");
+            let mut manifests = Vec::new();
             for file in self.discover_entries(&apps, true)? {
                 if !self.budget()? {
                     break;
@@ -454,7 +483,18 @@ impl<'a> Plan<'a> {
                 else {
                     continue;
                 };
-                let doc = match self.document(&file) {
+                manifests.push((id, file));
+            }
+            let mut lanes = Lanes::default();
+            let lane = lanes.drive(&apps);
+            let documents = threads::map_lanes(
+                lanes.media,
+                manifests.len(),
+                |_| lane,
+                |i| self.document(&manifests[i].1),
+            );
+            for ((id, file), document) in manifests.into_iter().zip(documents) {
+                let doc = match document {
                     Ok(Some(doc)) => doc,
                     Ok(None) => {
                         self.issues.add(&file, "Steam", MANIFEST, None);
@@ -487,6 +527,7 @@ impl<'a> Plan<'a> {
                 );
             }
         }
+        self.limited |= self.manifests_limited.load(Ordering::Relaxed);
         for lib in libraries.values() {
             for (sub, kind) in [
                 ("workshop/content", Workshop),
@@ -603,7 +644,7 @@ fn installed(
                 continue;
             }
         };
-        let path = PathBuf::from(path.trim().trim_matches('"'));
+        let path = crate::Core::platform::long_path(Path::new(path.trim().trim_matches('"')));
         // An uninstall key can be written by a normal user. Only accept a
         // descendant of an installation container; never crawl an arbitrary
         // registry-provided home directory, drive, or system folder.
@@ -650,7 +691,8 @@ fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
     }
     let mut steam = BTreeMap::new();
     if let Ok(Some(k)) = open(HKEY_CURRENT_USER, r"Software\Valve\Steam", 0)
-        && let Some(path) = string(&k, "SteamPath").map(PathBuf::from)
+        && let Some(path) =
+            string(&k, "SteamPath").map(|p| crate::Core::platform::long_path(Path::new(&p)))
         && acceptable(&path)
     {
         steam.insert(key(&path), path);
@@ -738,143 +780,249 @@ fn classify(parent: Kind, path: &Path, directory: bool) -> Kind {
     }
 }
 
-struct Walk {
-    frame: Frame,
+/// What a folder counts as.
+struct Spot {
     kind: Kind,
-    category_root: PathBuf,
+    /// The folder that gave it this kind.
+    category: Arc<Path>,
+    depth: usize,
+}
+
+/// What one folder holds. Files are matched with the other folders later.
+struct Counted {
+    kind: Kind,
+    category: Arc<Path>,
+    /// Log files count for the folder they are in.
+    folder: Arc<Path>,
+    /// Identity, size and whether it is a log.
+    files: Vec<((u64, u64), u64, bool)>,
+    issues: Issues,
+}
+
+impl Counted {
+    fn new(path: &Path, kind: Kind, category: Arc<Path>) -> Self {
+        Self {
+            kind,
+            folder: if *category == *path {
+                category.clone()
+            } else {
+                path.into()
+            },
+            category,
+            files: Vec::new(),
+            issues: Issues::default(),
+        }
+    }
+}
+
+/// Reads the folders of every app.
+struct Meter<'a> {
+    plan: &'a Plan<'a>,
+    roots: &'a [&'a Root],
+    limit: usize,
+    entries: AtomicUsize,
+    limited: AtomicBool,
+}
+
+impl Meter<'_> {
+    fn full(&self) -> bool {
+        let full = self.entries.load(Ordering::Relaxed) >= self.limit;
+        if full {
+            self.limited.store(true, Ordering::Relaxed);
+        }
+        full
+    }
+}
+
+impl Survey for Meter<'_> {
+    /// The app, and the folders that lead to it.
+    type Tree = (usize, Vec<DirGuard>);
+    type Place = Spot;
+    type Found = Counted;
+    type Output = io::Result<Vec<Counted>>;
+
+    fn begin(&self, index: usize) -> Begin<Self> {
+        let root = self.roots[index];
+        if self.full() {
+            return Begin::Done(Ok(Vec::new()));
+        }
+        let category: Arc<Path> = root.path.as_path().into();
+        let mut found = Counted::new(&root.path, root.kind, category.clone());
+        let opened = spacemap::hold_read_directories(&root.path).and_then(|guards| {
+            let frame = Frame::open(&root.path, None);
+            // A folder that disappears after its parents were opened is
+            // reported. One that was never there isn't.
+            frame
+                .map(|frame| (guards, frame))
+                .inspect_err(|e| found.issues.error(&root.path, &root.name, e))
+        });
+        match opened {
+            Ok((guards, frame)) => Begin::Walk {
+                tree: (index, guards),
+                root: frame,
+                place: Spot {
+                    kind: root.kind,
+                    category,
+                    depth: 1,
+                },
+                found,
+            },
+            Err(e) => {
+                if found.issues.total == 0 && e.kind() != io::ErrorKind::NotFound {
+                    found.issues.error(&root.path, &root.name, &e);
+                }
+                Begin::Done(Ok(vec![found]))
+            }
+        }
+    }
+
+    fn open(
+        &self,
+        tree: &Self::Tree,
+        path: &Path,
+        expected: Option<u64>,
+        spot: &Spot,
+    ) -> Opened<Counted> {
+        let mut found = Counted::new(path, spot.kind, spot.category.clone());
+        match Frame::open(path, expected) {
+            Ok(frame) => Opened::Folder(frame, found),
+            Err(e) => {
+                found.issues.error(path, &self.roots[tree.0].name, &e);
+                Opened::Skip(Some(found))
+            }
+        }
+    }
+
+    fn list(
+        &self,
+        tree: &Self::Tree,
+        folder: &mut Folder<'_, Self>,
+        spot: &Spot,
+        found: &mut Counted,
+    ) -> io::Result<()> {
+        let name = &self.roots[tree.0].name;
+        let issues = &mut found.issues;
+        while !self.full() {
+            folder.go_on()?;
+            let entry = match folder.next_inventory(|p, r, code| issues.add(p, name, r, code)) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(e) => {
+                    issues.listing(folder.path(), name, &e);
+                    break;
+                }
+            };
+            self.entries.fetch_add(1, Ordering::Relaxed);
+            match entry {
+                Entry::Skipped => (), // The inventory callback already recorded it.
+                Entry::Directory(path, expected) => {
+                    let deep = spot.depth >= MAX_DEPTH;
+                    if deep || path.as_os_str().len() > 2048 {
+                        let reason = if deep { DEPTH_LIMIT } else { LENGTH_LIMIT };
+                        issues.add(&path, name, reason, None);
+                        self.limited.store(true, Ordering::Relaxed);
+                        continue;
+                    }
+                    if self.plan.roots.contains_key(&key(&path)) {
+                        continue;
+                    }
+                    if !crate::Core::engine::fs_guard::regular_absolute(&path) {
+                        issues.add(&path, name, "The location could not be verified.", None);
+                        continue;
+                    }
+                    let kind = classify(spot.kind, &path, true);
+                    let category = if kind == spot.kind {
+                        spot.category.clone()
+                    } else {
+                        path.as_path().into()
+                    };
+                    let depth = spot.depth + 1;
+                    folder.enter(
+                        path,
+                        expected,
+                        Spot {
+                            kind,
+                            category,
+                            depth,
+                        },
+                    );
+                }
+                Entry::File(path, len, id, _) => {
+                    if id.1 == 0 {
+                        issues.add(
+                            &path,
+                            name,
+                            "This file has no reliable identity for counting it once.",
+                            None,
+                        );
+                        continue;
+                    }
+                    let log = classify(spot.kind, &path, false) != spot.kind;
+                    found.files.push((id, len, log));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn files(&self, _: &Self::Tree, _: Vec<Entry>) -> io::Result<Counted> {
+        unreachable!("app storage never opens a file")
+    }
+
+    fn finish(
+        &self,
+        _: usize,
+        tree: &Self::Tree,
+        found: io::Result<Parts<Counted>>,
+    ) -> Self::Output {
+        let found = found?;
+        spacemap::revalidate_read_directories(&tree.1)?;
+        let mut folders = Vec::new();
+        found.all(|folder| folders.push(folder));
+        Ok(folders)
+    }
 }
 
 #[derive(Default)]
 struct Count {
     seen: HashSet<(u64, u64)>,
     parts: BTreeMap<(String, Kind, PathBuf), (u64, u64)>,
-    entries: usize,
     issues: Issues,
     limited: bool,
 }
 
 impl Count {
-    fn measure(&mut self, plan: &Plan<'_>, root: &Root, limit: usize) -> io::Result<()> {
-        let guards = match spacemap::hold_read_directories(&root.path) {
-            Ok(g) => g,
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    self.issues.error(&root.path, &root.name, &e);
-                }
-                return Ok(());
+    /// Add an app's folders. A file with several names counts for the first.
+    fn add(&mut self, root: &Root, folders: Vec<Counted>) {
+        for folder in folders {
+            self.issues.append(folder.issues);
+            if self.parts.len() >= MAX_PARTS {
+                self.limited |= !folder.files.is_empty();
+                continue;
             }
-        };
-        let first = match Frame::open(&root.path, 0, None) {
-            Ok(first) => first,
-            Err(e) => {
-                self.issues.error(&root.path, &root.name, &e);
-                return Ok(());
-            }
-        };
-        let mut stack = vec![Walk {
-            frame: first,
-            kind: root.kind,
-            category_root: root.path.clone(),
-        }];
-        while !stack.is_empty() {
-            check(plan.stop)?;
-            if self.entries >= limit || self.parts.len() >= MAX_PARTS {
-                self.limited = true;
-                break;
-            }
-            let full = stack.len() >= MAX_DEPTH;
-            let current = stack.last_mut().unwrap();
-            let entry = match current
-                .frame
-                .next_inventory(|p, r, code| self.issues.add(p, &root.name, r, code))
-            {
-                Ok(Some(e)) => e,
-                done => {
-                    if let Err(e) = done {
-                        self.issues.listing(current.frame.path(), &root.name, &e);
-                    }
-                    current.frame.guard.revalidate()?;
-                    stack.pop();
-                    continue;
-                }
-            };
-            self.entries += 1;
-            match entry {
-                Entry::Skipped => (), // The inventory callback already recorded it.
-                Entry::Directory(path, expected) => {
-                    if full || path.as_os_str().len() > 2048 {
-                        self.issues.add(
-                            &path,
-                            &root.name,
-                            if full { DEPTH_LIMIT } else { LENGTH_LIMIT },
-                            None,
-                        );
-                        self.limited = true;
-                        continue;
-                    }
-                    if plan.roots.contains_key(&key(&path)) {
-                        continue;
-                    }
-                    if !crate::Core::engine::fs_guard::regular_absolute(&path) {
-                        self.issues.add(
-                            &path,
-                            &root.name,
-                            "The location could not be verified.",
-                            None,
-                        );
-                        continue;
-                    }
-                    let frame = match Frame::open(&path, 0, expected) {
-                        Ok(frame) => frame,
-                        Err(e) => {
-                            self.issues.error(&path, &root.name, &e);
-                            continue;
-                        }
-                    };
-                    let kind = classify(current.kind, &path, true);
-                    let category_root = if kind == current.kind {
-                        current.category_root.clone()
-                    } else {
-                        path
-                    };
-                    stack.push(Walk {
-                        frame,
-                        kind,
-                        category_root,
-                    });
-                }
-                Entry::File(path, len, id, _) => {
-                    if id.1 == 0 {
-                        self.issues.add(
-                            &path,
-                            &root.name,
-                            "This file has no reliable identity for counting it once.",
-                            None,
-                        );
-                        continue;
-                    }
-                    if !self.seen.insert(id) {
-                        continue;
-                    }
-                    let kind = classify(current.kind, &path, false);
-                    let folder = if kind == current.kind {
-                        &current.category_root
-                    } else {
-                        path.parent().unwrap_or(&root.path)
-                    };
-                    let (bytes, files) = self
-                        .parts
-                        .entry((root.name.clone(), kind, folder.to_owned()))
-                        .or_default();
+            let mut sums = [(0u64, 0u64); 2];
+            for (id, len, log) in folder.files {
+                if self.seen.insert(id) {
+                    let (bytes, files) = &mut sums[usize::from(log)];
                     *bytes = bytes.saturating_add(len);
                     *files += 1;
                 }
             }
+            for ((bytes, files), (kind, path)) in sums
+                .into_iter()
+                .zip([(folder.kind, &folder.category), (Logs, &folder.folder)])
+            {
+                if files == 0 {
+                    continue;
+                }
+                let part = self
+                    .parts
+                    .entry((root.name.clone(), kind, path.to_path_buf()))
+                    .or_default();
+                part.0 = part.0.saturating_add(bytes);
+                part.1 += files;
+            }
         }
-        for active in stack {
-            active.frame.guard.revalidate()?;
-        }
-        spacemap::revalidate_read_directories(&guards)
     }
 
     fn finish(self) -> Inventory {
@@ -921,15 +1069,25 @@ fn measure(plan: &Plan<'_>, limit: usize) -> io::Result<Inventory> {
     // Explicit application/game locations get first claim on hard links.
     let mut roots: Vec<_> = plan.roots.values().collect();
     roots.sort_by_key(|root| std::cmp::Reverse(root.source));
-    for root in roots {
-        check(plan.stop)?;
-        if count.entries >= limit || count.parts.len() >= MAX_PARTS {
-            count.limited = true;
-            break;
+    let mut lanes = Lanes::default();
+    let places: Vec<_> = roots.iter().map(|root| lanes.drive(&root.path)).collect();
+    let meter = Meter {
+        plan,
+        roots: &roots,
+        limit,
+        entries: AtomicUsize::new(0),
+        limited: AtomicBool::new(false),
+    };
+    let threads = threads::Plan::new(lanes.media);
+    walk::walk(&meter, threads, &places, plan.stop, |next| {
+        for root in &roots {
+            let folders = next().ok_or(io::ErrorKind::Interrupted)?;
+            count.add(root, folders?);
         }
-        count.measure(plan, root, limit)?;
-    }
+        io::Result::Ok(())
+    })?;
     check(plan.stop)?;
+    count.limited |= meter.limited.load(Ordering::Relaxed);
     Ok(count.finish())
 }
 

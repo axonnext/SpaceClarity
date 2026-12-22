@@ -1,5 +1,6 @@
 //! Read the installed language directory once at launch. UI labels can change
 //! independently of the identifiers used by scans and persisted reports.
+use crate::Core::threads;
 use serde_axon::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -279,11 +280,9 @@ impl Catalogue {
             }
         }
         files.sort();
-        let mut result = Self::load(
-            files
-                .into_iter()
-                .map(|(name, path)| (name, read_pack(&path))),
-        );
+        let contents = threads::map(files.len(), |i| read_pack(&files[i].1));
+        let names = files.into_iter().map(|(name, _)| name);
+        let mut result = Self::load(names.zip(contents));
         result.errors.extend(errors);
         result
     }
@@ -302,8 +301,10 @@ impl Catalogue {
             .collect();
         let mut errors = Vec::new();
         let mut groups = BTreeMap::<String, Vec<(String, Source)>>::new();
-        for (name, content) in files {
-            let src = match content
+        let files: Vec<_> = files.into_iter().collect();
+        let sources = threads::map(files.len(), |i| {
+            let content = files[i].1.as_ref();
+            content
                 .map_err(|e| {
                     if e.kind() == std::io::ErrorKind::FileTooLarge {
                         Problem::new(TOO_LARGE, e.to_string())
@@ -311,8 +312,10 @@ impl Catalogue {
                         Problem::new("Language file unavailable", e.to_string())
                     }
                 })
-                .and_then(|s| parse(&s))
-            {
+                .and_then(|text| parse(text))
+        });
+        for ((name, _), source) in files.into_iter().zip(sources) {
+            let src = match source {
                 Ok(src) => src,
                 Err(mut err) => {
                     err.context = format!("{name} · {}", err.context);
@@ -861,6 +864,9 @@ mod tests {
             ("1 location selected", "1 emplacement sélectionné", "Выбрано расположений: 1"),
             ("1 skipped", "1 ignoré", "Пропущено: 1"),
             ("{} skipped", "{} ignorés", "Пропущено: {}"),
+            ("1 added", "1 ajouté", "Добавлено: 1"),
+            ("1 edited", "1 modifié", "Изменено: 1"),
+            ("{} removed", "{} supprimés", "Удалено: {}"),
         ] {
             assert_eq!(c.translate(key, fr), french);
             assert_eq!(c.translate(key, ru), russian);

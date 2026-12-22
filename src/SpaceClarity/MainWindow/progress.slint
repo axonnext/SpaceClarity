@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AnimatedBar, ProgressRing } from "../Controls/progress.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText } from "../Controls/common.slint";
 
 export struct ProgressRow {
     title: string, amount: string, active: bool, done: bool,
@@ -43,10 +43,10 @@ component ProgressEntry inherits Rectangle {
             width: 5px; height: 5px; border-radius: 3px; background: Ui.teal;
         }
     }
-    LabelText {
+    FittedText {
         x: 34px; width: parent.width - (root.item.amount == "" ? 42px : 129px);
         height: 100%;
-        color: root.item.active ? Ui.teal : root.item.done ? Ui.ink : Ui.muted;
+        ink: root.item.active ? Ui.teal : root.item.done ? Ui.ink : Ui.muted;
         font-weight: root.item.active ? 650 : 500;
         text: root.item.title;
     }

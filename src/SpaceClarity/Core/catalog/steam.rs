@@ -1,5 +1,6 @@
 //! A bounded Valve KeyValues reader for local Steam manifests. Duplicate keys are rejected.
 use super::*;
+use crate::Core::threads::{self, Lanes};
 use std::io::Read;
 
 const MAX_DOC: usize = 4 * 1024 * 1024;
@@ -292,24 +293,36 @@ pub(super) fn discover(c: &mut Catalogue<'_>, root: &Path) {
         let Ok(entries) = fs::read_dir(&apps) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if cancelled(c.stop) {
-                return;
-            }
-            let filename = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            let Some(id) = filename
-                .strip_prefix("appmanifest_")
-                .and_then(|n| n.strip_suffix(".acf"))
-                .and_then(|s| s.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            let Some(doc) = read(&entry.path()) else {
-                continue;
-            };
-            let Some(g) = game(&doc, id, now) else {
-                continue;
-            };
+        let manifests: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let filename = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let id = filename
+                    .strip_prefix("appmanifest_")?
+                    .strip_suffix(".acf")?
+                    .parse::<u32>()
+                    .ok()?;
+                Some((id, entry.path()))
+            })
+            .collect();
+        let mut lanes = Lanes::default();
+        let lane = lanes.drive(&apps);
+        let games = threads::map_lanes(
+            lanes.media,
+            manifests.len(),
+            |_| lane,
+            |i| {
+                let (id, path) = &manifests[i];
+                if cancelled(c.stop) {
+                    return None;
+                }
+                game(&read(path)?, *id, now)
+            },
+        );
+        if cancelled(c.stop) {
+            return;
+        }
+        for g in games.into_iter().flatten() {
             if !seen_games.insert(g.id) {
                 continue;
             }

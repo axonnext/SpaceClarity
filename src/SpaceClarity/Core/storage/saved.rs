@@ -1,6 +1,7 @@
 //! The report picker owns the selection. A path inside a document cannot
 //! authorise removal. Only app-generated files in this account are eligible.
 use super::*;
+use crate::Core::threads::Lanes;
 
 #[derive(Clone)]
 pub(crate) struct SavedReport {
@@ -68,33 +69,35 @@ pub(crate) fn saved_reports() -> io::Result<Vec<SavedReport>> {
 
 fn saved_in(dir: &Path) -> io::Result<Vec<SavedReport>> {
     let guards = storage_parents(dir)?;
-    let mut rows = Vec::new();
-    for path in report_paths_from(dir)? {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
+    let paths = report_paths_from(dir)?;
+    let read = |index: usize| {
+        let path = &paths[index];
+        let meta = fs::symlink_metadata(path).ok()?;
         if !regular_document(&meta) {
-            continue;
+            return None;
         }
         let bytes = meta.len();
         #[cfg(windows)]
-        let stamp = if managed_report(dir, &path) {
-            migration::open_checked(&path, false, false)
+        let stamp = if managed_report(dir, path) {
+            migration::open_checked(path, false, false)
                 .and_then(|file| Stamp::read(&file))
                 .ok()
                 .filter(|s| s.bytes == bytes)
         } else {
             None
         };
-        rows.push(SavedReport {
-            path,
+        Some(SavedReport {
+            path: path.clone(),
             bytes,
             #[cfg(windows)]
             stamp,
-        });
-    }
+        })
+    };
+    let mut lanes = Lanes::default();
+    let lane = lanes.drive(dir);
+    let rows = threads::map_lanes(lanes.media, paths.len(), |_| lane, read);
     revalidate_read_directories(&guards)?;
-    Ok(rows)
+    Ok(rows.into_iter().flatten().collect())
 }
 
 #[cfg(windows)]

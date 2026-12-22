@@ -35,8 +35,29 @@ pub struct BinRemoval {
     pub states: Vec<BinStatus>,
 }
 
+mod spaces;
+pub use spaces::{drive_spaces, known_drive_spaces, late_drive_space};
 // The registration policy is also tested against an in-memory backend.
 pub(crate) mod startup;
+
+/// How the computer is powered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    Mains,
+    Battery,
+    /// Windows is saving the battery.
+    Saver,
+}
+
+/// Processor time since the computer started, added up over every processor.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessorTime {
+    pub total: u64,
+    pub idle: u64,
+    /// The part of it that went to this program.
+    pub own: u64,
+}
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -126,11 +147,24 @@ mod other {
     pub fn system_drive() -> PathBuf {
         PathBuf::from("/")
     }
+    pub fn long_path(path: &Path) -> PathBuf {
+        path.to_owned()
+    }
     pub fn idle_seconds() -> u64 {
         0
     }
     pub fn on_ac_power() -> bool {
         false
+    }
+    pub fn power() -> super::Power {
+        super::Power::Mains
+    }
+    pub fn processor_time() -> Option<super::ProcessorTime> {
+        None
+    }
+    pub fn work_in_background() {}
+    pub fn seek_penalty(_: &Path) -> Option<bool> {
+        Some(false)
     }
 }
 

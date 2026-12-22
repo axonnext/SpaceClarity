@@ -1,5 +1,5 @@
 import { LineEdit, ListView, TextEdit } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText } from "../Controls/common.slint";
 
 export struct ReportRow {
     label: string, path: string, category: string, files: string, size: string, section: bool,
@@ -303,7 +303,7 @@ component ReportDialog inherits Rectangle {
             x: 18px; y: 56px; width: parent.width - 36px; height: parent.height - 120px;
             horizontal-scrollbar-policy: always-off;
             for report-name[i] in ReportsData.history : Rectangle {
-                width: saved.visible-width;
+                width: saved.visible-width - (saved.content-height > saved.visible-height ? 14px : 0px);
                 height: 42px;
                 if ReportsData.removable[i] : ReportMark {
                     x: 0px; width: 38px; height: parent.height;
@@ -369,9 +369,9 @@ component ReportDialog inherits Rectangle {
                 text: Ui.tr("Copy path"); compact: true;
                 clicked => { ReportsData.copy-text(root.entry.path); }
             }
-            if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : LabelText {
-                text: root.summary; color: Ui.teal; font-weight: 600;
-                horizontal-stretch: 1;
+            if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : FittedText {
+                text: root.summary; ink: Ui.teal; font-weight: 600;
+                horizontal-alignment: right; horizontal-stretch: 1;
             }
             if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : Btn {
                 text: Ui.tr("Delete selected reports"); compact: true;

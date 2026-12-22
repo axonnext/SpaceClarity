@@ -109,10 +109,17 @@ impl History {
         for r in &self.data.readings {
             if (start..=end).contains(&r.at) && volume(&r.path).eq_ignore_ascii_case(&self.selected)
             {
-                groups
-                    .entry((r.mapped, r.path.to_lowercase()))
-                    .or_default()
-                    .push(r);
+                let rows = groups.entry((r.mapped, r.path.to_lowercase())).or_default();
+                // A scan and a second scan can finish in the same second.
+                // The drive chart and the expanded trail use the last sample
+                // at that time. Use that same sample for changes and spikes.
+                if let Some(last) = rows.last_mut()
+                    && last.at == r.at
+                {
+                    *last = r;
+                } else {
+                    rows.push(r);
+                }
             }
         }
         let mut changes = Vec::new();

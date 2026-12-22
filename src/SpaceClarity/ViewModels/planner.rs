@@ -7,7 +7,7 @@ use crate::Core::{
     platform,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 fn strings(values: impl Iterator<Item = String>) -> ModelRc<SharedString> {
     Rc::new(VecModel::from(
@@ -15,6 +15,10 @@ fn strings(values: impl Iterator<Item = String>) -> ModelRc<SharedString> {
     ))
     .into()
 }
+
+/// A plan is only useful with every drive in it, so this waits longer than
+/// Home does. A drive that is stuck is left out.
+const DRIVE_WAIT: Duration = Duration::from_secs(1);
 
 fn drives(demo: bool, space: (u64, u64)) -> Vec<Drive> {
     if demo {
@@ -34,6 +38,7 @@ fn drives(demo: bool, space: (u64, u64)) -> Vec<Drive> {
         ];
     }
     let mut result: Vec<Drive> = vec![];
+    let spaces = platform::drive_spaces(DRIVE_WAIT);
     for path in std::iter::once(platform::system_drive()).chain(platform::drives()) {
         let Some(letter) = planner::letter(&path) else {
             continue;
@@ -41,7 +46,7 @@ fn drives(demo: bool, space: (u64, u64)) -> Vec<Drive> {
         if !platform::local_capacity_drive(&path) || result.iter().any(|d| d.letter == letter) {
             continue;
         }
-        let Ok((free, total)) = platform::disk_space(&path) else {
+        let Some(&(_, (free, total))) = spaces.iter().find(|(drive, _)| *drive == path) else {
             continue;
         };
         if total == 0 || free > total {

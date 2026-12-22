@@ -6,6 +6,7 @@ use crate::Core::{
     platform,
     spacemap::SpaceMap,
     storage::{self, Report},
+    threads::{self, Medium},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -362,28 +363,33 @@ struct DriveSample {
 // Every local drive with a capacity reading. Some drives answer slowly, so
 // this never runs on the UI thread for a saved history.
 fn drive_samples(system: &str, system_reading: Option<(u64, u64)>) -> Vec<DriveSample> {
-    let mut samples = Vec::new();
-    for root in platform::drives()
+    let roots: Vec<_> = platform::drives()
         .into_iter()
         .filter(|root| platform::local_capacity_drive(root))
-    {
+        .collect();
+    // Each drive has a lane of its own, so they all wake up together.
+    let lanes = vec![Medium::Other; roots.len()];
+    let sample = |index: usize| {
+        let root = &roots[index];
         let drive = volume(&root.to_string_lossy()).to_ascii_uppercase();
         let reading = if drive == system {
             system_reading
         } else {
             None
         }
-        .or_else(|| platform::disk_space(&root).ok());
-        if let (Some((free, total)), Some(serial)) = (reading, serial(&root)) {
-            samples.push(DriveSample {
-                drive,
-                serial,
-                free,
-                total,
-            });
-        }
-    }
-    samples
+        .or_else(|| platform::disk_space(root).ok());
+        let ((free, total), serial) = reading.zip(serial(root))?;
+        Some(DriveSample {
+            drive,
+            serial,
+            free,
+            total,
+        })
+    };
+    threads::map_lanes(lanes, roots.len(), |index| index, sample)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 // Revalidate the account and cached path before every transaction.

@@ -143,6 +143,9 @@ fn capacity(name: String, reading: Option<(u64, u64)>) -> Capacity {
     }
 }
 const HOME_HISTORY_DAYS: u32 = 30;
+/// How long Home waits for the other drives. One that is asleep is added when
+/// it answers.
+const DRIVE_WAIT: Duration = Duration::from_millis(60);
 
 // Summarise recorded endpoints. Never infer a missing reading from live capacity.
 fn home_history(mut readings: impl Iterator<Item = u64>) -> (String, String) {
@@ -240,6 +243,9 @@ impl App {
         }
     }
     fn drives(&self, w: &MainWindow) {
+        self.show_drives(w, || platform::drive_spaces(DRIVE_WAIT));
+    }
+    fn show_drives(&self, w: &MainWindow, spaces: impl FnOnce() -> Vec<(PathBuf, (u64, u64))>) {
         if self.standalone {
             return;
         }
@@ -265,18 +271,18 @@ impl App {
                 Some((212 << 30, 960 << 30)),
             )]
         } else {
-            platform::drives()
+            spaces()
                 .into_iter()
-                .filter(|p| p != &root && platform::local_capacity_drive(p))
-                .filter_map(|p| {
-                    Some(capacity(
+                .filter(|(p, _)| p != &root)
+                .map(|(p, space)| {
+                    capacity(
                         format!(
                             "{} ({})",
                             t("Drive"),
                             p.to_string_lossy().trim_end_matches('\\')
                         ),
-                        Some(platform::disk_space(&p).ok()?),
-                    ))
+                        Some(space),
+                    )
                 })
                 .collect()
         };
@@ -644,6 +650,9 @@ impl App {
         self.prefs.borrow_mut().tick(w);
         if self.demo {
             return;
+        }
+        if w.get_page() == HOME && platform::late_drive_space() {
+            self.show_drives(w, platform::known_drive_spaces);
         }
         let reveal = || {
             let _ = w.show();
