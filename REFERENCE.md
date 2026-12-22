@@ -1,4 +1,4 @@
-# SpaceClarity 0.15.1 reference and development history
+# SpaceClarity 0.15.3 reference and development history
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
@@ -10,11 +10,15 @@ SpaceClarity shows what occupies a Windows drive and lets you review cleanup act
 
 Choose **About → Open Help** to open the [illustrated guide](SpaceClarity-Help.html) in your default browser. The guide works offline. Select any screenshot to enlarge it.
 
-A native 64-bit helper checks the selected folder’s ownership, permissions and path during installation, repair and removal. A reused folder must also protect the files it passes rights on to, and standard users must be able to open it and read and run its files. After copying, Setup gives every installed file its own protected permissions: only Administrators and Windows can change it, and every user can read and run it. An update first checks anything it would keep, such as an extra dictionary. Setup displays the reason for a rejected folder in the chosen language. A folder that still holds SpaceClarity’s own files after Windows stopped listing it in **Settings → Apps** is reinstalled in place: Setup replaces those files, protects them and registers SpaceClarity again. Anything else in it apart from `Data` and `Languages` still stops Setup. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries and only administrators can change them. Only one SpaceClarity Setup or uninstaller runs on a PC at a time, in any session. Each reads the registered installation again just before it changes a file, and stops without changing anything if another program installed, updated or removed SpaceClarity while its window was open. The uninstaller also checks again that SpaceClarity isn’t running.
+A native 64-bit helper checks the installation folder’s ownership, permissions and path during installation, repair and removal. A reused folder must also protect the files it passes rights on to, and standard users must be able to open it and read and run its files. After copying, Setup gives every installed file its own protected permissions: only Administrators and Windows can change it, and every user can read and run it. An update first checks anything it would keep, such as an extra dictionary. Setup displays the reason for a rejected folder in the setup language. A folder that still holds SpaceClarity’s own files after Windows stopped listing it in **Settings → Apps** is reinstalled in place: Setup replaces those files, protects them and registers SpaceClarity again. Anything else in it apart from `Data` and `Languages` still stops Setup. If an update is interrupted, for example by a power cut, run Setup again: it puts the earlier files back and then installs its own version. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries and only administrators can change them. Only one SpaceClarity Setup or uninstaller runs on a PC at a time, in any session. Each reads the registered installation again just before it changes a file, and stops without changing anything if another program installed, updated or removed SpaceClarity while its window was open. The uninstaller also checks again that SpaceClarity isn’t running.
 
-Run `SpaceClarity-0.15.1-Windows-x64-Setup.exe` and approve the administrator prompt. Setup installs the app for all accounts in `%ProgramFiles%\SpaceClarity` by default. It offers a shared desktop shortcut and creates a Start menu folder with application and uninstaller shortcuts. Setup records which shortcuts it made. It replaces or removes a shortcut only if it made it and the shortcut still opens SpaceClarity with no extra arguments, so a shortcut with the same name that someone made or pointed elsewhere stays as it is. An update doesn’t bring back a desktop shortcut that you declined or deleted. [Installation instructions and downloads](README.md#install-on-windows).
+Run `SpaceClarity-0.15.3-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
 
-Settings, history, reports, text copies and exported result cards go in each Windows account’s own `%LOCALAPPDATA%\SpaceClarity` folder. Uninstalling through Windows Settings keeps these files, and a later installation in any folder uses them again. See [Storage and privacy](#storage-and-privacy).
+Run the installer again for the installed version to repair the program and Help, check the installed files, restore shortcuts or remove SpaceClarity. Setup checks file permissions and compares SHA-256 digests for the program, twelve bundled resources and the uninstaller. It generates a fresh copy of the uninstaller in a temporary folder for comparison. Setup copies the results to the clipboard only when you choose **Copy details**.
+
+For an unattended check, run the matching installer with `/S /VERIFY`. Exit code 0 means the files passed, 4 means Setup found differences and 1 indicates a failed check or an incompatible installation. Use `/S /RESTORELINKS` to restore shortcuts only after the files pass verification. Running the matching installer with `/S` alone performs a repair.
+
+Settings, history, reports, text copies and exported result cards go in each Windows account’s own `%LOCALAPPDATA%\SpaceClarity` folder. Uninstalling through Windows Settings keeps these files, and a later installation uses them again. See [Storage and privacy](#storage-and-privacy).
 
 The Windows workflow produces an unsigned test installer. Signing is a separate optional step on the protected branch. See [Build and signing notes](packaging/SIGNING.md).
 
@@ -30,13 +34,33 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 
 SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for the release history.
 
+## What changed in 0.15.3
+
+**Speed.** Scans, drive maps, app storage, the folder readings of Install Tracker and Live Activity, permanent deletion and large reports use several threads, and their number adapts while they work. [How many threads SpaceClarity uses](#how-many-threads-spaceclarity-uses) has the limits. The results, their order and the saved reports are the same with any number.
+
+**Scanning.** Windows gives programs a shortened path for the temporary folder when the account’s folder name is longer than eight characters or has a space. SpaceClarity found the folder under its full name as well, could not match the two and reported every scan as incomplete, so the weekly check never finished and `--scan-report` failed. Shortened paths of the temporary folder, Steam and installed apps are now written out in full. An app registered with a shortened path is recognised again and its folder is no longer offered as a leftover.
+
+**Home and Make Room.** Reading the free space of a drive that is asleep or failing no longer holds up the window. Home shows what it knows and adds the drive as soon as it answers.
+
+**Setup.** Setup follows a junction or a mounted drive on the way to its temporary folder. An old file that is still in use no longer fails an update that has otherwise finished: the next Setup or the uninstaller deletes it. After an interrupted update, Setup puts the earlier files back before it continues, and **Check installed files** lists what is missing. Setup still stops, and changes nothing, if its `.SpaceClarity-transaction` folder holds anything it didn’t put there. An unattended repair goes by the registered version when Windows can’t read the version of a damaged program file.
+
+**Small windows and translations.** Lists leave room for their scrollbar in Cleanup, its confirmation, Saved Reports, the Disk Atlas and Insights → Apps. At the smallest window size, the buttons, tabs, headings and hints that French, Portuguese and Russian needed more room for are complete. French and Portuguese use the singular for one added, edited or removed file in Live Activity’s folder changes.
+
+**Languages.** In translation files, `labels.added`, `labels.edited` and `labels.removed` are replaced by `labels.count_added`, `labels.count_added_one`, `labels.count_edited`, `labels.count_edited_one`, `labels.count_removed` and `labels.count_removed_one`. Each is one phrase for a number and what it counts, like the `count_` entries added in 0.15.1. Language files now have 972 entries.
+
+## What changed in 0.15.2
+
+Space Rewind uses the last scan in each second for both the chart and the change in disk usage. It follows the original folder path when two names look identical on screen. Reports excludes the temporary settings recovery file, and the command line reserves that filename for settings. Comparisons display control characters in folder names as replacement characters.
+
+The installer adds the maintenance options described above. The desktop shortcut is created automatically. Repair and updates restore missing shortcuts and keep existing account data.
+
 ## What changed in 0.15.1
 
 **Counts.** A count of one now reads correctly wherever a number is followed by what it counts: **1 file** instead of **1 files** in the Disk Atlas, Insights → Apps, Reports and the cleanup results, **1 location** in Reports, **1 skipped** in the results and on the share card, and **≈ 1 day** in Forecast. Each language words a count as one phrase, so Russian no longer joins a number to the wrong form of its noun and shows **Файлов: 22** instead of **22 файлов**.
 
 **Sizes.** A size just under the next unit is shown in that unit, for example **1.0 MiB** instead of **1024.0 KiB**.
 
-**Longer translations.** Text that a longer translation used to cut off or cover now shows in full. The demo badge in the window header is hidden when it would run under the first button. In Cleanup, the **Your call** badge fits its translation. In the Disk Atlas, **Scan Details** keeps the scanned drive visible beside **Drive mapped**, **Biggest files** moves below **Files in this folder** or **Drive Usage** when both don’t fit on one line, and the note under **Biggest files** continues on a second line. In Insights, the Simulator’s **Free now** and **Projected** labels and the amounts in Regrowth and the other lists show in full. The Russian hint for an installation name and the Portuguese headline on Home’s Space Rewind button are shorter so they fit.
+**Longer translations.** Text that a longer translation used to cut off or cover now shows in full. The demo badge in the window header is hidden when it would run under the first button. In Cleanup, the **Your Call** badge fits its translation. In the Disk Atlas, **Scan Details** keeps the scanned drive visible beside **Drive Mapped**, **Biggest Files** moves below **Files in This Folder** or **Drive Usage** when both don’t fit on one line, and the note under **Biggest Files** continues on a second line. In Insights, the Simulator’s **Free Now** and **Projected** labels and the amounts in Regrowth and the other lists show in full. The Russian hint for an installation name and the Portuguese headline on Home’s Space Rewind button are shorter so they fit.
 
 **Screenshots.** The `--shots` capture of Home with a short history names the system drive in the selected language.
 
@@ -443,6 +467,21 @@ For ordinary file cleanup, SpaceClarity rechecks the identity, location, length 
 
 **Unverified App Folders.** If the installed app list is incomplete or empty, SpaceClarity still excludes known matches and puts eligible unmatched folders in a separate group. An installation location that starts with a variable such as `%LOCALAPPDATA%` is placed using the folders Windows reports for your account, so the folder that contains it never appears as a leftover. A location SpaceClarity can’t place, such as an unknown variable or a relative path, also makes the list incomplete. Check the path and contents in Explorer. Select only folders you recognise and no longer need. The warning also appears at confirmation. The app checks the folder again before cleanup and skips it if it no longer qualifies. Suggested plans cannot select these folders.
 
+### How many threads SpaceClarity uses
+
+Reading folders is mostly waiting for the drive, so SpaceClarity reads several at once. While it works, it compares speeds about four times a second, tries a higher or lower number of threads and keeps the faster one.
+
+| Work | Threads |
+| --- | --- |
+| Solid-state drive | Starts with half of the processors that are free and can use them all. |
+| Hard disk | Starts with one and tries up to four. Many hard disks are fastest with one. |
+| Network or removable drive, or one Windows can’t describe | Starts with two and tries up to eight. |
+| Large reports, sorting and searching | Uses every processor that is free. |
+
+SpaceClarity never uses more than 16 threads for one task. With more than two processors, one stays free for the window. What other programs are using is left to them, but at least a quarter of the processors keep working. On battery power SpaceClarity uses up to half of the processors, and in battery saver a quarter. The weekly check uses a quarter and runs at Windows’ background priority, so it gives way to anything else that needs the drive. Tasks that run at the same time share the processors, and each drive has a number of its own. There is nothing to set.
+
+Files go to the Recycle Bin one at a time, because Windows may ask about each one. The results are the same with any number of threads.
+
 The receipt separates permanently removed bytes, files moved to the Recycle Bin, requests sent to other apps, completed system actions and skipped items. File and map totals use logical sizes. Compression, sparse allocation, recycled files and other disk activity can make the change in available space differ from the removal total. Opening Steam or Windows Storage records a handoff without assuming that another app removed anything.
 
 ## Read and compare reports
@@ -755,7 +794,7 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.15.1-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
+Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.15.3-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
 
 ## Verification
 

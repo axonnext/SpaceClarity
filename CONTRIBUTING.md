@@ -18,6 +18,7 @@ Remove account names, file paths and private filenames from screenshots and logs
 | Scan locations and Steam libraries | [Catalogue](src/SpaceClarity/Core/catalog/mod.rs), [Steam library reader](src/SpaceClarity/Core/catalog/steam.rs) |
 | Cleanup and file checks | [Engine](src/SpaceClarity/Core/engine/mod.rs), [filesystem checks](src/SpaceClarity/Core/engine/fs_guard.rs) |
 | Drive mapping and comparisons | [Disk Atlas](src/SpaceClarity/Core/spacemap/mod.rs), [history](src/SpaceClarity/Core/history/mod.rs) |
+| Work shared between threads | [Scheduler](src/SpaceClarity/Core/threads.rs), [reading folders](src/SpaceClarity/Core/spacemap/walk.rs) |
 | Documents and preferences | [Storage](src/SpaceClarity/Core/storage/mod.rs), [document reader](src/SpaceClarity/Core/document.rs) |
 | Language discovery and fallback | [Localisation](src/SpaceClarity/Core/localise.rs), [language files](Languages) |
 | Screen state and event handling | [View models](src/SpaceClarity/ViewModels/mod.rs), [scan and cleanup jobs](src/SpaceClarity/ViewModels/jobs.rs) |

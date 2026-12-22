@@ -4,13 +4,34 @@
 
 These notes cover the 0.14 and 0.15 development series. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
 
+## 0.15.3
+
+**Speed.** SpaceClarity now uses several processor cores at once to scan, map drives, measure app storage, compare folders during an installation, delete files permanently, and open, compare, search, sort and export large reports. The number of threads adapts to your PC while they work. It follows the processor, the kind of drive and what other programs are using, and falls on battery power, in battery saver and during the weekly check. A hard disk starts with one thread and gets more only if that is faster. The results are the same with any number. Files still go to the Recycle Bin one at a time, because Windows may ask about each one.
+
+**Scanning.** Windows can give programs a shortened path for the temporary folder, such as `C:\Users\ALEXAN~1\AppData\Local\Temp`. On those accounts every scan ended as incomplete and the weekly check never finished. SpaceClarity now writes the path out in full. It does the same for an app registered with a shortened path, so the app’s folder is no longer offered as a leftover.
+
+**Home and Make Room.** The window no longer freezes while a drive that is asleep or failing takes its time to answer. Home shows the drive’s free space as soon as it arrives.
+
+**Setup.** Setup works when the temporary folder or a whole profile was moved to another drive and a junction left in its place. An old file that is still in use no longer makes a finished update fail or blocks the next one. After an update was interrupted, for example by a power cut, Setup puts the earlier files back and carries on instead of refusing to run, and the uninstaller deletes what was left behind. An unattended repair replaces a damaged program file even when Windows can’t read its version.
+
+**Small windows and translations.** The scrollbar no longer touches or covers sizes in Cleanup, its confirmation, **Drive Usage** and Insights → Apps. Buttons, tabs, headings and hints that a small window cut off in French, Portuguese or Russian now show in full. French and Portuguese use the singular for one added, edited or removed file in Live Activity’s folder changes.
+
+**Languages.** In translation files, `labels.added`, `labels.edited` and `labels.removed` are replaced by `labels.count_added`, `labels.count_added_one`, `labels.count_edited`, `labels.count_edited_one`, `labels.count_removed` and `labels.count_removed_one`. Language files now have 972 entries.
+
+## 0.15.2
+
+* Windows Setup creates a shared desktop shortcut automatically. Run the same version again to repair the program and Help, check installed files, restore shortcuts or remove SpaceClarity. Updates and repairs keep your settings, history and reports.
+* **Check installed files** checks the contents and permissions of all 14 installed files, including the uninstaller.
+* **Space Rewind** now shows a change that matches the chart when several scans finish in the same second. Selecting a folder opens its own history even if another folder has the same displayed name.
+* **Reports** keeps the settings recovery file out of the report list. Command-line exports also reserve that filename, and comparison output keeps unusual folder names on one line.
+
 ## 0.15.1
 
 **Counts.** A count of one now reads correctly wherever a number is followed by what it counts: **1 file** instead of **1 files** in the Disk Atlas, Insights → Apps, Reports and the cleanup results, **1 location** in Reports, **1 skipped** in the results and on the share card, and **≈ 1 day** in Forecast. Each language words a count as one phrase, so Russian no longer joins a number to the wrong form of its noun and shows **Файлов: 22** instead of **22 файлов**.
 
 **Sizes.** A size just under the next unit is shown in that unit, for example **1.0 MiB** instead of **1024.0 KiB**.
 
-**Longer translations.** Text that a longer translation used to cut off or cover now shows in full. The demo badge in the window header is hidden when it would run under the first button. In Cleanup, the **Your call** badge fits its translation. In the Disk Atlas, **Scan Details** keeps the scanned drive visible beside **Drive mapped**, **Biggest files** moves below **Files in this folder** or **Drive Usage** when both don’t fit on one line, and the note under **Biggest files** continues on a second line. In Insights, the Simulator’s **Free now** and **Projected** labels and the amounts in Regrowth and the other lists show in full. The Russian hint for an installation name and the Portuguese headline on Home’s Space Rewind button are shorter so they fit.
+**Longer translations.** Text that a longer translation used to cut off or cover now shows in full. The demo badge in the window header is hidden when it would run under the first button. In Cleanup, the **Your Call** badge fits its translation. In the Disk Atlas, **Scan Details** keeps the scanned drive visible beside **Drive Mapped**, **Biggest Files** moves below **Files in This Folder** or **Drive Usage** when both don’t fit on one line, and the note under **Biggest Files** continues on a second line. In Insights, the Simulator’s **Free Now** and **Projected** labels and the amounts in Regrowth and the other lists show in full. The Russian hint for an installation name and the Portuguese headline on Home’s Space Rewind button are shorter so they fit.
 
 **Screenshots.** The `--shots` capture of Home with a short history names the system drive in the selected language.
 

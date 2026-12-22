@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.15.1](https://img.shields.io/badge/version-0.15.1-4c6ef5)](CHANGELOG.md)
+[![version 0.15.3](https://img.shields.io/badge/version-0.15.3-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -73,15 +73,24 @@ The eight [Insights tools](INSIGHTS.md) use scan results, recorded drive reading
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.15.1-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.15.3-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
-Setup and removal check the installation folder with a built-in 64-bit helper, and Setup protects every file it installs so that only administrators can change it. Run Setup and approve the Windows administrator prompt to install SpaceClarity for all accounts. The default folder is `%ProgramFiles%\SpaceClarity`. Open **SpaceClarity** from Start or the optional desktop shortcut. To remove the program, choose the uninstaller under **Start → SpaceClarity** or use **Settings → Apps**. Uninstalling leaves each account’s `%USERPROFILE%\AppData\Local\SpaceClarity` folder in place, and a later installation uses those files again.
+Run Setup and approve the Windows administrator prompt. Setup checks the computer, shows what will change and installs SpaceClarity for all accounts in `%ProgramFiles%\SpaceClarity`. It creates a shared desktop shortcut and adds SpaceClarity, Help and the uninstaller to the Start menu. Select **Open SpaceClarity** on the last page to start the app straight away. The box starts unchecked.
 
-Setup records the shortcuts it makes. It replaces or removes a shortcut only if it made it and the shortcut still opens SpaceClarity, and an update doesn’t bring back a desktop shortcut you declined or deleted.
+Run the installer for the same version again to open **Maintenance**.
+
+* **Repair program and Help** replaces missing or changed files, refreshes the uninstaller and restores shortcuts.
+* **Check installed files** compares all 14 installed files, including the uninstaller, with this package and checks their permissions. You can copy the results without changing any installed files.
+* **Restore shortcuts only** checks the installation before recreating the desktop and Start menu links.
+* **Remove SpaceClarity** removes the program and its shortcuts. You can also uninstall from **Settings → Apps**.
+
+Updates keep your existing installation folder and restore missing shortcuts. Setup leaves a shortcut pointing to another program alone. Your settings, history, saved reports and added languages survive updates, repairs and removal.
 
 If the uninstaller can’t remove one of its files, a shortcut it made or itself, it stops and names the item. SpaceClarity then stays in **Settings → Apps**: close the program that uses the item and uninstall again. If only the entry in **Settings → Apps** can’t be removed, the uninstaller says so. Run Setup to restore the entry, then uninstall again. Added languages and an old `Data` folder stay in the program folder on purpose, and the uninstaller doesn’t report them.
 
-If SpaceClarity is missing from **Settings → Apps** but its program files are still in its folder, for example after its entry was deleted from the registry, run Setup and keep the same folder. Setup replaces those files as an update would, protects them and lists SpaceClarity again. Any other item in the folder, apart from `Data` and `Languages`, stops Setup until you move it.
+If an update is interrupted, for example by a power cut, run Setup again. It puts the earlier files back and then installs its own version.
+
+If the program files are still in `%ProgramFiles%\SpaceClarity` but Windows no longer lists SpaceClarity in **Settings → Apps**, run Setup again to repair the files and restore the entry. During recovery, Setup stops if it finds unrelated items alongside the program files, apart from the `Data` and `Languages` folders.
 
 Only one SpaceClarity Setup or uninstaller can run on a PC at a time, in any session. A second one says so and closes without changing anything. Just before changing any file, Setup and the uninstaller read the registered installation again. If something else installed, updated or removed SpaceClarity while the window was open, they stop without changing anything.
 
@@ -153,7 +162,7 @@ $compiler = ./.github/workflows/prepare-nsis.ps1
 
 If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly. Setup requires the native x64 target.
 
-The setup executable is written to `target\installer\SpaceClarity-0.15.1-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\SpaceClarity-0.15.3-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 
