@@ -21,9 +21,11 @@ $programs = [Environment]::GetFolderPath('CommonPrograms')
 $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
 $shortcut = Join-Path $programs 'SpaceClarity/SpaceClarity.lnk'
 $uninstallShortcut = Join-Path $programs 'SpaceClarity/Uninstall SpaceClarity.lnk'
+$helpShortcut = Join-Path $programs 'SpaceClarity/SpaceClarity Help.lnk'
 $desktopShortcut = Join-Path $commonDesktop 'SpaceClarity.lnk'
 $registration = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceClarity'
-foreach ($entry in @($appDir, $registration, $shortcut, $uninstallShortcut, $desktopShortcut)) {
+$shortcutPaths = @($shortcut, $uninstallShortcut, $helpShortcut, $desktopShortcut)
+foreach ($entry in @($appDir, $registration) + $shortcutPaths) {
     if (Test-Path -LiteralPath $entry) { throw "Expected a clean runner but found an existing entry: $entry" }
 }
 # The final line claims only what this run established. A case whose
@@ -33,6 +35,9 @@ $cases = @('installation without a shared Data folder', 'protected installed fil
     'the profile folder with Local AppData moved elsewhere', 'launch without a loaded profile', 'move and lock of a 0.14.8 Data folder', 'a recorded alternate account folder and its settings',
     'an unchanged earlier installation after a refused or failed update', 'one Setup at a time',
     'an account data folder created by another owner', 'Desktop migration', 'repair',
+    'read-only verification of installed files', 'shortcut restoration without reinstalling',
+    'repair of a program that Windows cannot read', 'an interrupted update and its removal', 'a temporary folder behind a junction',
+    'the required desktop shortcut and Start menu Help shortcut',
     'refusal of unprotected kept items and reused folders', 'shortcut ownership', 'shortcut and language preservation',
     'uninstallation and reinstallation', 'a held uninstaller and a registration that cannot be removed',
     'a copy that Windows no longer lists')
@@ -111,19 +116,51 @@ function Assert-InstalledFilesProtected {
 }
 # Everything an update that stops must leave as it was: registration, the
 # installed files and their permissions, and the folders' permissions.
-function Get-InstallState {
-    $entry = Get-ItemProperty -LiteralPath $registration
-    $lines = @(foreach ($name in 'DisplayName', 'DisplayVersion', 'InstallLocation', 'UninstallString', 'QuietUninstallString') {
-        '{0}={1}' -f $name, $entry.$name
-    })
-    foreach ($name in @('spaceclarity.exe', 'Uninstall.exe') + $assets) {
-        $path = Join-Path $appDir $name
-        $lines += '{0}={1}|{2}' -f $name, (Get-FileHash -LiteralPath $path).Hash, (Get-Acl -LiteralPath $path).Sddl
+function Get-InstallState([switch]$Maintenance, [switch]$RestoringLinks) {
+    $lines = @()
+    if (Test-Path -LiteralPath $registration) {
+        $entry = Get-ItemProperty -LiteralPath $registration
+        foreach ($name in 'DisplayName', 'DisplayVersion', 'InstallLocation', 'UninstallString', 'QuietUninstallString') {
+            $lines += '{0}={1}' -f $name, $entry.$name
+        }
+        if (!$RestoringLinks) {
+            foreach ($name in 'ShortcutDesktop', 'ShortcutStartMenu', 'ShortcutUninstall', 'ShortcutHelp') {
+                $lines += '{0}={1}' -f $name, $entry.$name
+            }
+        }
+    } elseif (!$Maintenance) {
+        throw 'The uninstall registration disappeared.'
+    }
+    $paths = @(@('spaceclarity.exe', 'Uninstall.exe') + $assets | ForEach-Object { Join-Path $appDir $_ })
+    if (!$RestoringLinks) { $paths += $shortcutPaths }
+    foreach ($path in $paths) {
+        if ($Maintenance -and !(Test-Path -LiteralPath $path)) {
+            $lines += "$path=missing"
+            continue
+        }
+        $lines += '{0}={1}|{2}' -f $path, (Get-FileHash -LiteralPath $path).Hash, (Get-Acl -LiteralPath $path).Sddl
+        if ($Maintenance) {
+            # A fresh copy of the same bytes is still a write.
+            $file = Get-Item -LiteralPath $path
+            $lines += '{0}|{1}' -f $file.CreationTimeUtc.Ticks, $file.LastWriteTimeUtc.Ticks
+        }
     }
     foreach ($folder in $appDir, (Join-Path $appDir 'Languages'), $dataRoot) {
         if (Test-Path -LiteralPath $folder) { $lines += '{0}={1}' -f $folder, (Get-Acl -LiteralPath $folder).Sddl }
     }
     $lines -join "`n"
+}
+# Only a successful link restoration may change shortcuts and their ownership records.
+function Assert-Maintenance([ValidateSet('/VERIFY', '/RESTORELINKS')][string]$Action, [int]$Expected) {
+    $restoring = $Action -eq '/RESTORELINKS' -and $Expected -eq 0
+    $snapshot = Get-InstallState -Maintenance -RestoringLinks:$restoring
+    $process = Start-Process -FilePath $setupPath -ArgumentList '/S', $Action -PassThru -Wait
+    if ($process.ExitCode -ne $Expected) {
+        throw "$Action returned $($process.ExitCode), expected $Expected."
+    }
+    if ((Get-InstallState -Maintenance -RestoringLinks:$restoring) -cne $snapshot) {
+        throw "$Action changed files, permissions or registration outside the requested operation."
+    }
 }
 # Windows records every profile folder for the whole PC.
 function Get-ProfileFolder([Security.Principal.SecurityIdentifier]$Sid) {
@@ -161,6 +198,7 @@ if (Test-Path -LiteralPath (Join-Path $appDir 'setup-guard.exe')) { throw 'The s
 if (Test-Path -LiteralPath $dataRoot) { throw 'Setup created a shared Data folder.' }
 $app = Join-Path $appDir 'spaceclarity.exe'
 $uninstall = Join-Path $appDir 'Uninstall.exe'
+$helpFile = Join-Path $appDir 'SpaceClarity-Help.html'
 $entry = Get-ItemProperty -LiteralPath $registration
 if ($entry.DisplayVersion -ne $Version -or $entry.InstallLocation.TrimEnd('\') -ne $appDir -or
     !(Test-Path -LiteralPath $uninstall -PathType Leaf)) {
@@ -169,19 +207,25 @@ if ($entry.DisplayVersion -ne $Version -or $entry.InstallLocation.TrimEnd('\') -
 $links = @{
     $shortcut = $app
     $uninstallShortcut = $uninstall
+    $helpShortcut = $helpFile
     $desktopShortcut = $app
 }
 $shell = New-Object -ComObject WScript.Shell
-foreach ($path in $links.Keys) {
-    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or $shell.CreateShortcut($path).TargetPath -ne $links[$path]) {
-        throw "Missing or incorrect all-users shortcut: $path"
+function Assert-AllShortcuts {
+    foreach ($path in $links.Keys) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf) -or $shell.CreateShortcut($path).TargetPath -ne $links[$path]) {
+            throw "Missing or incorrect all-users shortcut: $path"
+        }
     }
+    Assert-ShortcutRecords 1 1 1 1
 }
 # Setup records each shortcut it made, so removal never goes by name alone.
-function Assert-ShortcutRecords([int]$Desktop, [int]$StartMenu, [int]$Uninstaller) {
+function Assert-ShortcutRecords([int]$Desktop, [int]$StartMenu, [int]$Uninstaller, [int]$Help) {
     $entry = Get-ItemProperty -LiteralPath $registration
-    if ($entry.ShortcutDesktop -ne $Desktop -or $entry.ShortcutStartMenu -ne $StartMenu -or $entry.ShortcutUninstall -ne $Uninstaller) {
-        throw "Setup recorded shortcuts $($entry.ShortcutDesktop), $($entry.ShortcutStartMenu), $($entry.ShortcutUninstall) instead of $Desktop, $StartMenu, $Uninstaller."
+    $actual = $entry.ShortcutDesktop, $entry.ShortcutStartMenu, $entry.ShortcutUninstall, $entry.ShortcutHelp
+    $expected = $Desktop, $StartMenu, $Uninstaller, $Help
+    if (($actual -join ',') -ne ($expected -join ',')) {
+        throw "Setup recorded shortcuts $($actual -join ', ') instead of $($expected -join ', ')."
     }
 }
 # Point a shortcut at another program, as a person or another app might.
@@ -191,7 +235,7 @@ function Set-ShortcutTarget([string]$Path, [string]$Target) {
     $link.Save()
 }
 $notepad = Join-Path $env:SystemRoot 'System32\notepad.exe'
-Assert-ShortcutRecords 1 1 1
+Assert-AllShortcuts
 
 $assets = @('demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html',
     'Languages/en.axn2', 'Languages/fr-CA.axn2', 'Languages/ru.axn2', 'Languages/vi.axn2',
@@ -208,6 +252,152 @@ $reportedVersion = & $app --version | Out-String
 if ($LASTEXITCODE -ne 0 -or $reportedVersion.Trim() -ne "SpaceClarity $Version") {
     throw "Installed application returned an unexpected version: $reportedVersion"
 }
+# Maintenance must not act as an upgrade when the registered version differs.
+try {
+    Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value '0.14.9'
+    Assert-Maintenance /VERIFY 1
+    Assert-Maintenance /RESTORELINKS 1
+} finally {
+    Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value $Version
+}
+# Checking installed files must not recreate any missing shortcuts.
+# Restoring links must work even with the program open for reading only.
+Assert-Maintenance /VERIFY 0
+Remove-Item -LiteralPath $shortcutPaths
+Assert-Maintenance /VERIFY 0
+$held = [IO.File]::Open($app, 'Open', 'Read', 'Read')
+try {
+    Assert-Maintenance /RESTORELINKS 0
+} finally {
+    $held.Dispose()
+}
+Assert-AllShortcuts
+Assert-InstalledFilesProtected
+
+# Keep the length of Help unchanged so checking the size alone cannot pass.
+# A failed restoration must not recreate even the first missing shortcut.
+Remove-Item -LiteralPath $desktopShortcut, $helpShortcut
+$stream = [IO.File]::Open($helpFile, 'Open', 'ReadWrite', 'None')
+try {
+    $first = $stream.ReadByte()
+    if ($first -lt 0) { throw 'The installed Help file was empty.' }
+    $stream.Position = 0
+    $stream.WriteByte($first -bxor 1)
+} finally {
+    $stream.Dispose()
+}
+Assert-Maintenance /VERIFY 4
+Assert-Maintenance /RESTORELINKS 1
+Run-Setup $setupPath
+if ((Get-FileHash -LiteralPath $helpFile).Hash -ne (Get-FileHash -LiteralPath (Join-Path $payload 'SpaceClarity-Help.html')).Hash) {
+    throw 'Repair did not restore the original Help file.'
+}
+Assert-AllShortcuts
+Assert-InstalledFilesProtected
+Assert-Maintenance /VERIFY 0
+
+# Missing files and changed files both need repair. A check must leave
+# the missing file absent until repair is explicitly requested.
+Remove-Item -LiteralPath $helpFile
+Assert-Maintenance /VERIFY 4
+Assert-Maintenance /RESTORELINKS 1
+Run-Setup $setupPath
+Assert-AllShortcuts
+Assert-InstalledFilesProtected
+Assert-Maintenance /VERIFY 0
+
+# Compare the generated uninstaller with this package, even when a
+# changed copy has the same length. Never run the changed copy.
+$originalHash = (Get-FileHash -LiteralPath $uninstall).Hash
+$bytes = [IO.File]::ReadAllBytes($uninstall)
+$bytes[-1] = $bytes[-1] -bxor 1
+[IO.File]::WriteAllBytes($uninstall, $bytes)
+Assert-Maintenance /VERIFY 4
+Assert-Maintenance /RESTORELINKS 1
+Run-Setup $setupPath
+if ((Get-FileHash -LiteralPath $uninstall).Hash -ne $originalHash) {
+    throw 'Repair did not restore the matching uninstaller.'
+}
+Assert-Maintenance /VERIFY 0
+
+# A read-only file must not strand a backup and block a subsequent repair.
+$originalAttributes = [IO.File]::GetAttributes($uninstall)
+try {
+    [IO.File]::SetAttributes($uninstall, ($originalAttributes -bor [IO.FileAttributes]::ReadOnly))
+    Assert-RepairBlocked 'a read-only uninstaller'
+    if (Test-Path -LiteralPath (Join-Path $appDir '.SpaceClarity-transaction')) {
+        throw 'Failed repair left an unfinished transaction.'
+    }
+} finally {
+    [IO.File]::SetAttributes($uninstall, $originalAttributes)
+}
+
+# A damaged program has no version to read. The registration still says what
+# is installed, so an unattended repair works.
+[IO.File]::WriteAllBytes($app, [byte[]](1..64))
+Assert-Maintenance /VERIFY 4
+Run-Setup $setupPath
+Assert-InstalledFilesProtected
+Assert-Maintenance /VERIFY 0
+
+# Setup puts right an earlier run that stopped part way, for example when the
+# power went as it replaced the program. Until then a check only says what is
+# missing. A file that Setup can't have put there is never touched.
+$transaction = Join-Path $appDir '.SpaceClarity-transaction'
+$savedApp = Join-Path $transaction 'old/spaceclarity.exe'
+function New-InterruptedSetup {
+    foreach ($folder in 'new', 'old') {
+        $null = New-Item -ItemType Directory -Path (Join-Path $transaction "$folder/Languages")
+    }
+    Move-Item -LiteralPath $app -Destination $savedApp
+}
+New-InterruptedSetup
+Assert-Maintenance /VERIFY 4
+$note = Join-Path $transaction 'old/note.txt'
+[IO.File]::WriteAllText($note, 'keep')
+$process = Start-Process -FilePath $setupPath -ArgumentList '/S' -PassThru -Wait
+if ($process.ExitCode -ne 1 -or [IO.File]::ReadAllText($note) -cne 'keep' -or !(Test-Path -LiteralPath $savedApp)) {
+    throw 'Setup changed a transaction folder that holds an unknown file.'
+}
+Remove-Item -LiteralPath $note
+Run-Setup $setupPath
+if (Test-Path -LiteralPath $transaction) { throw 'Setup left the interrupted transaction in place.' }
+Assert-AllShortcuts
+Assert-InstalledFilesProtected
+Assert-Maintenance /VERIFY 0
+
+# People move the temporary folder or a whole profile to another drive and
+# leave a junction in its place. Setup unpacks there and must follow it.
+$movedTemp = Join-Path $env:RUNNER_TEMP ('sc-temp-' + [guid]::NewGuid().ToString('N'))
+$junction = "$movedTemp-link"
+$null = New-Item -ItemType Directory -Path $movedTemp
+$null = New-Item -ItemType Junction -Path $junction -Value $movedTemp
+$usualTemp = $env:TEMP
+$usualTmp = $env:TMP
+try {
+    $env:TEMP = $junction
+    $env:TMP = $junction
+    Remove-Item -LiteralPath $helpFile
+    Assert-Maintenance /VERIFY 4
+    Run-Setup $setupPath
+    Assert-Maintenance /VERIFY 0
+} finally {
+    $env:TEMP = $usualTemp
+    $env:TMP = $usualTmp
+    [IO.Directory]::Delete($junction)
+    Remove-Item -LiteralPath $movedTemp -Recurse -Force
+}
+
+# Setup generates its uninstaller locally. A zero-length file is not valid.
+[IO.File]::WriteAllBytes($uninstall, [byte[]]::new(0))
+Assert-Maintenance /VERIFY 4
+Assert-Maintenance /RESTORELINKS 1
+Run-Setup $setupPath
+if ((Get-Item -LiteralPath $uninstall).Length -eq 0) { throw 'Repair left an empty uninstaller.' }
+Assert-AllShortcuts
+Assert-InstalledFilesProtected
+Assert-Maintenance /VERIFY 0
+
 # One Setup or uninstaller at a time on the PC. Another Setup window stops
 # before it reads or changes anything.
 $setupLock = 'Global\SpaceClarity-Setup'
@@ -522,7 +712,7 @@ function Remove-TestInstallation([string[]]$Kept = @()) {
     while ((Test-Path -LiteralPath $uninstall) -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 250
     }
-    foreach ($removed in @($registration, $shortcut, $uninstallShortcut, $desktopShortcut, $uninstall, $app) + @($assets | ForEach-Object { Join-Path $appDir $_ })) {
+    foreach ($removed in @($registration, $uninstall, $app) + $shortcutPaths + @($assets | ForEach-Object { Join-Path $appDir $_ })) {
         if ($removed -in $Kept) {
             if (!(Test-Path -LiteralPath $removed -PathType Leaf)) { throw "Uninstaller removed a shortcut it did not make: $removed" }
         } elseif (Test-Path -LiteralPath $removed) {
@@ -625,26 +815,35 @@ try {
     Set-Dacl $thirdParty 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)'
     $markerSddl = (Get-Acl -LiteralPath $marker).Sddl
     Set-Dacl $marker 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)'
+    Assert-Maintenance /RESTORELINKS 1
     Assert-RepairBlocked 'a kept file that standard users can change'
     if ((Get-Acl -LiteralPath $thirdParty).Sddl -notmatch '\(A;;FA;;;BU\)') { throw 'A refused update changed an installed file.' }
     Set-Dacl $marker $markerSddl
-    # It replaces each installed file and protects it again, whatever its permissions were.
+    # A correct digest is insufficient if ordinary accounts can change the file.
+    Assert-Maintenance /VERIFY 4
+    Assert-Maintenance /RESTORELINKS 1
+    # Repair must restore protection even when the file contents still match.
     Run-Setup $setupPath
     Assert-InstalledFilesProtected
-    if (Test-Path -LiteralPath $desktopShortcut) { throw 'Repair recreated a removed desktop shortcut.' }
-    Assert-ShortcutRecords 0 1 1
+    Assert-AllShortcuts
     # A shortcut of the same name that opens another program isn't Setup's.
-    # An update leaves it, and so does removal.
-    foreach ($link in $desktopShortcut, $shortcut) { Set-ShortcutTarget $link $notepad }
+    # Restoring shortcuts, updating and uninstalling must all leave it alone.
+    $foreignLinks = @($desktopShortcut, $shortcut, $helpShortcut)
+    foreach ($link in $foreignLinks) { Set-ShortcutTarget $link $notepad }
+    Assert-Maintenance /RESTORELINKS 0
+    foreach ($link in $foreignLinks) {
+        if ($shell.CreateShortcut($link).TargetPath -ne $notepad) { throw "Link restoration replaced an unrelated shortcut: $link" }
+    }
+    Assert-ShortcutRecords 0 0 1 0
     Run-Setup $setupPath
-    foreach ($link in $desktopShortcut, $shortcut) {
+    foreach ($link in $foreignLinks) {
         if ($shell.CreateShortcut($link).TargetPath -ne $notepad) { throw "Setup replaced a shortcut that opens another program: $link" }
     }
-    Assert-ShortcutRecords 0 0 1
+    Assert-ShortcutRecords 0 0 1 0
     Assert-DataLocked
     Test-UserData $accounts.Fresh Installed
-    Remove-TestInstallation -Kept $desktopShortcut, $shortcut
-    foreach ($link in $desktopShortcut, $shortcut) {
+    Remove-TestInstallation -Kept $foreignLinks
+    foreach ($link in $foreignLinks) {
         if ($shell.CreateShortcut($link).TargetPath -ne $notepad) { throw "Removal changed a shortcut that opens another program: $link" }
         Remove-Item -LiteralPath $link
     }
@@ -683,7 +882,7 @@ try {
     Assert-InstalledFilesProtected
     if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Setup changed a custom dictionary.' }
     if ($shell.CreateShortcut($desktopShortcut).TargetPath -ne $notepad) { throw 'A new installation replaced an unrelated desktop shortcut.' }
-    Assert-ShortcutRecords 0 1 1
+    Assert-ShortcutRecords 0 1 1 1
     Assert-DataLocked
     foreach ($account in $accounts.Values) { Test-UserData $account Installed }
     # Someone's own desktop shortcut to SpaceClarity, made when Setup made
@@ -752,6 +951,8 @@ try {
     # deleted, is replaced in place: Setup protects its files and registers it
     # again. Anything else in the folder still stops Setup before it writes.
     Remove-Item -LiteralPath $registration -Recurse
+    Assert-Maintenance /VERIFY 1
+    Assert-Maintenance /RESTORELINKS 1
     $stray = Join-Path $appDir 'version.dll'
     [IO.File]::WriteAllText($stray, 'not SpaceClarity')
     $process = Start-Process -FilePath $setupPath -ArgumentList '/S' -PassThru -Wait
@@ -764,9 +965,13 @@ try {
     if ($entry.DisplayVersion -ne $Version -or $entry.InstallLocation.TrimEnd('\') -ne $appDir) {
         throw 'Setup did not register the unlisted copy again.'
     }
+    Assert-AllShortcuts
     Assert-InstalledFilesProtected
     if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Setup changed a custom dictionary.' }
+    # Removal also deletes the copies that an interrupted Setup left.
+    New-InterruptedSetup
     Remove-TestInstallation
+    if (Test-Path -LiteralPath $transaction) { throw 'Uninstaller left an interrupted transaction.' }
     if ((Get-FileHash -LiteralPath $dictionary).Hash -ne $dictionaryHash) { throw 'Uninstall changed a custom dictionary.' }
 } finally {
     foreach ($user in $created) { Remove-LocalUser -SID $user.SID }

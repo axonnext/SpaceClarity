@@ -17,16 +17,29 @@ $rootFiles = @('demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.h
 $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
 $languages = @($languageFiles | ForEach-Object { Join-Path 'Languages' $_ })
 $files = @('spaceclarity.exe') + $rootFiles + $languages
-# NSIS can encode a root resource as either name or ./name. Extract only
-# literal manifest entries. Setup, its plug-ins and its helper never execute here.
-$members = $files + @($rootFiles | ForEach-Object { Join-Path '.' $_ })
-& $sevenZip x -tNSIS -spd -y "-o$target" $setupPath @members | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'Could not extract the NSIS installation payload.' }
-# The native helper is packed separately and runs only during setup and removal.
-# Extract it alongside the other files for hashing and signing.
-$guardMember = Join-Path '$PLUGINSDIR' 'setup-guard.exe'
-& $sevenZip e -tNSIS -spd -y "-o$target" $setupPath $guardMember | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'Could not extract the native setup helper.' }
+# Extract only literal names from the staging area, without running Setup,
+# the helper or any plug-in. Flatten each group into its own known directory
+# instead of allowing the archive to choose the paths written to disk.
+$payload = Join-Path '$PLUGINSDIR' 'payload'
+$members = @(
+    Join-Path '$PLUGINSDIR' 'setup-guard.exe'
+    Join-Path $payload 'spaceclarity.exe'
+    foreach ($name in $rootFiles) {
+        # NSIS may retain the explicit current-directory component.
+        Join-Path $payload '.' $name
+        Join-Path $payload $name
+    }
+)
+& $sevenZip e -tNSIS -spd -ssc -r- -y "-o$target" $setupPath @members | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract the application, resources and setup helper.' }
+$languageTarget = (New-Item -ItemType Directory -Path (Join-Path $target 'Languages')).FullName
+$members = @($languages | ForEach-Object { Join-Path $payload $_ })
+& $sevenZip e -tNSIS -spd -ssc -r- -y "-o$languageTarget" $setupPath @members | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract the bundled languages and translation guide.' }
+if (@(Get-ChildItem -LiteralPath $target -Force).Count -ne ($rootFiles.Count + 3) -or
+    @(Get-ChildItem -LiteralPath $languageTarget -Force).Count -ne $languageFiles.Count) {
+    throw 'Unexpected installation payload contents.'
+}
 foreach ($name in $files + @('setup-guard.exe')) {
     $entry = Get-Item -LiteralPath (Join-Path $target $name) -Force
     if ($entry.PSIsContainer -or !$entry.Length -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
