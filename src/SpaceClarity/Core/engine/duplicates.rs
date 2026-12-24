@@ -1354,6 +1354,15 @@ mod tests {
         }
     }
 
+    /// Changes a file some time after it was found. Two writes in a row can get
+    /// the same time from Windows, and then only the contents tell them apart.
+    fn edit(path: &Path, contents: &[u8]) {
+        fs::write(path, contents).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(9);
+        file.set_modified(later).unwrap();
+    }
+
     fn run(
         choice: &Choice,
         transfer: impl Fn(&Path, &fs::File) -> io::Result<()>,
@@ -1395,7 +1404,7 @@ mod tests {
                 _ => {
                     let mut other = data(1, 9000);
                     other[4000] ^= 8;
-                    fs::write(&stays, other).unwrap();
+                    edit(&stays, &other);
                 }
             }
             if change == "same time" {
@@ -1620,7 +1629,7 @@ mod tests {
             match change {
                 "deleted" => fs::remove_file(&stays).unwrap(),
                 "going" => fs::write(&goes, data(2, 9001)).unwrap(),
-                _ => fs::write(&stays, &other).unwrap(),
+                _ => edit(&stays, &other),
             }
             if change == "same time" {
                 let (_, now) = open(&stays, Access::Inventory).unwrap();

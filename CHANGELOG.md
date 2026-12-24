@@ -4,6 +4,10 @@
 
 These notes cover development from 0.14 to 0.16. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
 
+## 0.16.8
+
+**Tests.** Two tests of the duplicate search failed on a PC that wrote files too quickly for the clock of Windows. They no longer depend on it. SpaceClarity itself works as in 0.16.7.
+
 ## 0.16.7
 
 **Outlines.** In dark mode, buttons, cards, drop-down lists and text fields have a lighter outline, so they stand out from the page there too.

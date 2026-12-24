@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.16.7](https://img.shields.io/badge/version-0.16.7-4c6ef5)](CHANGELOG.md)
+[![version 0.16.8](https://img.shields.io/badge/version-0.16.8-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -88,7 +88,7 @@ The nine [Insights tools](INSIGHTS.md) use scan results, recorded drive readings
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.16.7-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.16.8-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
 Run Setup and approve the Windows administrator prompt. Setup checks the computer, shows what will change and installs SpaceClarity for all accounts in `%ProgramFiles%\SpaceClarity`. It creates a shared desktop shortcut and adds SpaceClarity, Help and the uninstaller to the Start menu. Select **Open SpaceClarity** on the last page to start the app straight away. The box starts unchecked.
 
@@ -177,7 +177,7 @@ $compiler = ./.github/workflows/prepare-nsis.ps1
 
 If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly. Setup requires the native x64 target.
 
-The setup executable is written to `target\installer\SpaceClarity-0.16.7-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\SpaceClarity-0.16.8-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

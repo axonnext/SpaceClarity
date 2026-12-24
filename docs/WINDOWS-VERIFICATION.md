@@ -1,4 +1,4 @@
-# SpaceClarity 0.16.7 on Windows
+# SpaceClarity 0.16.8 on Windows
 
 Run the Windows x64 installer on a disposable Windows 10 or 11 system and approve the administrator prompt. Launch SpaceClarity from Start. Run the source-level checks below from a separate checkout of the same version.
 
@@ -52,8 +52,8 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
 ## Check About and offline help
 
-1. Open **About**. Confirm that the card starts with the icon, the SpaceClarity name and **Version 0.16.7**, and that the red GNU GPLv3 logo is at the top right. The sentence below them names the GNU General Public License, version 3 only. Check that Rust, Slint and AXON Next each have a box with their logo and one line of text. The AXON Next logo has the angular emblem on the left, red and green circuits, smooth edges and nothing behind its letters. In both themes at 880 × 620 and 1180 × 800, click the GPLv3, Rust and AXON Next logos. Confirm that no browser, document or other screen opens. Tab through the controls and confirm that **Read GPLv3** takes focus while those three logos do not. Check that `LICENSE` contains the full GNU GPL version 3 text. At the minimum window size, verify that the whole card is visible in Light and Dark modes and in every language.
-2. Disconnect from the network. Select **Read GPLv3** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Open **Settings** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.16.7**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
+1. Open **About**. Confirm that the card starts with the icon, the SpaceClarity name and **Version 0.16.8**, and that the red GNU GPLv3 logo is at the top right. The sentence below them names the GNU General Public License, version 3 only. Check that Rust, Slint and AXON Next each have a box with their logo and one line of text. The AXON Next logo has the angular emblem on the left, red and green circuits, smooth edges and nothing behind its letters. In both themes at 880 × 620 and 1180 × 800, click the GPLv3, Rust and AXON Next logos. Confirm that no browser, document or other screen opens. Tab through the controls and confirm that **Read GPLv3** takes focus while those three logos do not. Check that `LICENSE` contains the full GNU GPL version 3 text. At the minimum window size, verify that the whole card is visible in Light and Dark modes and in every language.
+2. Disconnect from the network. Select **Read GPLv3** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Open **Settings** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.16.8**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
 
 ## Verify the desktop application
 
@@ -95,7 +95,7 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
     Inspect Home, the scan and cleanup review, Disk Atlas, Reports, all Insights tabs, Settings and About. Check menus, input fields, focus outlines, warnings, disabled controls and graph labels. Repeat the minimum-size and notice checks in dark mode. Open a settings document with a different appearance value as a report and confirm it has no effect on the active preference.
 
-**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.16.7 and confirm it creates no data folder on the Desktop.
+**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.16.8 and confirm it creates no data folder on the Desktop.
 
 Record the app version, Windows build, token status, fixture sizes, expected and observed results, and any exact error. Mark unexercised cases as pending. Restore the VM snapshot after testing.
 
