@@ -46,7 +46,7 @@ Copy [en.axn2](../Languages/en.axn2) to a working folder. Update the language co
 
 * Translate the text between quotation marks. Keep the section names and keys unchanged.
 * Preserve every `{}` placeholder. SpaceClarity fills it in when it displays a count, path or other value.
-* Entries under `labels` whose keys start with `count_` are whole phrases for a number and what it counts. The phrase for exactly one, such as `count_file`, is written out with the number 1 and has no placeholder. Word the other phrase so it fits any number. The Russian file uses `"Файлов: {}"`.
+* Entries under `labels` whose keys start with `count_` are whole phrases for a number and what it counts. The phrase for exactly one, such as `count_file`, is written out with the number 1 and has no placeholder. Word the other phrase so it fits any number. The Russian file uses `"Файлов: {}"`. The same goes for `disk_atlas.one_folder` and `disk_atlas.folder_count`. `costs.summary_one` also has placeholders for the drive, the time and the size, in the same order as in English.
 * When a translation intentionally matches English, list its full key in `same_as_english`. The example uses `common.details` because German also uses “Details.”
 * Save your changes and restart the app. Select the progress line under the language menu to open **Translation Details**. Check each listed key, then read the translated screens for meaning and fit.
 

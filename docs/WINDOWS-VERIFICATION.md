@@ -1,4 +1,4 @@
-# SpaceClarity 0.15.3 on Windows
+# SpaceClarity 0.16.7 on Windows
 
 Run the Windows x64 installer on a disposable Windows 10 or 11 system and approve the administrator prompt. Launch SpaceClarity from Start. Run the source-level checks below from a separate checkout of the same version.
 
@@ -52,8 +52,8 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
 ## Check About and offline help
 
-1. Open **About**. Confirm the SpaceClarity name and icon appear only in the window header. Check that the card starts with the version and licence. Confirm **0.15.3** and **GPL-3.0-only** appear together. Look for the red GNU GPLv3 logo below the version. In both themes at 880 × 620 and 1180 × 800, click the left, centre and right of the logo. Confirm that no browser, document or other screen opens. Tab through the controls and confirm the licence text takes focus while the logo does not. Check that `LICENSE` contains the full GNU GPL version 3 text. Check that the Rust logo sits beside **Rust** and the AXON Next logo appears between Rust and the Slint credit. Check for the angular emblem on the left, red and green illuminated circuits and transparent spaces between the letters. The previous dark frame should be absent. At the minimum window size, verify that the banner, the Rust logo and label, the Slint credit and **Open Help** are visible in Light and Dark modes.
-2. Disconnect from the network. Select **GPL-3.0-only** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Return to **About** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.15.3**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
+1. Open **About**. Confirm that the card starts with the icon, the SpaceClarity name and **Version 0.16.7**, and that the red GNU GPLv3 logo is at the top right. The sentence below them names the GNU General Public License, version 3 only. Check that Rust, Slint and AXON Next each have a box with their logo and one line of text. The AXON Next logo has the angular emblem on the left, red and green circuits, smooth edges and nothing behind its letters. In both themes at 880 × 620 and 1180 × 800, click the GPLv3, Rust and AXON Next logos. Confirm that no browser, document or other screen opens. Tab through the controls and confirm that **Read GPLv3** takes focus while those three logos do not. Check that `LICENSE` contains the full GNU GPL version 3 text. At the minimum window size, verify that the whole card is visible in Light and Dark modes and in every language.
+2. Disconnect from the network. Select **Read GPLv3** in **About** and confirm the browser opens the local `GPLv3.html` page. Follow a link to a numbered section. Open **Settings** and select **Open Help**. Confirm that the default browser opens the local **SpaceClarity Help** guide for **0.16.7**. Enlarge and reduce a screenshot, then follow a topic link. Check that the guide’s **GPL-3.0-only** link opens the same local licence.
 
 ## Verify the desktop application
 
@@ -95,13 +95,13 @@ Launch the installed SpaceClarity from Start or the desktop shortcut in the test
 
     Inspect Home, the scan and cleanup review, Disk Atlas, Reports, all Insights tabs, Settings and About. Check menus, input fields, focus outlines, warnings, disabled controls and graph labels. Repeat the minimum-size and notice checks in dark mode. Open a settings document with a different appearance value as a report and confirm it has no effect on the active preference.
 
-**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.15.3 and confirm it creates no data folder on the Desktop.
+**Upgrade from 0.14.5.** In a disposable account, use the old version to save settings, history and a scan report. Leave a text export and PNG card in its `Desktop\spaceclarity` folder. Upgrade in place and start the new version normally as the same account. Compare the AXON Next documents in `%LOCALAPPDATA%\SpaceClarity` with the originals. Check that the settings were read before defaults were created, the migrated report opens and the exports remain on the Desktop. Repeat with a conflicting filename and verify both differing files survive. In a fresh account, start 0.16.7 and confirm it creates no data folder on the Desktop.
 
 Record the app version, Windows build, token status, fixture sizes, expected and observed results, and any exact error. Mark unexercised cases as pending. Restore the VM snapshot after testing.
 
 ## Check editable language files
 
-While offline, open `Languages/SpaceClarity-Translation-Guide.html` in a browser. Confirm that the screenshots load and that **Save de.axn2** offers the German practice file. Cancel the download for this check. Follow **About → Open Help** and choose **How to Translate SpaceClarity** under **Edit or add a translation**. Confirm that the same tutorial opens and the HTML file does not appear in the language menu.
+While offline, open `Languages/SpaceClarity-Translation-Guide.html` in a browser. Confirm that the screenshots load and that **Save de.axn2** offers the German practice file. Cancel the download for this check. Follow **Settings → Open Help** and choose **How to Translate SpaceClarity** under **Edit or add a translation**. Confirm that the same tutorial opens and the HTML file does not appear in the language menu.
 
 Use a disposable machine for these checks. Edit a working copy of each translation and copy it into the installed Languages folder with administrator permission. Other accounts can see installed translation changes. Keep a backup of any translations you edit. Before each restart, close all report windows and exit the tray app.
 
@@ -167,6 +167,41 @@ cp "$tests" verification/SpaceClarity-Windows-Tests.exe
 ```
 
 Copy both executables from `verification` to the Windows test account together, and run `Verify-Windows.exe` there from a standard, non-elevated session.
+
+## Additional checks for 0.16.6
+
+* **Every report at once.** Save three reports. In Explorer, copy one of them in `%LOCALAPPDATA%\SpaceClarity` and name the copy `mine.axn2`. In Reports → Saved Reports, `mine.axn2` has no check box. Choose **Select All**: every other report is marked and the button turns grey. Clear one check box: the button is available again. Choose it once more, then **Delete Selected Reports**, and confirm. Only `mine.axn2` is left in the list.
+
+## Additional checks for 0.16.5
+
+* **Outlines.** In Settings, Insights → Duplicates and Insights → Simulator, buttons, cards, drop-down lists and text fields have an outline that you can see in Light and Dark modes. Click into a text field: the coloured line at its bottom edge is complete. Open a drop-down list and choose an entry with the arrow keys and **Enter**.
+
+## Additional checks for 0.16.1
+
+* **Colours of files.** Map C: in Disk Atlas. In **Folders**, every file in **Biggest Files** has the colour of the folder on the left that it is in. Open a folder: the files outside it turn grey. In **File Types**, a file has the colour of its type and, after you open a type, that of its extension. In **Treemap**, it has the colour of its block.
+
+## Additional checks for 0.16.0
+
+Use a disposable Windows 10 or 11 virtual machine with a restore point. In **PowerShell**, as a standard user, make three equal files for the first checks:
+
+```powershell
+$folder = New-Item -ItemType Directory "$env:USERPROFILE\Documents\SC-Copies"
+$words = [Text.Encoding]::UTF8.GetBytes('Space and time, drive and folder. ' * 90000)
+foreach ($name in 'one.txt', 'two.txt', 'three.txt') { [IO.File]::WriteAllBytes("$folder\$name", $words) }
+Get-FileHash "$folder\*"
+```
+
+* **Copies in the Recycle Bin.** In Insights → Duplicates, leave **Personal Folders** and select **Find Duplicates**. The three files are one group. Select **Select Extra Copies**, review and confirm. Two files are in the Recycle Bin and one is still in `SC-Copies`. Restore them in the Recycle Bin.
+* **Hard links.** Search again, choose **Replace with Hard Links** and confirm the two extra copies. In PowerShell, `fsutil hardlink list "$folder\one.txt"` lists all three names, `Get-FileHash "$folder\*"` shows the same hashes as before and the file’s dates haven’t changed. No file that begins with `~SpaceClarity` is left. Add a line to `two.txt` in Notepad: `one.txt` shows it too. Search again: the group is gone.
+* **A copy that changes.** Delete the folder, make the files again and search. Before you confirm the review, change one character of a selected copy. It stays where it is, and **View Skipped Items** says that it changed.
+* **Compression.** In Insights → Make Room → Compress, select **Choose Folder…** and pick `SC-Copies`. For each of the five methods, compress the folder, run `compact /q "$folder\*"` and `Get-FileHash "$folder\*"`, then select **Decompress**. The files get smaller, their hashes and dates stay the same and they take up as much as before at the end. After LZNT1, `(Get-Item "$folder\one.txt").Attributes` includes **Compressed**. On a FAT32 or exFAT drive, the search says that Windows can only compress files on NTFS drives.
+* **A game.** Compress an installed game with XPRESS16K and start it. It runs as before. While it runs, its open files are skipped with **The file is in use.**
+* **Drive scans as administrator.** Map C: in a standard session and note the size of a few folders under `Users` and `Program Files`. Choose **Home → Restart as Administrator** and map C: again. The scan takes less time, the bar fills up from left to right and those folders have the same sizes, apart from files that changed in between. **Folders**, **File Types** and **Treemap** show their results without another scan.
+* **Owners.** Open the search in Disk Atlas, type `SYSTEM` into **Owner** (Windows shows this account under another name in some languages). In Task Manager → **Details**, the number of threads of `spaceclarity.exe` rises while the search runs. A second search by owner shows its results at once. Compare the owner of a few results with `(Get-Acl -LiteralPath 'PATH').Owner`.
+* **Costs.** In Insights → Simulator → **Costs**, the prices show the currency of the Windows region. Choose a drive that you haven’t scanned: the page offers to map it.
+* **Order of the tools.** In every language, the tools in Insights are in alphabetical order. In Vietnamese, **Ứng dụng** comes last.
+
+Delete `SC-Copies` afterwards.
 
 ## Additional checks for 0.15.3
 

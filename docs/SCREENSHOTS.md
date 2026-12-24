@@ -4,7 +4,7 @@
 
 These images use fictional data from the demo. Select any screenshot to open the full-size PNG.
 
-[Home and scanning](#home-and-scanning) · [Cleanup](#cleanup) · [Disk Atlas](#disk-atlas) · [Reports](#reports) · [Planning and history](#planning-and-history) · [Applications and activity](#applications-and-activity) · [Settings and About](#settings-and-about)
+[Home and scanning](#home-and-scanning) · [Cleanup](#cleanup) · [Disk Atlas](#disk-atlas) · [Reports](#reports) · [Planning and history](#planning-and-history) · [Duplicates](#duplicates) · [Applications and activity](#applications-and-activity) · [Settings and About](#settings-and-about)
 
 ## Home and scanning
 
@@ -54,7 +54,7 @@ Expand a category to change individual selections. The confirmation screen lists
 
 ## Disk Atlas
 
-Follow a folder down to individual files. Scan Details shows the limits of the measurements.
+Follow a folder down to individual files, see what kinds of files take up the space or look at every file at once. Scan Details shows the limits of the measurements.
 
 | Drive map | Files in This Folder |
 | --- | --- |
@@ -63,6 +63,14 @@ Follow a folder down to individual files. Scan Details shows the limits of the m
 | System Files | Drive Usage |
 | --- | --- |
 | [![System Files selected on the drive map with individual Windows files ranked by size.](05f-system-files.png)](05f-system-files.png) | [![Drive Usage compares the space Windows reports as used with the total size of mapped files.](05g-drive-usage.png)](05g-drive-usage.png) |
+
+| File Types | Treemap |
+| --- | --- |
+| [![File Types with a ring of file types, their sizes and the biggest files on the drive in the same colours.](05h-file-types.png)](05h-file-types.png) | [![Treemap with every file on the drive as a shaded block, coloured by type, and a legend below it.](05j-treemap.png)](05j-treemap.png) |
+
+| Treemap with labels | Search |
+| --- | --- |
+| [![The treemap with a heading for each large folder and the extensions of the largest files.](05k-treemap-labels.png)](05k-treemap-labels.png) | [![Search results in Disk Atlas for files found by name, with fields for the type, owner, smallest and largest size.](05i-search.png)](05i-search.png) |
 
 | Scan Details | Unreadable Entries |
 | --- | --- |
@@ -82,17 +90,21 @@ The bundled report contains fictional cleanup findings and a drive map. You can 
 | --- | --- |
 | [![View Reports showing the Document tab for a demo scan. The Open Report button is disabled in a demo session.](09-scan-reports.png)](09-scan-reports.png) | [![View Reports showing the contents of settings.axn2 without markup.](09b-document.png)](09b-document.png) |
 
-[![Saved Reports shows the space used by each report and the files selected for removal.](09c-saved-reports.png)](09c-saved-reports.png)
+[![Saved Reports shows the space used by each report, the files selected for removal and the Select All button.](09c-saved-reports.png)](09c-saved-reports.png)
 
 [Back to top](#spaceclarity-screenshots)
 
 ## Planning and history
 
-Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup or try a hypothetical transfer.
+Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup, compress games and programs or try a hypothetical transfer.
 
 | Space Rewind | Make Room |
 | --- | --- |
 | [![A 30-day Rewind chart with amber bars above a zero baseline and a list of folder changes.](12-space-rewind.png)](12-space-rewind.png) | [![Make Room proposes 3 GiB of cleanup to install a 15 GiB game while keeping 2 GiB free.](13-make-room.png)](13-make-room.png) |
+
+| Compress | Storage costs |
+| --- | --- |
+| [![Compress lists games and programs with the space each would free, the chosen method and a folder that is compressed already.](13b-compress.png)](13b-compress.png) | [![Costs compares keeping old files on this drive, on another drive and in cloud storage, with prices typed in on the left.](14b-storage-costs.png)](14b-storage-costs.png) |
 
 | Storage Simulator | Regrowth |
 | --- | --- |
@@ -101,6 +113,18 @@ Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup or try a hypo
 ### Storage Forecast
 
 [![Storage Forecast shows a projected 21 days until full, alongside three daily growth estimates.](16-forecast.png)](16-forecast.png)
+
+[Back to top](#spaceclarity-screenshots)
+
+## Duplicates
+
+Find files with the same contents and choose what happens to the extra copies.
+
+| Duplicate files | Review the copies |
+| --- | --- |
+| [![Groups of equal files with their folders and dates, a checkbox for each copy and the space the extra copies take up.](20-duplicate-files.png)](20-duplicate-files.png) | [![The review of the selected copies with their folders and sizes, Cancel and Simulate.](20b-review-copies.png)](20b-review-copies.png) |
+
+[![Duplicate files with hard links chosen for the selected copies and a note on what that means.](20c-hard-links.png)](20c-hard-links.png)
 
 [Back to top](#spaceclarity-screenshots)
 
@@ -142,6 +166,6 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.15.3 About screen with the GPL-3.0-only link, the red GNU GPLv3 logo, Open Help and the Rust, AXON Next and Slint credits.](11-about.png)](11-about.png) | [![Dark About screen showing 0.15.3, the GPLv3 logo, Open Help and the three credits.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.16.7 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.16.7, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
