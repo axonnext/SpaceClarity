@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.15.3](https://img.shields.io/badge/version-0.15.3-4c6ef5)](CHANGELOG.md)
+[![version 0.16.7](https://img.shields.io/badge/version-0.16.7-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -32,20 +32,33 @@ Disk Atlas shows how a drive’s contents are divided among folders. You can fol
 
 [![Disk Atlas showing a 224.1 GiB drive map, folder sizes and the largest files in a demo session](docs/05-space-map.png)](docs/05-space-map.png)
 
-*Disk Atlas with fictional data. [Browse all 48 screenshots](docs/SCREENSHOTS.md).*
+*Disk Atlas with fictional data. [Browse all 57 screenshots](docs/SCREENSHOTS.md).*
+
+The same scan has two more views. **File Types** shows how much of a folder is videos, pictures or game files, and **Treemap** draws every file as a block, so the largest ones stand out wherever they are.
+
+| File Types | Treemap |
+| --- | --- |
+| [![File Types with a coloured ring, the size of each type and the biggest files](docs/05h-file-types.png)](docs/05h-file-types.png) | [![Treemap with every file on the drive as a shaded block in the colour of its type](docs/05j-treemap.png)](docs/05j-treemap.png) |
 
 ## How much space do you need?
 
 Suppose you have 14 GiB free and want to install a 15 GiB game while keeping 2 GiB in reserve. **Make Room** works out that you need another 3 GiB. Protect the categories you want to keep, then choose **Suggest a Plan**. You can change the selection before you review it.
+
+If you’d rather not delete anything, choose **Compress**. SpaceClarity finds games and programs that Windows can store in less space, and shows about how much each folder would free. Their files stay in place and open as before. **Duplicates** finds files that you have more than once.
 
 | Plan a cleanup | See what changed |
 | --- | --- |
 | [![Make Room suggesting how to free another 3 GiB](docs/13-make-room.png)](docs/13-make-room.png) | [![Space Rewind showing a 30-day decline in free space and changes by folder](docs/12-space-rewind.png)](docs/12-space-rewind.png) |
 | **Make Room** works backwards from your goal. | **Rewind** shows when space disappeared and which folders grew. |
 
+| Compress games and programs | Find files you have twice |
+| --- | --- |
+| [![Compress showing how much space each folder would free with the chosen method](docs/13b-compress.png)](docs/13b-compress.png) | [![Duplicate files in groups, with a checkbox for each copy that can go](docs/20-duplicate-files.png)](docs/20-duplicate-files.png) |
+| Choose between five methods. **Decompress** undoes it. | One copy of each file always stays. |
+
 ## Explore a drive or review a cleanup
 
-* **Disk Atlas** maps a drive, ranks the largest files and lists anything the scan couldn’t read. [Drive Usage](docs/05g-drive-usage.png) explains why the file sizes you see can differ from the space Windows reports as used.
+* **Disk Atlas** maps a drive, ranks the largest files and lists anything the scan couldn’t read. [Search](docs/05i-search.png) finds files and folders by name, type, owner and size. [Drive Usage](docs/05g-drive-usage.png) explains why the file sizes you see can differ from the space Windows reports as used.
 * **Scan My PC** checks specific locations such as caches, temporary folders, Downloads and the Recycle Bin. Expand a category to inspect individual items. Scanning alone never deletes files.
 * **Review Cleanup** lists what will be permanently deleted, sent to the Recycle Bin or handed over to another application. After cleanup, [View Skipped Items](docs/07b-skipped-items.png) explains what stayed behind and why.
 
@@ -58,22 +71,24 @@ Suppose you have 14 GiB free and want to install a 15 GiB game while keeping 2 G
 
 ## Follow changes over time
 
-The eight [Insights tools](INSIGHTS.md) use scan results, recorded drive readings and the scenarios you enter.
+The nine [Insights tools](INSIGHTS.md) use scan results, recorded drive readings and the scenarios you enter.
 
 | Question | Open in Insights |
 | --- | --- |
-| When did the drive start filling up? | [Rewind](docs/12-space-rewind.png) |
-| How much do I need to clear for an installation? | [Make Room](docs/13-make-room.png) |
-| Would moving files to another drive leave enough room on both? | [Simulator](docs/14-simulator.png) |
-| How much of the space I cleared has filled up again? | [Regrowth](docs/15-regrowth.png) |
-| When might this drive run out of space? | [Forecast](docs/16-forecast.png) |
 | Which folders belong to an application or Steam game? | [Apps](docs/17-app-footprint.png) |
+| Which files do I have more than once? | [Duplicates](docs/20-duplicate-files.png) |
+| When might this drive run out of space? | [Forecast](docs/16-forecast.png) |
 | What changed while an installer was running? | [Installs](docs/18-installation-tracker.png) |
 | Which processes are writing data right now? | [Live Activity](docs/19-live-monitor.png) |
+| How much do I need to clear for an installation? | [Make Room](docs/13-make-room.png) |
+| How much of the space I cleared has filled up again? | [Regrowth](docs/15-regrowth.png) |
+| When did the drive start filling up? | [Rewind](docs/12-space-rewind.png) |
+| Would moving files to another drive leave enough room on both? | [Simulator](docs/14-simulator.png) |
+| What does it cost to keep files I rarely use? | [Simulator → Costs](docs/14b-storage-costs.png) |
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.15.3-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.16.7-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
 Run Setup and approve the Windows administrator prompt. Setup checks the computer, shows what will change and installs SpaceClarity for all accounts in `%ProgramFiles%\SpaceClarity`. It creates a shared desktop shortcut and adds SpaceClarity, Help and the uninstaller to the Start menu. Select **Open SpaceClarity** on the last page to start the app straight away. The box starts unchecked.
 
@@ -132,7 +147,7 @@ Start with [English](Languages/en.axn2) and follow the [translation guide](docs/
 src/SpaceClarity/
   Core/         Scanning, cleanup, Steam libraries, file safety checks and reports
   ViewModels/   Screen state, selections, background jobs and user actions
-  Controls/     Shared buttons, labels, progress bar, spinner, icons and logo
+  Controls/     Shared buttons, fields, labels, progress bar, spinner, icons and logos
   MainWindow/   Slint window, page layouts, event loop, tray and prompts
   main.rs       Application entry point and command-line options
 installer/      NSIS installer and Windows packaging script
@@ -162,7 +177,7 @@ $compiler = ./.github/workflows/prepare-nsis.ps1
 
 If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly. Setup requires the native x64 target.
 
-The setup executable is written to `target\installer\SpaceClarity-0.15.3-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\SpaceClarity-0.16.7-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

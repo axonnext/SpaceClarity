@@ -2,7 +2,65 @@
 
 [Project overview](README.md) · [Detailed version history](REFERENCE.md#version-numbering) · [Verification notes](REFERENCE.md#verification)
 
-These notes cover the 0.14 and 0.15 development series. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+These notes cover development from 0.14 to 0.16. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+
+## 0.16.7
+
+**Outlines.** In dark mode, buttons, cards, drop-down lists and text fields have a lighter outline, so they stand out from the page there too.
+
+## 0.16.6
+
+**Reports.** **Select All** marks every report in **Saved Reports**, so you can delete them all at once.
+
+**Languages.** Language files now have 1,145 entries. The new one is `reports.select_all`. No other key or English text has changed.
+
+## 0.16.5
+
+**Outlines.** Buttons, cards, drop-down lists and text fields have a darker outline, so they stand out from the page, most of all in light mode.
+
+## 0.16.4
+
+**Settings.** **Open Help** is now in **Settings**, to the left of **Automatic Reports**.
+
+**Languages.** Language files have 1,144 entries again. `navigation.open_help` is back with the button. No other key or English text has changed.
+
+## 0.16.3
+
+**About.** The **Open Help** button is gone. Open the guide from the Start menu: **SpaceClarity Help** is in the SpaceClarity folder.
+
+**Languages.** Language files now have 1,143 entries. The text of the button, `navigation.open_help`, was removed. No other key or English text has changed.
+
+## 0.16.2
+
+**About.** The page has a new layout. The name, version and licence are at the top beside the GPLv3 logo. Below them, Rust, Slint and AXON Next each have a box of their own. **Read GPLv3** opens the full licence and **Open Help** the guide. AXON Next has its new logo.
+
+**Languages.** Language files now have 1,144 entries. The six new ones are in the section `about`. No earlier key or English text has changed.
+
+## 0.16.1
+
+**Disk Atlas.** In **Folders**, the files in **Biggest Files** had the colours of their types, but on the left the same colours stand for folders. A video could look as if it belonged to ProgramData. Now a file always has the colour of what it belongs to in the view on the left: its folder, its type or, while a type is open, its extension. It is grey if that has no colour of its own.
+
+## 0.16.0
+
+**Duplicates.** A new Insights tool finds files with the same contents in your personal folders, in a folder you choose, on one drive or on every drive. Move the copies you select to the Recycle Bin, or replace them with hard links, so that every name leads to one file that takes up space once. One copy of each file always stays, and SpaceClarity compares the files again, byte for byte, before it moves or replaces a copy. Checking only samples of files over 64 MiB is an option that starts off, and files that match only in their samples are marked as probable copies. Windows, programs, app data and game libraries aren’t searched.
+
+**File types and treemap.** Disk Atlas shows the same scan in three ways. **Folders** is the ring it had before. **File Types** shows how much space videos, pictures, game files and ten other types take up in the current folder and everything inside it, down to single extensions and their files. **Treemap** draws every file as a block in the colour of its type. Choose between four layouts (Rows, Squarified, Hilbert and Moore), zoom in, and turn on labels for file types and folders. Select a block to see its folder’s files. **Biggest Files** uses the same colours.
+
+**Search.** The magnifier in Disk Atlas finds files and folders on the map by name, type, owner, and smallest and largest size. A name can have `*` and `?` in it or be a regular expression.
+
+**Drive scans.** When SpaceClarity runs as administrator, Disk Atlas reads the table of files of a local NTFS drive instead of opening every folder. If anything about the table isn’t as expected, it opens the folders as before. The progress bar fills up until the scan is done, and one scan serves **Folders**, **File Types**, **Treemap** and the comparison of costs.
+
+**Compress.** Make Room can free space without deleting anything. **Compress** finds games and programs that Windows can store in less space and estimates the savings from samples of their files. It compresses the folders you select with LZNT1, XPRESS4K, XPRESS8K, XPRESS16K or LZX. Files keep their names, dates and contents and open as before, and **Decompress** undoes it.
+
+**Costs.** The Simulator compares what it costs to keep files that haven’t changed for six months to five years where they are, on another drive or in cloud storage, with prices that you type in. No files are moved.
+
+**Insights.** The tools are in alphabetical order in every language.
+
+**Speed.** The search for duplicates, hard links, compression and the search by owner use several threads. Their number adapts to the drive and the PC, as it does for scans.
+
+**Languages.** Language files now have 1,138 entries. The new ones are in the sections `compress`, `costs`, `disk_atlas`, `duplicates`, `map` and `navigation`. No earlier key or English text has changed.
+
+**Dependencies.** Regular expressions use the `regex` crate 1.13.2, which is written in Rust.
 
 ## 0.15.3
 
@@ -103,7 +161,7 @@ The Windows verifier now looks up the tests by their new module names. If the Re
 
 ## 0.14.4
 
-The [About card](docs/11-about.png) now starts with the version and licence link. The main window header already identifies SpaceClarity, so removing the repeated icon and name shortened the card by 128 pixels. The [dark theme](docs/11-about-dark.png) uses the same layout.
+The About card started with the version and licence link. The main window header already identified SpaceClarity, so removing the repeated icon and name shortened the card by 128 pixels. The dark theme used the same layout.
 
 ## 0.14.3
 
@@ -111,7 +169,7 @@ The About screen gained GNU’s red GPLv3 logo. The **GPL-3.0-only** text opens 
 
 ## 0.14.2
 
-A new transparent [AXON Next logo](assets/axon-next.png) replaced the previous banner between the Rust and Slint credits.
+A new transparent AXON Next logo replaced the previous banner between the Rust and Slint credits.
 
 ## 0.14.1
 

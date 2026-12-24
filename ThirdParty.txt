@@ -19,7 +19,7 @@ additional typefaces. Roomy-MIT.txt contains the original Roomy notice.
 Package index
 
 This index covers both x86_64-pc-windows-gnu and x86_64-pc-windows-msvc.
-Each build uses 261 packages. The 260 shared packages are listed once.
+Each build uses 264 packages. The 263 shared packages are listed once.
 Only the matching windows_x86_64 import library is linked. Each entry gives the package name and version, the
 licence expression published by the package and the identifiers of the
 licence texts and notices reproduced below. Where a package omits a licence
@@ -179,6 +179,9 @@ raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib | 4bf96504d6e8, aa69fda6dd94
 rayon 1.12.0 | MIT OR Apache-2.0 | 954f335b8baf, 9e0027807b0c
 rayon-core 1.13.0 | MIT OR Apache-2.0 | 954f335b8baf, 9e0027807b0c
 read-fonts 0.41.0 | MIT OR Apache-2.0 | af2a770a058a, f03893164caa
+regex 1.13.2 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271
+regex-automata 0.4.19 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271
+regex-syntax 0.8.12 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271, ea8df489e83b
 resvg 0.49.0 | Apache-2.0 OR MIT | 4bf96504d6e8, bf23df5f4fa1
 rfd 0.18.0 | MIT | 1a6dd9555214, 28f22dc50ebc
 rgb 0.8.53 | MIT | c7d50fa44b04
@@ -7498,6 +7501,65 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+[ea8df489e83b]
+UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+
+Unicode Data Files include all data files under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+Unicode Data Files do not include PDF online code charts under the
+directory http://www.unicode.org/Public/.
+
+Software includes any source code published in the Unicode Standard
+or under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+NOTICE TO USER: Carefully read the following legal agreement.
+BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT.
+IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+THE DATA FILES OR SOFTWARE.
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2018 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in http://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Unicode data files and any associated documentation
+(the "Data Files") or Unicode software and any associated documentation
+(the "Software") to deal in the Data Files or Software
+without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of
+the Data Files or Software, and to permit persons to whom the Data Files
+or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies
+of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale,
+use or other dealings in these Data Files or Software without prior
+written authorization of the copyright holder.
 
 [bf23df5f4fa1]
 Copyright 2017 the Resvg Authors

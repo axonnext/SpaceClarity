@@ -1,4 +1,4 @@
-# SpaceClarity 0.15.3 reference and development history
+# SpaceClarity 0.16.7 reference and development history
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
@@ -8,11 +8,11 @@ SpaceClarity shows what occupies a Windows drive and lets you review cleanup act
 
 ## Start here
 
-Choose **About → Open Help** to open the [illustrated guide](SpaceClarity-Help.html) in your default browser. The guide works offline. Select any screenshot to enlarge it.
+Choose **Settings → Open Help** to open the [illustrated guide](SpaceClarity-Help.html) in your default browser. The guide works offline. Select any screenshot to enlarge it.
 
 A native 64-bit helper checks the installation folder’s ownership, permissions and path during installation, repair and removal. A reused folder must also protect the files it passes rights on to, and standard users must be able to open it and read and run its files. After copying, Setup gives every installed file its own protected permissions: only Administrators and Windows can change it, and every user can read and run it. An update first checks anything it would keep, such as an extra dictionary. Setup displays the reason for a rejected folder in the setup language. A folder that still holds SpaceClarity’s own files after Windows stopped listing it in **Settings → Apps** is reinstalled in place: Setup replaces those files, protects them and registers SpaceClarity again. Anything else in it apart from `Data` and `Languages` still stops Setup. If an update is interrupted, for example by a power cut, run Setup again: it puts the earlier files back and then installs its own version. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries and only administrators can change them. Only one SpaceClarity Setup or uninstaller runs on a PC at a time, in any session. Each reads the registered installation again just before it changes a file, and stops without changing anything if another program installed, updated or removed SpaceClarity while its window was open. The uninstaller also checks again that SpaceClarity isn’t running.
 
-Run `SpaceClarity-0.15.3-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
+Run `SpaceClarity-0.16.7-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
 
 Run the installer again for the installed version to repair the program and Help, check the installed files, restore shortcuts or remove SpaceClarity. Setup checks file permissions and compares SHA-256 digests for the program, twelve bundled resources and the uninstaller. It generates a fresh copy of the uninstaller in a temporary folder for comparison. Setup copies the results to the clipboard only when you choose **Copy details**.
 
@@ -24,7 +24,7 @@ The Windows workflow produces an unsigned test installer. Signing is a separate 
 
 ## Licence
 
-Choose **About → GPL-3.0-only** to open the [full licence](GPLv3.html) in your browser without an internet connection. The [plain-text copy](LICENSE) is in the same folder.
+Choose **About → Read GPLv3** to open the [full licence](GPLv3.html) in your browser without an internet connection. The [plain-text copy](LICENSE) is in the same folder.
 
 SpaceClarity is free software. You may redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). It comes without warranty, to the extent permitted by law.
 
@@ -33,6 +33,58 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 ## Version numbering
 
 SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for the release history.
+
+## What changed in 0.16.7
+
+**Outlines.** In dark mode, the outline of buttons, cards, drop-down lists and text fields has a contrast of about 3 to 1 with the card, up from 2.3 to 1. Light mode is the same as in 0.16.5.
+
+## What changed in 0.16.6
+
+**Reports.** [Saved Reports](docs/09c-saved-reports.png) has a **Select All** button below the check boxes. It marks every report that SpaceClarity can delete. **Delete Selected Reports** then lists them and asks before it deletes them permanently, as before.
+
+**Languages.** Language files now have 1,145 entries. The new one is `reports.select_all`. No other key or English text has changed.
+
+## What changed in 0.16.5
+
+**Outlines.** The outline of a button or a card had a contrast of 1.3 to 1 with white, and drop-down lists and text fields had almost none. All of them now have about 1.8 to 1 in light mode. In dark mode they have about 2.3 to 1 instead of 1.6 to 1. The rules inside a card are as light as before.
+
+## What changed in 0.16.4
+
+**Settings.** [Settings](docs/10-settings.png) has the **Open Help** button now, to the left of **Automatic Reports**. It opens the guide in your default browser, like **SpaceClarity Help** in the Start menu.
+
+**Languages.** Language files have 1,144 entries again. `navigation.open_help` is back with the button. No other key or English text has changed.
+
+## What changed in 0.16.3
+
+**About.** The [About page](docs/11-about.png) lost its **Open Help** button. Setup puts **SpaceClarity Help** in the SpaceClarity folder of the Start menu. The guide is the file `SpaceClarity-Help.html` in the installation folder, so you can also open it there.
+
+**Languages.** Language files now have 1,143 entries. `navigation.open_help` was removed with the button. A language file that still has it works as before, and the translation details list it as an unknown key. No other key or English text has changed.
+
+## What changed in 0.16.2
+
+**About.** The page names the licence in a full sentence, and the button **Read GPLv3** replaces the small link beside the version. The logos of the GPLv3, Rust and AXON Next do nothing when you select them. The Slint logo opens Slint’s website.
+
+**AXON Next logo.** The [new logo](assets/axon-next.png) has the same size as the one before, 3456 × 1152 pixels. SpaceClarity scales it once to the size it has on your screen, so its fine lines have smooth edges at every display scale.
+
+**Languages.** Language files now have 1,144 entries. The six new ones are in the section `about`. No earlier key or English text has changed.
+
+## What changed in 0.16.1
+
+**Disk Atlas.** Folders and file types share some colours, so a colour in the list of files now always means the same as in the view beside it. In **Folders**, that is the entry of the open folder that contains the file. In **File Types**, it is the type, or the extension while a type is open. In **Treemap**, it is the type. The list changes its colours together with the view, also while it shows what a search found.
+
+## What changed in 0.16.0
+
+**Duplicates.** [Insights → Duplicates](INSIGHTS.md#2-duplicates) finds files with the same contents. It compares files of the same size, first by 32 KiB at their beginnings and ends and then by a 128-bit checksum of everything in them, or of four samples of 1 MiB if samples are enough for files over 64 MiB. That only decides what the list shows. Before a copy moves to the Recycle Bin or becomes a hard link, SpaceClarity opens it and the copy that stays, keeps other programs from changing either and compares every byte. A new hard link first gets a temporary name in the same folder and then takes the place of the copy in one step, so there is a complete file under that name at any time. The file that stays keeps its dates.
+
+**Disk Atlas.** The map has three views, a search and colours that follow the file type. See [Disk Atlas and Reports](#disk-atlas-and-reports). When SpaceClarity runs as administrator, it reads the table of files (the MFT) of a local NTFS drive directly and compares a sample of folders with what Windows lists in them. If the two don’t match, or anything in the table is damaged or unknown, it opens the folders one by one as before. It never writes to the drive this way. The result is the same map: a hard-linked file counts once per name, links aren’t followed and online-only files count with their size. The progress bar follows the part of the table that has been read, or how much of the used space the files found so far take up.
+
+**Compress.** [Insights → Make Room → Compress](INSIGHTS.md#compress-instead-of-deleting) has Windows store files in less space. LZNT1 is the compression that Explorer offers under **Advanced Attributes**. XPRESS and LZX are the methods of `compact /exe`. The estimates come from up to 96 samples of 64 KiB per folder, which SpaceClarity compresses in memory with every method, so another method shows its amounts without a new search.
+
+**Costs.** [Insights → Simulator → Costs](INSIGHTS.md#compare-what-storage-costs) compares prices that you type in for files of the last scan that haven’t changed for a long time.
+
+**Insights.** The tools are in alphabetical order in every language. Each language sorts them by its own rules.
+
+**Languages.** Language files now have 1,138 entries. The new ones are in the sections `compress`, `costs`, `disk_atlas`, `duplicates`, `map` and `navigation`. No earlier key or English text has changed.
 
 ## What changed in 0.15.3
 
@@ -130,15 +182,15 @@ Use a disposable Windows account to test separately from your own settings and r
 
 ## What changed in 0.14.4
 
-The [About card](docs/11-about.png) now starts with the version and **GPL-3.0-only** link. The SpaceClarity name and icon appear once in the window header. The shorter card keeps the GPLv3 logo, **Open Help** button and credits together in [both themes](docs/11-about-dark.png).
+The About card started with the version and **GPL-3.0-only** link. The SpaceClarity name and icon appeared once, in the window header. The shorter card kept the GPLv3 logo, **Open Help** button and credits together in both themes.
 
 ## What changed in 0.14.3
 
-The [About screen](docs/11-about.png) displays GNU’s official red GPLv3 logo below the version and licence. The logo is decorative. Select **GPL-3.0-only** to open the licence or **Open Help** to read the illustrated guide. Both documents work offline. See [About in dark mode](docs/11-about-dark.png) and the [artwork notice](notices/GPLv3-logo.txt).
+The About screen gained GNU’s official red GPLv3 logo below the version and licence. The logo is decorative. **GPL-3.0-only** opened the licence and **Open Help** the illustrated guide. Both documents work offline. See the [artwork notice](notices/GPLv3-logo.txt).
 
 ## What changed in 0.14.2
 
-**About** shows the new transparent [AXON Next logo](assets/axon-next.png) between Rust and the Slint credit. SpaceClarity embeds the original 3456 × 1152 PNG and scales it to fit the existing 288 × 96 area. Figure 44 in [Help](SpaceClarity-Help.html#about-logo) shows the same artwork.
+**About** showed a new transparent AXON Next logo between Rust and the Slint credit. SpaceClarity embedded the original 3456 × 1152 PNG and scaled it to fit the existing 288 × 96 area.
 
 ## What changed in 0.14.1
 
@@ -150,15 +202,15 @@ The app and standalone report viewer read editable AXON Next [language files](#e
 
 ## What changed in 0.13.4
 
-The licence label beside the version in **About** and the licence link in the offline guide both open `GPLv3.html`.
+The licence label beside the version in **About** and the licence link in the offline guide both opened `GPLv3.html`.
 
 ## What changed in 0.13.3
 
-The licence appears beside the version in **About**.
+The licence appeared beside the version in **About**.
 
 ## What changed in 0.13.2
 
-The earlier About screen introduced the original AXON Next banner beside the Rust logo. Both graphics are embedded in the executable. **Open Help** links directly to the HTML guide beside SpaceClarity.
+The earlier About screen introduced the original AXON Next banner beside the Rust logo. Both graphics were embedded in the executable. **Open Help** linked directly to the HTML guide beside SpaceClarity.
 
 ## What changed in 0.12.3
 
@@ -368,7 +420,10 @@ Select a bar to see the free space at that moment and the signed change. A white
 
 ## Disk Atlas and Reports
 
-* [Disk Atlas](docs/05-space-map.png) shows how folders share the space in a drive or directory. Hover over a coloured segment to read its name and size. Select a folder segment or row to explore it. The eight largest entries get individual colours. **Other Entries** groups the remainder, with each folder still available in the list. **Biggest Files** compares each file to the largest file in the scan.
+* [Disk Atlas](docs/05-space-map.png) shows how folders share the space in a drive or directory. Hover over a coloured segment to read its name and size. Select a folder segment or row to explore it. The eight largest entries get individual colours. **Other Entries** groups the remainder, with each folder still available in the list. **Biggest Files** compares each file to the largest file in the scan and gives it the colour of the folder on the left that it is in. A grey file is in another folder, or in one without a colour of its own.
+* [File Types](docs/05h-file-types.png) shows what the current folder and everything inside it consists of. Select a type to see its extensions and files, and an extension to see only its files. Each file has the colour of its type, or of its extension once a type is open. SpaceClarity goes by the extension and never opens a file for this. A saved report without its full file list counts the rest under **Files Without Recorded Names**.
+* [Treemap](docs/05j-treemap.png) draws every file of the drive or folder as a block that is as large as its share of the space. Point to a block to read its path and size. Select it to see its folder’s files in the right panel. Under **View**, choose a [layout and labels](docs/05k-treemap-labels.png). Every folder is a rectangle, and the layout decides how its files and folders fill it. **Rows** puts them in rows along the longer side. **Squarified** makes blocks as square as possible, which are easier to compare. **Hilbert** and **Moore** follow a curve that keeps neighbours in the order of size together. **Zoom In** goes one folder closer to the selected block, **Zoom Out** goes back a folder and **Reset Zoom** shows everything. SpaceClarity saves the layout and the labels in `settings.axn2`.
+* [Search](docs/05i-search.png) opens with the magnifier beside **Biggest Files** and looks through the whole map. A name finds everything that contains it. With `*` or `?`, the whole name has to match, and with a `\` or `/`, the whole path is searched. The `.*` button turns on [regular expressions](https://docs.rs/regex/1.13.2/regex/#syntax). Capital letters make no difference. Narrow the results by type, by smallest and largest size, and by **Owner**, which takes an account’s name or part of it. The first search by owner asks Windows about every file that fits otherwise, so it takes longer than the next ones. A saved map can come from another computer, so it can’t be searched by owner.
 * Select [Files in This Folder](docs/05b-folder-files.png) in the list or click its coloured segment. The right panel shows the files stored directly in the current folder, largest first. Files in subfolders are excluded. Select **Biggest Files** to return to the drive-wide list.
 * A live map reads the folder when you select it, so the list can differ from the scan. Saved maps use only the paths recorded in the report. Opening a saved map never reads the original folder on your computer.
 * Select **View as Text** to read the current map inside SpaceClarity. **Back to Map** returns to the chart. To revisit a completed live map later, open **Reports → Saved Reports**, select its automatically saved report and choose **Browse Saved Disk Atlas**.
@@ -408,20 +463,21 @@ SpaceClarity now allows compatible directory writers while checking the director
 
 To check the fix, start this build normally. Change a preference, wait a few seconds and restart the app to check that the change was saved. You can switch the preference back afterwards. There is no need to run cleanup again. A missed lifetime total from an earlier session cannot be reconstructed reliably from a scan report.
 
-## Explore the eight new tools
+## Explore the Insights tools
 
-Select **Insights** to switch between the eight views. To see them with fictional history, start `spaceclarity.exe --demo` and run a scan. For a complete walkthrough, see [Using Insights](INSIGHTS.md).
+Select **Insights** to switch between the nine tools. To see them with fictional history, start `spaceclarity.exe --demo` and run a scan. For a complete walkthrough, see [Using Insights](INSIGHTS.md).
 
 | Tab | What it does |
 |---|---|
-| [Rewind](docs/12-space-rewind.png) | Play back measured drive readings and inspect changes by location. |
-| [Make Room](docs/13-make-room.png) | Set a storage goal and reserve, protect categories and prepare a selection for review. |
-| [Simulator](docs/14-simulator.png) | Preview changes across local drives, including transfers and installation space. |
-| [Regrowth](docs/15-regrowth.png) | Check how much data reappeared in each location after cleanup. |
-| [Forecast](docs/16-forecast.png) | Compare 7, 30 and 90-day growth rates, uncertainty and estimated time to capacity. |
 | [Apps](docs/17-app-footprint.png) | Explore application and Steam game folders and [inspect skipped entries](docs/17b-skipped-entries.png). |
+| [Duplicates](docs/20-duplicate-files.png) | Find files with the same contents. Move copies to the Recycle Bin or [replace them with hard links](docs/20c-hard-links.png). |
+| [Forecast](docs/16-forecast.png) | Compare 7, 30 and 90-day growth rates, uncertainty and estimated time to capacity. |
 | [Installs](docs/18-installation-tracker.png) | Choose a local installer and click Start Tracking. The comparison appears automatically after setup. [Review a partial comparison](docs/18d-tracker-details.png). |
 | [Live Activity](docs/19-live-monitor.png) | Compare process I/O with independent directory and drive measurements. [Inspect missing readings](docs/19b-monitor-details.png). |
+| [Make Room](docs/13-make-room.png) | Set a storage goal and reserve, protect categories and prepare a selection for review, or [compress games and programs](docs/13b-compress.png). |
+| [Regrowth](docs/15-regrowth.png) | Check how much data reappeared in each location after cleanup. |
+| [Rewind](docs/12-space-rewind.png) | Play back measured drive readings and inspect changes by location. |
+| [Simulator](docs/14-simulator.png) | Preview changes across local drives, including transfers and installation space, or [compare what storage costs](docs/14b-storage-costs.png). |
 
 ![Space Rewind with demonstration readings](docs/12-space-rewind.png)
 
@@ -476,7 +532,9 @@ Reading folders is mostly waiting for the drive, so SpaceClarity reads several a
 | Solid-state drive | Starts with half of the processors that are free and can use them all. |
 | Hard disk | Starts with one and tries up to four. Many hard disks are fastest with one. |
 | Network or removable drive, or one Windows can’t describe | Starts with two and tries up to eight. |
-| Large reports, sorting and searching | Uses every processor that is free. |
+| Large reports, sorting, the treemap and searches by name, type or size | Uses every processor that is free. |
+
+Scans, the search for duplicates, hard links, compression, permanent deletion and the search by owner all follow the drive they work on in this way.
 
 SpaceClarity never uses more than 16 threads for one task. With more than two processors, one stays free for the window. What other programs are using is left to them, but at least a quarter of the processors keep working. On battery power SpaceClarity uses up to half of the processors, and in battery saver a quarter. The weekly check uses a quarter and runs at Windows’ background priority, so it gives way to anything else that needs the drive. Tasks that run at the same time share the processors, and each drive has a number of its own. There is nothing to set.
 
@@ -486,7 +544,7 @@ The receipt separates permanently removed bytes, files moved to the Recycle Bin,
 
 ## Read and compare reports
 
-**Manage reports.** Open [Reports → Saved Reports](docs/09c-saved-reports.png) to see the total and each file’s size. Choose **Delete Report** for one file, or mark several and choose **Delete Selected Reports**. Check the names, count and size before confirming. Deletion is permanent. SpaceClarity rechecks the file’s identity, permissions and location. A changed file is left in place. You can remove a damaged or oversized generated report without opening it. Custom documents, preferences and history are excluded.
+**Manage reports.** Open [Reports → Saved Reports](docs/09c-saved-reports.png) to see the total and each file’s size. Choose **Delete Report** for one file, or mark several and choose **Delete Selected Reports**. **Select All** marks every report that has a check box. Check the names, count and size before confirming. Deletion is permanent. SpaceClarity rechecks the file’s identity, permissions and location. A changed file is left in place. You can remove a damaged or oversized generated report without opening it. Custom documents, preferences and history are excluded.
 
 **Automatic reports.** The app saves complete cleanup scans and a summary of each live drive map. Disk Atlas includes folder totals and up to 1,000 of the largest files. A saved summary only shows recorded paths. To keep the entire file index, choose **Save Report** while the live map is open. A manual save or command-line AXON export falls back to a summary if the full report would exceed 512 MiB. If the folder totals alone exceed the limit, the save fails. Existing files larger than 512 MiB cannot be opened here.
 
@@ -794,7 +852,7 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.15.3-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
+Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.16.7-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
 
 ## Verification
 
