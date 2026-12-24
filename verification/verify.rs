@@ -109,6 +109,18 @@ const CHECKS: &[(&str, &str)] = &[
         "Windows display languages for Canadian French and English",
         "Core::localise::tests::windows_display_language_ids_select_the_matching_translation",
     ),
+    (
+        "Duplicate copies replaced with hard links",
+        "Core::engine::duplicates::tests::copies_become_other_names_for_the_one_that_stays",
+    ),
+    (
+        "Compression with every method",
+        "Core::engine::compact::tests::windows_stores_a_file_with_every_method",
+    ),
+    (
+        "The owner of a file",
+        "Core::platform::owner::tests::a_file_has_the_account_that_made_it",
+    ),
 ];
 
 /// The names in a test executable's `--list` output.

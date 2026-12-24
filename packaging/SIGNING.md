@@ -52,10 +52,10 @@ A fresh hosted Windows runner checks the signed installer against the expected p
 On Windows, open the downloaded setup file’s **Properties → Digital Signatures**, select its signature, and open **Details**. Check the signature status and timestamp. Compare the signer’s certificate fingerprint with the value provided by the publisher through an independent channel. In PowerShell 7, these commands display the signature status, signer and SHA-256 fingerprint.
 
 ```powershell
-$sig = Get-AuthenticodeSignature -LiteralPath '.\SpaceClarity-0.15.3-Windows-x64-Setup.exe'
+$sig = Get-AuthenticodeSignature -LiteralPath '.\SpaceClarity-0.16.7-Windows-x64-Setup.exe'
 $sig | Select-Object Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Expected a valid timestamped signature.' }
 $sig.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256)
 ```
 
-After verifying Setup, run it and approve the administrator prompt. Open SpaceClarity from Start or the desktop shortcut as your usual Windows account. **About → Open Help** opens the installed offline guide. The licence link opens the local GPLv3 HTML page. Each Windows account keeps its own settings, history and saved reports in its `%USERPROFILE%\AppData\Local\SpaceClarity` folder, which SpaceClarity creates at the account’s first launch. Setup doesn’t create, change or remove those folders.
+After verifying Setup, run it and approve the administrator prompt. Open SpaceClarity from Start or the desktop shortcut as your usual Windows account. **Settings → Open Help** opens the installed offline guide. **About → Read GPLv3** opens the local GPLv3 HTML page. Each Windows account keeps its own settings, history and saved reports in its `%USERPROFILE%\AppData\Local\SpaceClarity` folder, which SpaceClarity creates at the account’s first launch. Setup doesn’t create, change or remove those folders.
