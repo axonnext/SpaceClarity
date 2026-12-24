@@ -35,6 +35,9 @@ pub struct BinRemoval {
     pub states: Vec<BinStatus>,
 }
 
+pub(crate) mod compression;
+mod estimate;
+pub(crate) mod owner;
 mod spaces;
 pub use spaces::{drive_spaces, known_drive_spaces, late_drive_space};
 // The registration policy is also tested against an in-memory backend.
@@ -165,6 +168,12 @@ mod other {
     pub fn work_in_background() {}
     pub fn seek_penalty(_: &Path) -> Option<bool> {
         Some(false)
+    }
+    pub fn money(amount: f64) -> String {
+        format!("${amount:.2}")
+    }
+    pub fn hard_links(_: char) -> bool {
+        true
     }
 }
 

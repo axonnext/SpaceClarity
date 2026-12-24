@@ -2,20 +2,25 @@
 //! into Slint while a job is in flight. Joining returns the authoritative result.
 use super::{MainWindow, ProgressData, ProgressRow};
 use crate::{
-    Controls::spinner::ring,
+    Controls::spinner::{Drawing, ring},
     Core::{
         catalog::Action,
         engine::{
-            self, Finding, Outcome,
+            self, Change, Finding, Outcome, Repacked,
+            compact::{self, Changed, Place},
+            duplicates::{self, Choice, Merged},
             progress::{Progress, ScanPace, Status},
         },
         format_bytes,
         localise::t,
+        platform::compression::Method,
         storage::{self, Report},
     },
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::{
+    collections::HashSet,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -27,7 +32,7 @@ use std::{
 pub(super) struct ScanResult {
     pub items: Vec<Finding>,
     pub report: Report,
-    pub saved: Option<std::io::Result<std::path::PathBuf>>,
+    pub saved: Option<std::io::Result<PathBuf>>,
 }
 
 impl ScanResult {
@@ -45,11 +50,42 @@ pub(super) enum Work {
     Partial(Vec<Finding>),
     Failed(&'static str),
     Cleaned(Outcome),
+    /// The duplicate copies that are no longer where they were.
+    Recycled(Outcome, HashSet<PathBuf>),
+    /// The duplicate copies that are only other names now.
+    Merged(Merged),
+    /// What became of each folder's files with this method. Without one they
+    /// are stored as before.
+    Repacked(Outcome, Vec<Changed>, Option<Method>),
     Cancelled,
 }
 
+/// What a job is about. The numbers are those of `ProgressData.task`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Scan = -1,
+    Clean = 0,
+    Compress = 1,
+    Decompress = 2,
+    Link = 3,
+}
+
+impl Task {
+    fn cleaning(self) -> bool {
+        self != Self::Scan
+    }
+
+    fn drawing(self) -> Drawing {
+        match self {
+            Self::Scan => Drawing::Scan,
+            Self::Clean | Self::Link => Drawing::Clean,
+            Self::Compress | Self::Decompress => Drawing::Pack,
+        }
+    }
+}
+
 pub(super) struct Job {
-    cleaning: bool,
+    task: Task,
     started: Instant,
     progress: Arc<Progress>,
     stop: Arc<AtomicBool>,
@@ -69,7 +105,7 @@ fn finish_scan(
     scan: engine::Scan,
     cancel: &AtomicBool,
     tracker: &Progress,
-    save: impl FnOnce(&Report) -> std::io::Result<std::path::PathBuf>,
+    save: impl FnOnce(&Report) -> std::io::Result<PathBuf>,
 ) -> Work {
     let engine::Scan {
         findings: items,
@@ -112,7 +148,7 @@ fn finish_scan(
 
 impl Job {
     pub(super) fn scan(demo: bool, readonly: bool) -> Self {
-        Self::start(false, move |cancel, tracker| {
+        Self::start(Task::Scan, move |cancel, tracker| {
             if demo {
                 return Work::Scanned(Box::new(ScanResult::demo(demo_scan(cancel, tracker))));
             }
@@ -124,7 +160,7 @@ impl Job {
     pub(super) fn clean(demo: bool, findings: Vec<Finding>, recycle: bool, readonly: bool) -> Self {
         #[cfg(windows)]
         let bind_owner = crate::Core::platform::capture_recycle_owner();
-        Self::start(true, move |cancel, tracker| {
+        Self::start(Task::Clean, move |cancel, tracker| {
             #[cfg(windows)]
             bind_owner();
             Work::Cleaned(if demo {
@@ -142,10 +178,61 @@ impl Job {
         })
     }
 
+    /// Move duplicate copies to the Recycle Bin.
+    pub(super) fn recycle(demo: bool, choices: Vec<Choice>) -> Self {
+        #[cfg(windows)]
+        let bind_owner = crate::Core::platform::capture_recycle_owner();
+        Self::start(Task::Clean, move |cancel, tracker| {
+            #[cfg(windows)]
+            bind_owner();
+            let (outcome, gone) = if demo {
+                demo_recycle(&choices, cancel, tracker)
+            } else {
+                duplicates::recycle(
+                    &choices,
+                    cancel,
+                    tracker,
+                    crate::MainWindow::prompts::confirm_oversized,
+                )
+            };
+            Work::Recycled(outcome, gone)
+        })
+    }
+
+    /// Replace duplicate copies with hard links.
+    pub(super) fn link(demo: bool, choices: Vec<Choice>) -> Self {
+        Self::start(Task::Link, move |cancel, tracker| {
+            Work::Merged(if demo {
+                demo_link(&choices, cancel, tracker)
+            } else {
+                duplicates::link(&choices, cancel, tracker)
+            })
+        })
+    }
+
+    /// Have Windows compress the files in these folders. Without a method,
+    /// they are stored as before.
+    pub(super) fn repack(demo: bool, places: Vec<Place>, method: Option<Method>) -> Self {
+        let task = if method.is_some() {
+            Task::Compress
+        } else {
+            Task::Decompress
+        };
+        Self::start(task, move |cancel, tracker| {
+            let (outcome, changes) = if demo {
+                demo_repack(&places, method, cancel, tracker)
+            } else {
+                compact::repack(&places, method, cancel, tracker)
+            };
+            Work::Repacked(outcome, changes, method)
+        })
+    }
+
     fn start(
-        cleaning: bool,
+        task: Task,
         work: impl FnOnce(&Arc<AtomicBool>, &Progress) -> Work + Send + 'static,
     ) -> Self {
+        let cleaning = task.cleaning();
         let progress = Arc::new(if cleaning {
             Progress::interactive_cleanup()
         } else {
@@ -162,7 +249,7 @@ impl Job {
             Err(e) => (None, Some(e.to_string())),
         };
         Self {
-            cleaning,
+            task,
             started: Instant::now(),
             progress,
             stop,
@@ -178,7 +265,7 @@ impl Job {
     pub(super) fn refresh(&self, w: &MainWindow) {
         present(
             w,
-            self.cleaning,
+            self.task,
             self.stop.load(Ordering::Acquire),
             &self.progress.snapshot(),
             self.started.elapsed().as_secs_f32(),
@@ -214,14 +301,26 @@ impl Job {
                 show_complete(w, &state);
                 Ok(work)
             }
-            Ok(Work::Cleaned(outcome)) => {
-                show_cleanup_end(w, &self.progress.snapshot(), &outcome, stopped);
-                if stopped {
+            Ok(
+                work @ (Work::Cleaned(_)
+                | Work::Recycled(..)
+                | Work::Merged(_)
+                | Work::Repacked(..)),
+            ) => {
+                let (Work::Cleaned(outcome)
+                | Work::Recycled(outcome, _)
+                | Work::Merged(Merged { outcome, .. })
+                | Work::Repacked(outcome, ..)) = &work
+                else {
+                    return Some(Ok(work));
+                };
+                show_cleanup_end(w, &self.progress.snapshot(), outcome, stopped);
+                if stopped && outcome.repacked.is_none() {
                     w.set_notice(
                         t("Cleanup stopped. The totals include completed operations.").into(),
                     );
                 }
-                Ok(Work::Cleaned(outcome))
+                Ok(work)
             }
             other => other,
         })
@@ -237,8 +336,11 @@ impl Drop for Job {
     }
 }
 
-fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elapsed: f32) {
+fn present(w: &MainWindow, task: Task, stopping: bool, state: &Status, elapsed: f32) {
+    let cleaning = task.cleaning();
     let data = w.global::<ProgressData>();
+    let changed = data.get_task() != task as i32;
+    data.set_task(task as i32);
     data.set_complete(false);
     let unavailable = state.unavailable();
     data.set_partial_scan(unavailable != 0);
@@ -251,13 +353,9 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
     } else {
         0.0
     };
-    if !known
-        || !data.get_known()
-        || cleaning != data.get_cleaning()
-        || data.get_fraction() != fraction
-    {
+    if !known || !data.get_known() || changed || data.get_fraction() != fraction {
         data.set_ring(ring(
-            cleaning,
+            task.drawing(),
             known.then_some(fraction),
             elapsed,
             w.global::<super::Ui>().get_dark(),
@@ -284,7 +382,9 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
     let activity = if state.saving {
         t("Saving report…")
     } else if !state.ready {
-        t(if cleaning {
+        t(if matches!(task, Task::Compress | Task::Decompress) {
+            "Looking for files…"
+        } else if cleaning {
             "Rechecking selected locations…"
         } else {
             "Finding cleanup locations…"
@@ -300,7 +400,13 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
     };
     data.set_activity(activity.into());
     let mut caption = String::new();
-    if known {
+    if known && state.sized {
+        caption = format!(
+            "{} / {}",
+            format_bytes(state.finished),
+            format_bytes(state.total)
+        );
+    } else if known {
         let label = t(if cleaning {
             "Reviewed items processed"
         } else {
@@ -351,12 +457,12 @@ fn present(w: &MainWindow, cleaning: bool, stopping: bool, state: &Status, elaps
 fn show_complete(w: &MainWindow, state: &Status) {
     let mut completed = state.clone();
     completed.saving = false;
-    present(w, false, false, &completed, 0.);
+    present(w, Task::Scan, false, &completed, 0.);
     let data = w.global::<ProgressData>();
     if state.total == 0 {
         // A valid, empty catalogue has no denominator for the running meter.
         data.set_ring(ring(
-            false,
+            Drawing::Scan,
             Some(1.),
             0.,
             w.global::<super::Ui>().get_dark(),
@@ -403,9 +509,23 @@ fn show_complete(w: &MainWindow, state: &Status) {
 pub(super) fn show_cleanup_end(w: &MainWindow, state: &Status, outcome: &Outcome, stopped: bool) {
     // Preserve the true processed fraction on cancellation. No timer advances
     // this page and there is no active job to repeat when the receipt opens.
-    present(w, true, false, state, 0.);
+    let task = match outcome.repacked.map(|done| done.change) {
+        Some(Change::Compressed) => Task::Compress,
+        Some(Change::Unpacked) => Task::Decompress,
+        Some(Change::Linked) => Task::Link,
+        None => Task::Clean,
+    };
+    present(w, task, false, state, 0.);
     let data = w.global::<ProgressData>();
-    let title = if stopped {
+    let title = if stopped && outcome.repacked.is_some() {
+        "Stopped"
+    } else if task == Task::Compress {
+        "Compression complete"
+    } else if task == Task::Decompress {
+        "Decompression complete"
+    } else if task == Task::Link {
+        "Copies replaced"
+    } else if stopped {
         "Cleanup stopped"
     } else if outcome.skipped != 0 {
         "Cleanup finished with skips"
@@ -413,11 +533,23 @@ pub(super) fn show_cleanup_end(w: &MainWindow, state: &Status, outcome: &Outcome
         "Cleanup complete"
     };
     data.set_cleanup_title(t(title).into());
+    let (label, bytes) = if let Some(done) = outcome.repacked {
+        let label = match done.change {
+            Change::Compressed => "Freed by compression",
+            Change::Unpacked => "Space taken up again",
+            Change::Linked => "Freed by hard links",
+        };
+        (label, done.bytes)
+    } else if outcome.bytes == 0 && outcome.recycled_files > 0 {
+        ("Moved to the Recycle Bin", outcome.recycled_bytes)
+    } else {
+        ("Permanently removed", outcome.bytes)
+    };
     data.set_activity(
         format!(
             "{}  {}   ·   {}  {}",
-            t("Permanently removed"),
-            format_bytes(outcome.bytes),
+            t(label),
+            format_bytes(bytes),
             t("Skipped"),
             outcome.skipped
         )
@@ -426,6 +558,8 @@ pub(super) fn show_cleanup_end(w: &MainWindow, state: &Status, outcome: &Outcome
     data.set_cleanup_note(
         t(if outcome.skipped != 0 {
             "Review the results to see what was skipped."
+        } else if outcome.repacked.is_some() {
+            "Your files open as before."
         } else {
             "Your cleanup results are ready."
         })
@@ -476,7 +610,8 @@ pub(super) fn show_demo(w: &MainWindow, cleaning: bool) {
         }
         tracker.finish_location(done, row.bytes);
     }
-    present(w, cleaning, false, &tracker.snapshot(), 0.0);
+    let task = if cleaning { Task::Clean } else { Task::Scan };
+    present(w, task, false, &tracker.snapshot(), 0.0);
 }
 
 pub(super) fn show_scan_summary(w: &MainWindow, partial: bool) {
@@ -579,12 +714,122 @@ fn demo_cleanup(rows: &[Finding], recycle: bool, cancel: &AtomicBool, p: &Progre
     result
 }
 
+fn demo_recycle(
+    choices: &[Choice],
+    cancel: &AtomicBool,
+    p: &Progress,
+) -> (Outcome, HashSet<PathBuf>) {
+    let mut result = Outcome::default();
+    let gone = demo_copies(choices, cancel, p, &mut result, |result, bytes| {
+        result.removed += 1;
+        result.recycled_files += 1;
+        result.recycled_bytes += bytes;
+    });
+    (result, gone)
+}
+
+fn demo_link(choices: &[Choice], cancel: &AtomicBool, p: &Progress) -> Merged {
+    let mut result = Outcome::default();
+    let mut done = Repacked::none(Change::Linked);
+    let gone = demo_copies(choices, cancel, p, &mut result, |_, bytes| {
+        done.files += 1;
+        done.bytes += bytes;
+    });
+    result.repacked = Some(done);
+    let mut linked = Vec::new();
+    for choice in choices {
+        for twin in choice
+            .going
+            .iter()
+            .filter(|twin| gone.contains(twin.path()))
+        {
+            let mut staying = choice.staying.iter();
+            let kept = staying.find(|other| other.drive() == twin.drive());
+            linked.extend(kept.map(|kept| kept.path().to_owned()));
+        }
+    }
+    Merged::demo(result, gone, linked)
+}
+
+/// Go through the chosen copies of the demo. Returns the ones that are done.
+fn demo_copies(
+    choices: &[Choice],
+    cancel: &AtomicBool,
+    p: &Progress,
+    result: &mut Outcome,
+    mut done: impl FnMut(&mut Outcome, u64),
+) -> HashSet<PathBuf> {
+    let mut gone = HashSet::new();
+    let copies: Vec<_> = choices
+        .iter()
+        .flat_map(|choice| choice.going.iter().map(|twin| (twin.path(), choice.bytes)))
+        .collect();
+    p.prepare([(duplicates::GROUP, copies.len() as u64)]);
+    for (index, &(path, bytes)) in copies.iter().enumerate() {
+        let name = path.to_string_lossy();
+        let leaf = name.rsplit('\\').next().unwrap_or(&name);
+        p.start(duplicates::GROUP, leaf);
+        if !p.pace_cleanup(index + 1, copies.len(), cancel) {
+            result.skipped = (copies.len() - index) as u64;
+            break;
+        }
+        done(result, bytes);
+        gone.insert(path.to_owned());
+        p.finish_location(index as u64 + 1, 0);
+    }
+    gone
+}
+
+fn demo_repack(
+    places: &[Place],
+    method: Option<Method>,
+    cancel: &AtomicBool,
+    p: &Progress,
+) -> (Outcome, Vec<Changed>) {
+    let mut done = Repacked::none(if method.is_some() {
+        Change::Compressed
+    } else {
+        Change::Unpacked
+    });
+    let mut changes = Vec::new();
+    let total: u64 = places.iter().map(|place| place.bytes).sum();
+    p.prepare_bytes(compact::GROUP, places.len(), total);
+    // A few steps in each folder, so the bar moves along with the files.
+    const STEPS: u64 = 12;
+    let mut finished = 0;
+    'places: for (index, place) in places.iter().enumerate() {
+        p.start(compact::GROUP, &place.name);
+        for step in 0..STEPS {
+            let step_number = index * STEPS as usize + step as usize + 1;
+            if !p.pace_cleanup(step_number, places.len() * STEPS as usize, cancel) {
+                break 'places;
+            }
+            p.advance(place.bytes / STEPS);
+        }
+        let bytes = method.map_or(place.saved, |method| place.gain(method));
+        finished += place.bytes;
+        done.files += place.bytes / 9_000_000;
+        done.bytes += bytes;
+        changes.push(Changed {
+            path: place.path.clone(),
+            bytes,
+            left: 0.0,
+        });
+        p.finish_location(finished, bytes);
+    }
+    let outcome = Outcome {
+        repacked: Some(done),
+        ..Default::default()
+    };
+    (outcome, changes)
+}
+
 // Called on the single Slint test thread. Force the race where the worker
 // has already exited before the event loop polls it for the first time.
 #[cfg(test)]
 pub(super) fn check_fast_scan(w: &MainWindow) {
     let finished = |run: fn(&Progress)| {
-        let job = Job::start(false, move |_, p| {
+        let job = Job::start(Task::Scan, move |_, p| {
             run(p);
             Work::Scanned(Box::new(ScanResult::demo(vec![])))
         });
@@ -802,7 +1047,7 @@ mod tests {
             (Some(0.75), 0.0),
             (Some(2.0), 0.0),
         ] {
-            let size = ring(fraction.is_some(), fraction, elapsed, false).size();
+            let size = ring(Drawing::Clean, fraction, elapsed, false).size();
             assert_eq!((size.width, size.height), (216, 216));
         }
     }
@@ -935,7 +1180,7 @@ mod tests {
     fn dropping_job_waits_for_worker_shutdown() {
         let stopped = Arc::new(AtomicBool::new(false));
         let observed = stopped.clone();
-        let job = Job::start(false, move |token, _| {
+        let job = Job::start(Task::Scan, move |token, _| {
             while !token.load(Ordering::Acquire) {
                 thread::yield_now();
             }

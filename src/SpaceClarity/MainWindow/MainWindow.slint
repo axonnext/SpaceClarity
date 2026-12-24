@@ -3,11 +3,16 @@ import { TimelinePage } from "timeline.slint";
 import { PlannerPage } from "planner.slint";
 import { FootprintPage } from "footprint.slint";
 import { ActivityPage, ActivityData } from "activity.slint";
+import { DuplicatesPage, DuplicatesConfirm, DuplicateData } from "duplicates.slint";
+import { CompactConfirm, CompactData } from "compact.slint";
+export { CompactData, CompactPlace } from "compact.slint";
+export { CostData, CostFolder, CostWay } from "costs.slint";
+export { DuplicateData, DuplicateRow, DuplicateItem } from "duplicates.slint";
 export { ActivityData, ActivityRow, ActivityIssue } from "activity.slint";
 export { TimelineData, TimelineRow, TimelinePoint } from "timeline.slint";
 export { PlannerData, PlanCandidate, PlanDrive } from "planner.slint";
 export { FootprintData, FootprintApp, FootprintPart, FootprintIssue } from "footprint.slint";
-import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { ProgressPage } from "progress.slint";
 import { DonePage } from "done.slint";
 export { ProgressData, ProgressRow } from "progress.slint";
@@ -20,9 +25,11 @@ import { CleanupPage, CleanupConfirm, CleanupData } from "cleanup.slint";
 import { MapPage, MapData } from "map.slint";
 import { SettingsPage, SettingsData } from "settings.slint";
 import { ReportsPage, ReportsData } from "reports.slint";
+import { AboutPage } from "about.slint";
 export { Ui } from "../Controls/common.slint";
 export { Drives, Capacity } from "home.slint";
 export { CleanupData, CleanupRow, ConfirmRow } from "cleanup.slint";
+export { BlockData, BlockKind, BlockLabel, MapBlock } from "blocks.slint";
 export { MapData, MapDrive, MapFolder, MapFile, MapDetail } from "map.slint";
 export { ReportsData, ReportRow } from "reports.slint";
 export { SettingsData } from "settings.slint";
@@ -118,7 +125,7 @@ export component MainWindow inherits Window {
     in-out property <string> notice;
     in-out property <string> saved-report-path;
     in-out property <string> saved-report-detail;
-    out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !CleanupData.confirming;
+    out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !CleanupData.confirming && !DuplicateData.confirming && !CompactData.confirming;
     changed saved-report-path => { if root.saved-report-path == "" { keys.focus(); } }
     in-out property <string> safe;
     in-out property <string> review;
@@ -126,15 +133,18 @@ export component MainWindow inherits Window {
     callback scan();
     callback navigate(int);
     in-out property <int> section: 0;
+    // The Insights menu in alphabetical order, and the section of each name.
+    in-out property <[string]> tool-names;
+    in-out property <[int]> tool-sections;
     callback tool(int);
     callback quit();
     callback copy-text(string);
     callback language-changed();
     callback escape();
     callback open-help();
-    in-out property <string> licence;
     callback open-licence();
-    private property <bool> nav-enabled: !busy && !MapData.busy && !CleanupData.confirming;
+    pure callback axon-next(float) -> image;
+    private property <bool> nav-enabled: !busy && !MapData.busy && !CleanupData.confirming && !DuplicateData.confirming && !CompactData.confirming;
     forward-focus: keys;
     Rectangle {
         width: 100%; height: 100%;
@@ -231,8 +241,8 @@ export component MainWindow inherits Window {
                     y: 0; width: 100%; height: 49px; border-radius: 13px;
                     TabRow {
                         x: 6px; y: 6px; width: parent.width - 12px; height: 37px;
-                        names: [Ui.tr("Rewind"),Ui.tr("Make room"),Ui.tr("Simulator"),Ui.tr("Regrowth"),Ui.tr("Forecast"),Ui.tr("Apps"),Ui.tr("Installs"),Ui.tr("Live activity")];
-                        current: root.section; pick(i) => {root.tool(i);}
+                        names: root.tool-names; values: root.tool-sections;
+                        current: root.section; pick(section) => {root.tool(section);}
                     }
                 }
                 Rectangle {
@@ -241,6 +251,7 @@ export component MainWindow inherits Window {
                     if root.section == 1 || root.section == 2 : PlannerPage { section: root.section; }
                     if root.section == 5 : FootprintPage {}
                     if root.section == 6 || root.section == 7 : ActivityPage { section: root.section; }
+                    if root.section == 8 : DuplicatesPage {}
                 }
             }
             if root.page == 6 : ProgressPage {}
@@ -257,82 +268,17 @@ export component MainWindow inherits Window {
             }
             if root.page == 2 : MapPage {}
             if root.page == 3 : ReportsPage {}
-            if root.page == 4 : SettingsPage { busy: root.busy; }
-            if root.page == 5 : Card {
-                width: 672px; height: 336px;
-                Rectangle {
-                    y: 25px; height: 30px;
-                    width: version-label.preferred-width + licence-link.width;
-                    version-label := Text {
-                        x: 0; color: Ui.muted; text: root.version + "  ·"; font-size: 15px;
-                    }
-                    licence-link := Rectangle {
-                        x: version-label.preferred-width;
-                        width: licence-text.preferred-width + 14px; height: 100%;
-                        accessible-role: button;
-                        accessible-label: root.licence;
-                        accessible-action-default => { root.open-licence(); }
-                        forward-focus: licence-keys;
-                        background: licence-hit.has-hover || licence-keys.has-focus ? Ui.soft : transparent;
-                        border-radius: 5px;
-                        border-width: licence-keys.has-focus ? 1px : 0px;
-                        border-color: Ui.teal;
-                        licence-text := Text {
-                            color: Ui.teal; text: root.licence; font-size: 15px; font-weight: 600;
-                        }
-                        Rectangle { y: 24px; width: licence-text.preferred-width; height: 1px; background: Ui.teal; }
-                        licence-hit := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-licence(); }
-                        }
-                        licence-keys := FocusScope {
-                            width: 0px;
-                            key-pressed(e) => {
-                                if e.text == " " || e.text == "\n" { root.open-licence(); return accept; }
-                                return reject;
-                            }
-                        }
-                    }
-                }
-                // GNU supplies red and black marks on one SVG sheet. Show the red mark
-                // on white in either theme, outside the licence link and its focus scope.
-                Rectangle {
-                    y: 59px; width: 132px; height: 68px;
-                    background: #fff; border-radius: 7px; clip: true;
-                    Image {
-                        x: 6px; y: 2px; width: 120px; height: 170px;
-                        image-fit: contain;
-                        source: @image-url("../../../assets/gpl-v3-logo.svg");
-                        accessible-label: "GNU GPLv3";
-                    }
-                }
-                Btn {
-                    y: 140px; width: self.preferred-width; primary: true;
-                    text: Ui.tr("Open help"); has-icon: true; icon: @image-url("../Controls/open-help.svg");
-                    clicked => { root.open-help(); }
-                }
-                Rectangle { y: 209px; width: parent.width - 64px; height: 1px; background: Ui.line; }
-                Rectangle {
-                    y: 216px; height: 112px; width: parent.width;
-                    Image {
-                        x: 19px; width: 68px; height: 68px;
-                        source: @image-url("../../../assets/rust-logo.svg");
-                        colorize: Ui.dark ? #fff : #161b21;
-                    }
-                    Text { x: 88px; text: "Rust"; font-size: 19px; font-weight: 700; color: Ui.ink; }
-                    Rectangle { x: 157px; width: 1px; height: 44px; background: Ui.line; }
-                    // The wordmark includes the name and transparent top and bottom margins.
-                    Image {
-                        x: 173px; width: 288px; height: 96px; image-fit: contain;
-                        source: @image-url("../../../assets/axon-next.png");
-                        accessible-label: "AXON Next";
-                    }
-                    Rectangle { x: 477px; width: 1px; height: 44px; background: Ui.line; }
-                    AboutSlint { x: 486px; width: 176px; height: 112px; }
-                }
+            if root.page == 4 : SettingsPage { busy: root.busy; open-help => { root.open-help(); } }
+            if root.page == 5 : AboutPage {
+                width: 100%; height: 100%;
+                version: root.version;
+                open-licence => { root.open-licence(); }
+                axon-next(width) => { return root.axon-next(width); }
             }
         }
         if CleanupData.confirming : CleanupConfirm {}
+        if DuplicateData.confirming : DuplicatesConfirm {}
+        if CompactData.confirming : CompactConfirm {}
         if root.save-popup-visible : ReportSaved {
             width: root.width; height: root.height;
             path: root.saved-report-path; detail: root.saved-report-detail;

@@ -1,5 +1,7 @@
-import { ComboBox, SpinBox, ListView, ScrollView, CheckBox } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { ListView, ScrollView, CheckBox } from "std-widgets.slint";
+import { Ui, Btn, Card, FittedText, LabelText, Switch, ComboBox, SpinBox } from "../Controls/common.slint";
+import { CompactControls, CompactData, CompactList } from "compact.slint";
+import { CostControls, CostResults } from "costs.slint";
 
 export struct PlanCandidate {
     id: int, label: string, note: string, size: string, enabled: bool, picked: bool,
@@ -27,6 +29,10 @@ export global PlannerData {
     in-out property <int> goal;
     in-out property <int> purpose;
     in-out property <int> strategy;
+    // Make room by cleaning up, or by compressing.
+    in-out property <int> mode;
+    // Simulate changes, or compare what files cost.
+    in-out property <bool> comparing;
     in-out property <int> reserve;
     in-out property <int> add;
     in-out property <int> remove;
@@ -70,12 +76,23 @@ component Quantity inherits Rectangle {
 
 component Controls inherits Card {
     in property <bool> simulation;
+    private property <bool> cleaning: !root.simulation && PlannerData.mode == 0;
+    // There is no room for the target in a small window.
+    private property <bool> tight: root.height < 514px;
+    // The note about a method takes more lines in some languages.
+    private property <length> compact-height: note.height + (root.tight ? 132px : 174px);
+    private property <length> target-y: root.cleaning ? 401px : max(401px, root.compact-height + 184px);
     ScrollView {
         x: 12px; y: 8px; width: parent.width - 19px; height: parent.height - 16px;
         content-height: content.height;
         content := Rectangle {
             x: 5px; width: parent.width - 19px;
-            height: root.simulation ? 384px : (root.height >= 514px ? 494px : 405px);
+            height: root.simulation ? 384px : !root.tight ? root.target-y + 93px
+                : root.cleaning ? 405px : root.compact-height + 180px;
+            note := Text {
+                visible: false; width: parent.width; text: CompactData.note;
+                font-size: 12px; wrap: word-wrap;
+            }
             LabelText {
                 x: 0px; width: parent.width - 132px; height: 34px; y: 5px;
                 text: Ui.tr("Drive"); font-weight: 650;
@@ -103,21 +120,24 @@ component Controls inherits Card {
                 label: Ui.tr("Keep free") + " · GiB"; key: "reserve";
                 amount <=> PlannerData.reserve;
             }
-            if !root.simulation : ComboBox {
+            if !root.simulation && !root.cleaning : CompactControls {
+                y: 176px; width: parent.width; height: root.compact-height; tight: root.tight;
+            }
+            if root.cleaning : ComboBox {
                 y: 181px; width: parent.width; height: 34px;
                 model: [Ui.tr("Fewest locations"), Ui.tr("Caches only")];
                 accessible-label: Ui.tr("Cleanup strategy");
                 current-index <=> PlannerData.strategy;
                 selected(_) => { PlannerData.change("strategy", self.current-index); }
             }
-            if !root.simulation : Rectangle {
+            if root.cleaning : Rectangle {
                 y: 231px; height: 1px; background: Ui.line;
             }
-            if !root.simulation : LabelText {
+            if root.cleaning : LabelText {
                 x: 0px; y: 242px; height: 23px; text: Ui.tr("Protected categories");
                 font-size: 13px; font-weight: 650;
             }
-            if !root.simulation : ComboBox {
+            if root.cleaning : ComboBox {
                 y: 270px; width: parent.width; height: 32px;
                 accessible-label: Ui.tr("Protected categories");
                 enabled: PlannerData.categories.length > 0;
@@ -125,21 +145,21 @@ component Controls inherits Card {
                 current-index <=> PlannerData.category;
                 selected(_) => { PlannerData.change("category", self.current-index); }
             }
-            if !root.simulation : CheckBox {
+            if root.cleaning : CheckBox {
                 x: 2px; y: 309px; height: 30px; width: parent.width - 4px;
                 text: Ui.tr("Keep this category");
                 checked <=> PlannerData.protected;
                 enabled: PlannerData.categories.length > 0;
                 toggled => { PlannerData.change("protect", self.checked ? 1 : 0); }
             }
-            if !root.simulation : Btn {
+            if root.cleaning : Btn {
                 y: 352px; width: parent.width; compact: true;
                 text: Ui.tr("Suggest a plan");
                 enabled: PlannerData.scanned;
                 clicked => { PlannerData.change("suggest", 0); }
             }
-            if !root.simulation && root.height >= 514px : Rectangle {
-                y: 401px; height: 90px;
+            if !root.simulation && !root.tight : Rectangle {
+                y: root.target-y; height: 90px;
                 Rectangle { y: 0px; height: 1px; background: Ui.line; }
                 LabelText {
                     x: 0px; y: 10px; height: 22px; width: parent.width - 100px;
@@ -151,7 +171,8 @@ component Controls inherits Card {
                 }
                 LabelText {
                     x: 0px; y: 36px; height: 22px; width: parent.width - 100px;
-                    text: Ui.tr("After cleanup"); color: Ui.muted; font-size: 13px;
+                    text: root.cleaning ? Ui.tr("After cleanup") : Ui.tr("After compression");
+                    color: Ui.muted; font-size: 13px;
                 }
                 LabelText {
                     x: parent.width - 100px; y: 36px; height: 22px; width: 100px;
@@ -222,11 +243,18 @@ component Metric inherits Rectangle {
 }
 
 component GoalResults inherits Card {
+    private property <bool> cleaning: PlannerData.mode == 0;
+    if !root.cleaning : CompactList {
+        x: 12px; y: 112px; width: parent.width - 24px; height: parent.height - self.y;
+    }
     HorizontalLayout {
         x: 18px; y: 12px; width: parent.width - 36px; height: 54px; spacing: 8px;
         Metric { title: Ui.tr("Free now"); value: PlannerData.available; horizontal-stretch: 1; }
-        Metric { title: Ui.tr("Planned cleanup"); value: PlannerData.selected; horizontal-stretch: 1; }
-        Metric { title: PlannerData.purpose == 3 ? Ui.tr("After cleanup") : Ui.tr("After use"); value: PlannerData.resulting; accent: true; horizontal-stretch: 1; }
+        Metric { title: root.cleaning ? Ui.tr("Planned cleanup") : Ui.tr("Estimated savings"); value: PlannerData.selected; horizontal-stretch: 1; }
+        Metric {
+            title: PlannerData.purpose != 3 ? Ui.tr("After use") : root.cleaning ? Ui.tr("After cleanup") : Ui.tr("After compression");
+            value: PlannerData.resulting; accent: true; horizontal-stretch: 1;
+        }
     }
     Rectangle {
         x: 14px; y: 70px; width: parent.width - 28px; height: 34px; border-radius: 8px;
@@ -237,6 +265,7 @@ component GoalResults inherits Card {
         }
     }
     choices := ListView {
+        visible: root.cleaning;
         x: 12px; y: 112px; width: parent.width - 24px; height: parent.height - 172px;
         for row in PlannerData.candidates : Rectangle {
             width: choices.visible-width - 12px; height: 51px;
@@ -268,19 +297,19 @@ component GoalResults inherits Card {
             }
         }
     }
-    if PlannerData.candidates.length == 0 : LabelText {
+    if root.cleaning && PlannerData.candidates.length == 0 : LabelText {
         x: 18px; y: choices.y; width: parent.width - 36px; height: choices.height;
         text: PlannerData.scanned ? Ui.tr("No cleanup candidates found")
             : Ui.tr("Scan to plan with your files.");
         wrap: word-wrap; horizontal-alignment: center; color: Ui.muted;
     }
-    Rectangle { x: 14px; y: parent.height - 57px; width: parent.width - 28px; height: 1px; background: Ui.line; }
-    LabelText {
+    if root.cleaning : Rectangle { x: 14px; y: parent.height - 57px; width: parent.width - 28px; height: 1px; background: Ui.line; }
+    if root.cleaning : LabelText {
         x: 18px; y: parent.height - 54px; width: parent.width - 228px; height: 50px;
         text: Ui.tr("Estimates use allocated space. Personal files are never suggested.");
         font-size: 12px; color: Ui.muted; wrap: word-wrap;
     }
-    Btn {
+    if root.cleaning : Btn {
         x: parent.width - 199px; y: parent.height - 46px; width: 185px;
         compact: true; primary: true;
         enabled: !PlannerData.scanned || PlannerData.can-review;
@@ -370,17 +399,36 @@ component Simulation inherits Card {
 export component PlannerPage inherits Rectangle {
     in property <int> section;
     private property <bool> simulation: section == 2;
-    LabelText {
-        x: 0px; y: 0px; height: 37px; width: parent.width - 194px;
+    private property <bool> comparing: root.simulation && PlannerData.comparing;
+    heading := FittedText {
+        x: 0px; y: 0px; height: 37px;
+        width: min(self.preferred-width, parent.width - 210px - switch.width);
         text: root.simulation ? Ui.tr("Storage simulator") : Ui.tr("Make room");
         font-size: 25px; font-weight: 700;
+    }
+    switch := Switch {
+        enabled: root.simulation || !CompactData.busy;
+        x: heading.width + 18px; y: 0px;
+        names: root.simulation ? [Ui.tr("Free space"), Ui.tr("Costs")] : [Ui.tr("Clean up"), Ui.tr("Compress")];
+        current: root.simulation ? (PlannerData.comparing ? 1 : 0) : PlannerData.mode;
+        pick(i) => { PlannerData.change(root.simulation ? "costs" : "mode", i); }
     }
     Btn {
         x: parent.width - self.width; y: 0px; width: 178px;
         compact: true; text: Ui.tr("Refresh drives");
         clicked => { PlannerData.change("refresh", 0); }
     }
-    if PlannerData.sources.length > 0 : Controls {
+    if PlannerData.sources.length > 0 && root.comparing : CostControls {
+        x: 0px; y: 48px; height: parent.height - 48px;
+        width: min(335px, parent.width * 0.35);
+        drives: PlannerData.sources; drive <=> PlannerData.source;
+        choose-drive(i) => { PlannerData.change("drive", i); }
+    }
+    if PlannerData.sources.length > 0 && root.comparing : CostResults {
+        x: min(335px, parent.width * 0.35) + 14px; y: 48px;
+        width: parent.width - self.x; height: parent.height - self.y;
+    }
+    if PlannerData.sources.length > 0 && !root.comparing : Controls {
         x: 0px; y: 48px; height: parent.height - 48px;
         width: min(335px, parent.width * 0.35); simulation: root.simulation;
     }
@@ -392,7 +440,7 @@ export component PlannerPage inherits Rectangle {
         x: min(335px, parent.width * 0.35) + 14px; y: 48px;
         width: parent.width - self.x; height: parent.height - self.y;
     }
-    if PlannerData.sources.length > 0 && root.simulation : Simulation {
+    if PlannerData.sources.length > 0 && root.simulation && !root.comparing : Simulation {
         x: min(335px, parent.width * 0.35) + 14px; y: 48px;
         width: parent.width - self.x; height: parent.height - self.y;
     }

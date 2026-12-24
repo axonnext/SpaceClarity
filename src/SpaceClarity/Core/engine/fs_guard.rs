@@ -11,6 +11,13 @@ pub(super) struct Identity {
     birth: u64,
 }
 
+impl Identity {
+    /// Only files on the same volume can become one.
+    pub(super) fn beside(&self, other: &Self) -> bool {
+        self.volume == other.volume
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
     pub id: Identity,
@@ -39,6 +46,30 @@ pub(super) enum Access {
     /// Only for a read-only regular cache file explicitly approved by the user.
     DeleteReadonlyCache,
     Recycle,
+    /// Read the contents while other programs go on using the file.
+    Compare,
+    /// The same for a file that can have several names.
+    Twin,
+    /// Read the contents of a file that can have several names. Until the
+    /// handle is closed, it can't be changed, renamed or deleted.
+    Keep,
+    /// The same, but the file can get another name.
+    Link,
+    /// Have Windows store the contents in another way. Other programs can
+    /// only read the file meanwhile. Windows unpacks a compressed file as soon
+    /// as it is opened for writing, so this never asks for that.
+    Repack,
+    /// The same for the standard compression of NTFS, which stays when a
+    /// program writes. Windows only changes it for one that may.
+    Rewrite,
+}
+
+impl Access {
+    /// Whether a file with several names is fine. Only its contents are
+    /// needed then, so nothing happens to its other names.
+    fn any_name(self) -> bool {
+        matches!(self, Self::Twin | Self::Keep | Self::Link)
+    }
 }
 
 fn rejected(message: &'static str) -> io::Error {
@@ -118,9 +149,22 @@ pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
         Access::Delete | Access::DeleteReadonlyCache => {
             (FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ)
         }
-        Access::Recycle => (
+        Access::Recycle | Access::Link => (
             FILE_READ_ATTRIBUTES | FILE_READ_DATA,
             FILE_SHARE_READ | FILE_SHARE_DELETE,
+        ),
+        Access::Compare | Access::Twin => (
+            FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        ),
+        Access::Keep => (FILE_READ_ATTRIBUTES | FILE_READ_DATA, FILE_SHARE_READ),
+        Access::Repack => (
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_READ_DATA,
+            FILE_SHARE_READ,
+        ),
+        Access::Rewrite => (
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_READ_DATA | FILE_WRITE_DATA,
+            FILE_SHARE_READ,
         ),
     };
     let file = fs::OpenOptions::new()
@@ -150,7 +194,7 @@ fn file_stamp(file: &File, access: Access) -> io::Result<Stamp> {
     let info = unsafe { info.assume_init() };
     let directory = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
-        || (!directory && info.nNumberOfLinks != 1)
+        || (!directory && info.nNumberOfLinks != 1 && !access.any_name())
     {
         return Err(rejected("Linked, special, or multiply linked object"));
     }
@@ -232,7 +276,9 @@ pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
         ));
     }
     let before = fs::symlink_metadata(path)?;
-    if before.is_symlink() || (!before.is_dir() && (!before.is_file() || before.nlink() != 1)) {
+    if before.is_symlink()
+        || (!before.is_dir() && (!before.is_file() || (before.nlink() != 1 && !access.any_name())))
+    {
         return Err(rejected("Linked or special object"));
     }
     let file = File::open(path)?;
@@ -274,6 +320,102 @@ pub(crate) fn enumerated_metadata(
 pub(super) fn open_enumerated(
     entry: &crate::Core::spacemap::Entry,
 ) -> io::Result<(File, Stamp, fs::Metadata)> {
+    open_entry(entry, Access::Inventory)
+}
+
+/// Open a listed file to compare its contents with another one's. Also tells
+/// whether it has other names.
+pub(super) fn open_twin(entry: &crate::Core::spacemap::Entry) -> io::Result<(File, Stamp, bool)> {
+    let (file, stamp, _) = open_entry(entry, Access::Twin)?;
+    let linked = names(&file)? > 1;
+    Ok((file, stamp, linked))
+}
+
+/// Windows can give a file the creation date of the one whose name it takes.
+/// Put its own back.
+#[cfg(windows)]
+pub(super) fn keep_birth(file: &File, path: &Path, before: &Stamp) {
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let Some(created) = before.created else {
+        return;
+    };
+    if restamp(file, path).is_ok_and(|now| now.created != before.created)
+        && let Ok(file) = fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    {
+        // It isn't worth failing for.
+        let _ = file.set_times(fs::FileTimes::new().set_created(created));
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn keep_birth(_: &File, _: &Path, _: &Stamp) {}
+
+/// How many names a file has.
+#[cfg(windows)]
+fn names(file: &File) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: the live handle and sized output match FileStandardInfo.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&mut info as *mut FILE_STANDARD_INFO).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.NumberOfLinks.into())
+}
+
+#[cfg(unix)]
+fn names(file: &File) -> io::Result<u64> {
+    Ok(std::os::unix::fs::MetadataExt::nlink(&file.metadata()?))
+}
+
+/// Open a listed file to have Windows store it in another way, or to see what
+/// that would do. Files that belong to Windows, and ones that are only in the
+/// cloud, are refused.
+pub(super) fn open_ordinary(
+    entry: &crate::Core::spacemap::Entry,
+    access: Access,
+) -> io::Result<(File, Stamp)> {
+    let (file, stamp, _) = open_entry(entry, access)?;
+    if stamp.directory || !stamp.cleanup_allowed() {
+        return Err(rejected("Expected an ordinary file"));
+    }
+    Ok((file, stamp))
+}
+
+/// Look at an open file again.
+pub(super) fn restamp(file: &File, path: &Path) -> io::Result<Stamp> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        file_stamp(file, Access::Twin)
+    }
+    #[cfg(unix)]
+    {
+        let (now, stamp) = open(path, Access::Twin)?;
+        // Closing the second handle leaves the first one open.
+        drop(now);
+        let _ = file;
+        Ok(stamp)
+    }
+}
+
+fn open_entry(
+    entry: &crate::Core::spacemap::Entry,
+    access: Access,
+) -> io::Result<(File, Stamp, fs::Metadata)> {
     use crate::Core::spacemap::Entry;
     let path = match entry {
         Entry::Directory(path, _) | Entry::File(path, ..) => path,
@@ -282,7 +424,7 @@ pub(super) fn open_enumerated(
     if !regular_absolute(path) {
         return Err(rejected("Invalid inventory path"));
     }
-    let (file, stamp) = open(path, Access::Inventory)?;
+    let (file, stamp) = open(path, access)?;
     let metadata = file.metadata()?;
     let matches = match entry {
         Entry::Directory(_, expected) => {

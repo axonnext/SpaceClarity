@@ -504,6 +504,199 @@ fn folded(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether two paths name the same place, however they are written.
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    folded(a) == folded(b)
+}
+
+/// Desktop, Documents, Downloads, Music, Pictures and Videos, on local drives.
+pub(crate) fn personal_folders() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let folders = system::own_files();
+        // A folder inside another one is read with it.
+        folders
+            .iter()
+            .enumerate()
+            .filter(|&(i, path)| {
+                local_volume(path)
+                    && !folders.iter().enumerate().any(|(j, other)| {
+                        underneath(path, other) && (i > j || !same_path(path, other))
+                    })
+            })
+            .map(|(_, path)| path.clone())
+            .collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Windows, installed programs and the folders where they keep their own files.
+pub(crate) fn program_places() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        system::locations().map_or_else(Vec::new, |places| {
+            let Locations {
+                local,
+                roaming,
+                low,
+                windows,
+                common,
+                programs,
+                ..
+            } = places;
+            [local, roaming, windows, common]
+                .into_iter()
+                .chain(low)
+                .chain(programs)
+                .collect()
+        })
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Folders whose own folders are games, by the names that launchers use.
+const GAME_FOLDERS: [&str; 7] = [
+    "Epic Games",
+    "GOG Games",
+    "XboxGames",
+    "Riot Games",
+    "EA Games",
+    "Ubisoft Games",
+    "Games",
+];
+
+/// Games and programs that are installed on a drive, by name and folder.
+/// Windows' own programs are left out.
+pub(crate) fn installed_folders(drive: char, stop: &AtomicBool) -> Vec<(String, PathBuf)> {
+    let on_drive = |path: &Path| {
+        crate::Core::planner::letter(path).is_some_and(|letter| letter == drive)
+    };
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let top = [(PathBuf::from(format!(r"{drive}:\")), true)];
+    #[cfg(not(windows))]
+    let others: Vec<(PathBuf, bool)> = Vec::new();
+    #[cfg(windows)]
+    let others: Vec<_> = system::locations().map_or_else(Vec::new, |places| {
+        if let Some(root) = system::steam_root(&places) {
+            found.extend(steam::installed(&root, stop));
+        }
+        let own = places.local.join("Programs");
+        places
+            .programs
+            .into_iter()
+            .chain([own])
+            .map(|path| (path, false))
+            .collect()
+    });
+    for (base, top) in top.into_iter().chain(others) {
+        if on_drive(&base) {
+            children(&base, top, stop, &mut found);
+        }
+    }
+    found.retain(|(_, path)| on_drive(path) && trusted(path));
+    // The name from a game's manifest comes before that of its folder.
+    let mut seen = HashSet::new();
+    found.retain(|(_, path)| seen.insert(folded(path)));
+    // A folder inside another one on the list is compressed with it.
+    let all: Vec<_> = found.iter().map(|(_, path)| path.clone()).collect();
+    found.retain(|(_, path)| {
+        !all.iter()
+            .any(|other| underneath(path, other) && !same_path(path, other))
+    });
+    found
+}
+
+/// Add the folders of programs in `base`. At the top of a drive, only the
+/// folders where launchers keep their games count.
+fn children(base: &Path, top: bool, stop: &AtomicBool, found: &mut Vec<(String, PathBuf)>) {
+    if cancelled(stop) || !trusted(base) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+            continue;
+        }
+        let is = |known: &str| name.eq_ignore_ascii_case(known);
+        if GAME_FOLDERS.iter().any(|known| is(known)) {
+            // A folder of games never contains another one.
+            if let Ok(games) = fs::read_dir(&path) {
+                found.extend(games.flatten().filter_map(|game| {
+                    let name = game.file_name().into_string().ok()?;
+                    let path = game.path();
+                    fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+                        .then_some((name, path))
+                }));
+            }
+        } else if !top
+            && !name.to_ascii_lowercase().starts_with("windows")
+            && !["Common Files", "Internet Explorer", "ModifiableWindowsApps", "Steam"]
+                .iter()
+                .any(|known| is(known))
+        {
+            found.push((name, path));
+        }
+    }
+}
+
+/// Whether only administrators can change the files in this folder, unless a
+/// program allows others to.
+pub(crate) fn program_files(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        system::locations()
+            .is_some_and(|places| places.programs.iter().any(|base| underneath(path, base)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Whether a folder of this name at the top of a drive belongs to Windows.
+pub(crate) fn windows_folder(name: &str) -> bool {
+    let known = [
+        "Windows",
+        "Windows.old",
+        "System Volume Information",
+        "Recovery",
+        "Boot",
+        "EFI",
+        "Config.Msi",
+    ];
+    name.starts_with('$') || known.iter().any(|known| name.eq_ignore_ascii_case(known))
+}
+
+/// Whether this folder is a whole drive, or belongs to Windows itself.
+pub(crate) fn part_of_windows(path: &Path) -> bool {
+    let Some(top) = path.ancestors().filter(|p| p.parent().is_some()).last() else {
+        return true;
+    };
+    if windows_folder(&top.file_name().unwrap_or_default().to_string_lossy()) {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(places) = system::locations()
+        && (underneath(path, &places.windows) || underneath(&places.windows, path))
+    {
+        return true;
+    }
+    path.ancestors().any(|part| {
+        part.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
+    })
+}
+
 fn underneath(path: &Path, root: &Path) -> bool {
     let p = folded(path);
     p.starts_with(&folded(root))

@@ -49,6 +49,20 @@ const PERSONAL_FOLDERS: &[GUID] = &[
     FOLDERID_Links,
 ];
 
+/// Where people keep their own files.
+const OWN_FILES: &[GUID] = &[
+    FOLDERID_Desktop,
+    FOLDERID_Documents,
+    FOLDERID_Downloads,
+    FOLDERID_Music,
+    FOLDERID_Pictures,
+    FOLDERID_Videos,
+];
+
+pub(super) fn own_files() -> Vec<PathBuf> {
+    OWN_FILES.iter().filter_map(folder).collect()
+}
+
 pub(super) fn locations() -> Option<Locations> {
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     let mut buf = vec![0u16; 32768];

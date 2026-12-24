@@ -237,7 +237,8 @@ fn game(doc: &Value, expected_id: u32, now: u64) -> Option<Game> {
     })
 }
 
-pub(super) fn discover(c: &mut Catalogue<'_>, root: &Path) {
+/// Steam's own folder and its other libraries. Some may be listed twice.
+fn libraries(root: &Path) -> Vec<PathBuf> {
     let mut libraries = vec![root.to_path_buf()];
     if let Some(doc) = read(&root.join("steamapps/libraryfolders.vdf")) {
         if let Some(values) = doc.get("libraryfolders").and_then(Value::object) {
@@ -267,6 +268,70 @@ pub(super) fn discover(c: &mut Catalogue<'_>, root: &Path) {
             }
         }
     }
+    libraries
+}
+
+/// Read the manifests in a library's `steamapps` folder. `None` if the folder
+/// can't be read.
+fn manifests<R: Send>(
+    apps: &Path,
+    stop: &AtomicBool,
+    read_one: impl Fn(&Value, u32) -> Option<R> + Sync,
+) -> Option<Vec<R>> {
+    let _guard = hold(apps)?;
+    let entries = fs::read_dir(apps).ok()?;
+    let manifests: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let filename = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let id = filename
+                .strip_prefix("appmanifest_")?
+                .strip_suffix(".acf")?
+                .parse::<u32>()
+                .ok()?;
+            Some((id, entry.path()))
+        })
+        .collect();
+    let mut lanes = Lanes::default();
+    let lane = lanes.drive(apps);
+    let found = threads::map_lanes(
+        lanes.media,
+        manifests.len(),
+        |_| lane,
+        |i| {
+            let (id, path) = &manifests[i];
+            if cancelled(stop) {
+                return None;
+            }
+            read_one(&read(path)?, *id)
+        },
+    );
+    Some(found.into_iter().flatten().collect())
+}
+
+/// The name and folder of every installed game.
+pub(super) fn installed(root: &Path, stop: &AtomicBool) -> Vec<(String, PathBuf)> {
+    let mut seen = HashSet::new();
+    let mut games = Vec::new();
+    for library in libraries(root) {
+        let apps = library.join("steamapps");
+        if cancelled(stop) || !trusted(&apps) || !seen.insert(folded(&library)) {
+            continue;
+        }
+        let found = manifests(&apps, stop, |doc, expected| {
+            let app = doc.get("AppState")?;
+            let id = app.field("appid")?.parse::<u32>().ok()?;
+            let dir = app.field("installdir").filter(|dir| safe_name(dir))?;
+            let name = app.field("name")?;
+            let shown = !name.trim().is_empty() && !name.chars().any(char::is_control);
+            (id == expected && shown).then(|| (name.to_owned(), apps.join("common").join(dir)))
+        });
+        games.extend(found.unwrap_or_default());
+    }
+    games
+}
+
+pub(super) fn discover(c: &mut Catalogue<'_>, root: &Path) {
     let now = c
         .now
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -274,7 +339,7 @@ pub(super) fn discover(c: &mut Catalogue<'_>, root: &Path) {
         .as_secs();
     let mut seen_lib = HashSet::new();
     let mut seen_games = HashSet::new();
-    for lib in libraries {
+    for lib in libraries(root) {
         if cancelled(c.stop) {
             return;
         }
@@ -287,42 +352,13 @@ pub(super) fn discover(c: &mut Catalogue<'_>, root: &Path) {
             "Steam shader cache",
             apps.join("shadercache"),
         );
-        let Some(_guard) = hold(&apps) else {
+        let Some(games) = manifests(&apps, c.stop, |doc, id| game(doc, id, now)) else {
             continue;
         };
-        let Ok(entries) = fs::read_dir(&apps) else {
-            continue;
-        };
-        let manifests: Vec<_> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let filename = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                let id = filename
-                    .strip_prefix("appmanifest_")?
-                    .strip_suffix(".acf")?
-                    .parse::<u32>()
-                    .ok()?;
-                Some((id, entry.path()))
-            })
-            .collect();
-        let mut lanes = Lanes::default();
-        let lane = lanes.drive(&apps);
-        let games = threads::map_lanes(
-            lanes.media,
-            manifests.len(),
-            |_| lane,
-            |i| {
-                let (id, path) = &manifests[i];
-                if cancelled(c.stop) {
-                    return None;
-                }
-                game(&read(path)?, *id, now)
-            },
-        );
         if cancelled(c.stop) {
             return;
         }
-        for g in games.into_iter().flatten() {
+        for g in games {
             if !seen_games.insert(g.id) {
                 continue;
             }

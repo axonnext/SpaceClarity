@@ -1,19 +1,55 @@
 //! One slice per leading entry, with a neutral tail for all remaining rows.
 //! The full legend remains virtualised and every directory remains navigable.
-use super::{FolderList, MapFolder, format_bytes, t};
-use crate::Core::threads;
+use super::{MapFolder, format_bytes, t};
+use crate::Core::{spacemap::kinds::Kind, threads};
 use slint::{Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer};
 use std::f32::consts::TAU;
 
-const COLOURS: [u32; 8] = [
+pub(super) const COLOURS: [u32; 8] = [
     0x09998b, 0x5379d9, 0xf5a448, 0x9367d1, 0xe66976, 0x36b5d4, 0x8cb841, 0xd55b9d,
 ];
-const REST: u32 = 0x899da4;
+/// What has no colour of its own.
+pub(super) const REST: u32 = 0x899da4;
+/// Files whose names a short report leaves out.
+pub(super) const UNNAMED: u32 = 0xbcc8cb;
 const HOLE: f32 = 0.66;
 
+pub(super) fn rgb(value: u32) -> Color {
+    Color::from_rgb_u8((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
 pub(super) fn colour(row: usize) -> Color {
-    let rgb = COLOURS.get(row).copied().unwrap_or(REST);
-    Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    rgb(COLOURS.get(row).copied().unwrap_or(REST))
+}
+
+/// A kind of file has the same colour wherever it is shown.
+pub(super) fn kind_colour(kind: Kind) -> Color {
+    rgb(match kind {
+        Kind::Video => 0x9367d1,
+        Kind::Picture => 0xf5a448,
+        Kind::Music => 0xd55b9d,
+        Kind::Document => 0x5379d9,
+        Kind::Archive => 0xd3b52b,
+        Kind::DiskImage => 0xa8754f,
+        Kind::Program => 0x09998b,
+        Kind::Game => 0x8cb841,
+        Kind::Development => 0x36b5d4,
+        Kind::Data => 0x5a7a9a,
+        Kind::Temporary => 0xe66976,
+        Kind::System => 0x4f6d72,
+        Kind::Other => REST,
+    })
+}
+
+/// A list that a ring can show. Its rows come in order of size.
+pub(super) trait Shares: Model<Data = MapFolder> {
+    /// The size of the whole ring.
+    fn scale(&self) -> u64;
+    fn bytes(&self, row: usize) -> u64;
+    /// How many rows have a colour of their own. The rest share one.
+    fn coloured(&self) -> usize {
+        COLOURS.len()
+    }
 }
 
 pub(super) fn portion(bytes: u64, total: u64) -> String {
@@ -32,13 +68,14 @@ pub(super) fn portion(bytes: u64, total: u64) -> String {
     }
 }
 
-pub(super) fn slices(view: &FolderList) -> Vec<MapFolder> {
-    if view.scale == 0 {
+pub(super) fn slices(view: &impl Shares) -> Vec<MapFolder> {
+    let (scale, coloured) = (view.scale(), view.coloured());
+    if scale == 0 {
         return vec![];
     }
     let mut rows = Vec::new();
-    let mut remainder = view.scale;
-    for index in 0..view.row_count().min(COLOURS.len()) {
+    let mut remainder = scale;
+    for index in 0..view.row_count().min(coloured) {
         let bytes = view.bytes(index);
         if bytes == 0 {
             break;
@@ -46,16 +83,16 @@ pub(super) fn slices(view: &FolderList) -> Vec<MapFolder> {
         remainder -= bytes;
         rows.push(view.row_data(index).unwrap());
     }
-    if remainder > 0 && view.row_count() == COLOURS.len() + 1 {
+    if remainder > 0 && view.row_count() == coloured + 1 {
         // The neutral segment represents just one item. Give it that item's action.
-        rows.push(view.row_data(COLOURS.len()).unwrap());
+        rows.push(view.row_data(coloured).unwrap());
     } else if remainder > 0 {
         rows.push(MapFolder {
             title: t("Other entries").into(),
             amount: format_bytes(remainder).into(),
-            portion: portion(remainder, view.scale).into(),
-            fraction: (remainder as f64 / view.scale as f64) as f32,
-            tint: colour(COLOURS.len()),
+            portion: portion(remainder, scale).into(),
+            fraction: (remainder as f64 / scale as f64) as f32,
+            tint: rgb(REST),
             entry: -2,
             ..Default::default()
         });
@@ -138,7 +175,7 @@ pub(super) fn render(rows: &[MapFolder]) -> Image {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{FileList, FolderIndex};
+    use super::super::{FileList, FolderIndex, FolderList};
     use super::*;
     use crate::Core::{
         spacemap::{Folder, SpaceMap},

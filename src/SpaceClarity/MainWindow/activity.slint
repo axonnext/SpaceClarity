@@ -1,5 +1,5 @@
-import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText, FittedText, TabRow } from "../Controls/common.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText, FittedText, TabRow, LineEdit } from "../Controls/common.slint";
 
 export struct ActivityRow {
     title: string, detail: string, value: string, before: string, after: string,
@@ -98,7 +98,7 @@ component Metric inherits Card {
     in property <bool> emphasis;
     horizontal-stretch: 1;
     background: root.emphasis ? Ui.strong : Ui.surface;
-    border-color: root.emphasis ? Ui.strong : Ui.line;
+    border-color: root.emphasis ? Ui.strong : Ui.outline;
     LabelText {
         x: 17px; width: parent.width - 34px; y: 7px; height: 20px;
         font-size: 13px; color: root.emphasis ? #c6e8df : Ui.muted;
@@ -239,7 +239,7 @@ component Comparison inherits Card {
 component Guide inherits Card {
     in property <int> number;
     in property <bool> current;
-    border-color: root.current ? Ui.teal : Ui.line;
+    border-color: root.current ? Ui.teal : Ui.outline;
     in property <string> title;
     in property <string> body;
     horizontal-stretch: 1;

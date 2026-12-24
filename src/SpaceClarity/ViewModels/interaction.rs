@@ -103,6 +103,23 @@ fn wait_for_map(app: &App, w: &MainWindow) {
     }
 }
 
+/// The three prices on the costs page.
+enum Price {
+    Here,
+    Other,
+    Cloud,
+}
+
+impl Price {
+    fn set(&self, data: &CostData, text: &str) {
+        match self {
+            Self::Here => data.set_here(text.into()),
+            Self::Other => data.set_other(text.into()),
+            Self::Cloud => data.set_cloud(text.into()),
+        }
+    }
+}
+
 fn check() {
     shots::install().unwrap();
     let w = MainWindow::new().unwrap();
@@ -276,7 +293,7 @@ fn check() {
     };
     // Switch through all tools in the same simulated session. Browsing reports,
     // monitoring and scenario planning must never trigger a cleanup.
-    for section in REWIND..=MONITOR {
+    for section in REWIND..=DUPLICATES {
         w.invoke_tool(section);
         dispatch(&mut app);
         assert_eq!((w.get_page(), w.get_section()), (INSIGHTS, section));
@@ -406,6 +423,30 @@ fn check() {
             render();
         }
     }
+    // The menu is in alphabetical order, and each name opens its own tool.
+    let names: Vec<_> = w.get_tool_names().iter().collect();
+    assert_eq!(
+        names,
+        [
+            "Apps",
+            "Duplicates",
+            "Forecast",
+            "Installs",
+            "Live Activity",
+            "Make Room",
+            "Regrowth",
+            "Rewind",
+            "Simulator"
+        ]
+    );
+    for (tab, section) in [APPS, DUPLICATES, FORECAST, INSTALL, MONITOR, GOAL, REGROWTH]
+        .into_iter()
+        .enumerate()
+    {
+        click(92. + 124. * tab as f32, 108.);
+        dispatch(&mut app);
+        assert_eq!(w.get_section(), section);
+    }
     // Only an explicit Start Tracking on the visible page can use the picked
     // installer. Neither a display path nor the obsolete launch callback can.
     w.invoke_tool(INSTALL);
@@ -492,6 +533,354 @@ fn check() {
     assert!(!a.get_tracking() && a.get_installer_path().is_empty());
     assert_eq!(a.get_history_count(), 1);
 
+    // Duplicates: only the reviewed copies reach the job, and one always stays.
+    w.invoke_tool(DUPLICATES);
+    dispatch(&mut app);
+    let d = w.global::<DuplicateData>();
+    let settle = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while d.get_busy() || d.get_picking() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            dispatch(app);
+        }
+    };
+    assert!(!d.get_ready() && d.get_rows().row_count() == 0);
+    assert_eq!(d.get_places().row_count(), 4);
+    d.set_place(1);
+    d.invoke_options();
+    d.invoke_search();
+    assert!(d.get_busy());
+    d.invoke_cancel();
+    settle(&mut app);
+    assert!(!d.get_ready() && d.get_rows().row_count() == 0);
+    assert_eq!(d.get_warning(), "Search cancelled.");
+    d.invoke_search();
+    settle(&mut app);
+    assert!(d.get_ready() && d.get_warning().is_empty() && !d.get_any());
+    let total = d.get_rows().row_count();
+    let copy = |row: usize| d.get_rows().row_data(row).unwrap();
+    assert!(copy(0).heading && !copy(1).heading && copy(4).heading);
+    click(401., 325.);
+    click(700., 373.);
+    assert!(copy(1).picked && copy(2).picked);
+    assert!(!copy(3).picked && !copy(3).enabled);
+    click(401., 421.);
+    assert!(!copy(3).picked);
+    assert_eq!(d.get_selected(), "2 files   ·   13.0 GiB");
+    // Without a review, nothing can be accepted.
+    d.invoke_accept();
+    assert!(rx.try_recv().is_err());
+    click(1057., 753.);
+    assert!(d.get_confirming());
+    assert_eq!(d.get_review().row_count(), 2);
+    w.invoke_navigate(HOME);
+    dispatch(&mut app);
+    assert_eq!(w.get_page(), INSIGHTS);
+    w.invoke_escape();
+    dispatch(&mut app);
+    assert!(!d.get_confirming() && app.job.is_none() && copy(1).picked);
+    let going = [copy(1).detail, copy(2).detail];
+    let generation = app.duplicates.borrow().generation();
+    d.invoke_review_selection();
+    d.invoke_accept();
+    assert!(!d.get_confirming());
+    dispatch(&mut app);
+    assert!(app.job.is_some());
+    finish(&mut app);
+    assert!(progress.get_complete() && progress.get_cleaning());
+    // An answer that comes twice finds another list.
+    assert_ne!(app.duplicates.borrow().generation(), generation);
+    progress.invoke_view_results();
+    dispatch(&mut app);
+    assert_eq!(w.get_page(), DONE);
+    let receipt = w.global::<DoneData>();
+    assert!(receipt.get_recycled_only() && !receipt.get_has_skips());
+    assert_eq!(receipt.get_recycled_amount(), "13.0 GiB");
+    assert_eq!(receipt.get_amount(), "0 B");
+    render();
+    w.invoke_tool(DUPLICATES);
+    dispatch(&mut app);
+    render();
+    // One copy is left of that file, so its whole group is gone.
+    assert_eq!(d.get_rows().row_count(), total - 4);
+    assert!(!d.get_any());
+    assert!(
+        d.get_rows()
+            .iter()
+            .all(|row| row.title != "Archive.zip" || !going.contains(&row.detail))
+    );
+    // Samples can be enough for the search, and copies can become hard links.
+    // Then one stays on every drive.
+    click(50., 434.);
+    assert!(d.get_samples() && !d.get_ready());
+    d.invoke_search();
+    settle(&mut app);
+    assert!(d.get_ready() && d.get_rows().row_count() == total);
+    assert!(copy(0).title.starts_with("3 probable copies"));
+    assert!(
+        d.get_rows()
+            .iter()
+            .any(|row| row.title.starts_with("2 copies"))
+    );
+    d.invoke_extras();
+    assert!(copy(3).picked && copy(3).note.ends_with("Recycle Bin"));
+    d.invoke_act(1);
+    assert!(!copy(3).picked && !copy(3).enabled && copy(3).note.ends_with("Other Drive"));
+    assert!(copy(2).picked && copy(2).note.ends_with("Hard Link"));
+    assert_eq!(d.get_selected(), "5 files   ·   12.0 GiB");
+    render();
+    click(1057., 753.);
+    assert!(d.get_confirming() && d.get_action() == 1);
+    assert_eq!(d.get_review().row_count(), 5);
+    render();
+    d.invoke_accept();
+    dispatch(&mut app);
+    assert!(app.job.is_some());
+    finish(&mut app);
+    assert_eq!(progress.get_completion_title(), "Copies Replaced");
+    progress.invoke_view_results();
+    dispatch(&mut app);
+    assert_eq!((w.get_page(), receipt.get_task()), (DONE, 3));
+    assert_eq!(receipt.get_repacked_amount(), "12.0 GiB");
+    assert_eq!(receipt.get_repacked_files(), "5");
+    assert!(receipt.get_space_title().ends_with("C:"));
+    render();
+    w.invoke_tool(DUPLICATES);
+    dispatch(&mut app);
+    // What has several names now stays, beside its copy on the other drive.
+    assert_eq!(d.get_rows().row_count(), 9);
+    let archive = d
+        .get_rows()
+        .iter()
+        .position(|row| row.title == "Archive.zip")
+        .unwrap();
+    d.invoke_act(0);
+    assert!(!copy(archive).enabled && copy(archive).note.ends_with("Stays"));
+    assert!(copy(archive + 1).enabled);
+    d.invoke_toggle_samples();
+    app.demo_space = DEMO_SPACE;
+    // The demo's folder has no two equal files.
+    d.invoke_choose_folder();
+    settle(&mut app);
+    assert_eq!(d.get_place(), 4);
+    assert!(!d.get_ready());
+    d.invoke_search();
+    settle(&mut app);
+    assert!(d.get_ready() && d.get_rows().row_count() == 0);
+    render();
+    app.findings(&w, crate::Core::demo::findings());
+
+    // Make Room can also compress. Only folders that the search found, and
+    // that this window may change, can be chosen.
+    w.invoke_tool(GOAL);
+    dispatch(&mut app);
+    let plan = w.global::<PlannerData>();
+    let c = w.global::<CompactData>();
+    let settle = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while c.get_busy() || c.get_picking() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            dispatch(app);
+        }
+    };
+    let place = |row: usize| c.get_places().row_data(row).unwrap();
+    click(335., 169.);
+    assert_eq!(plan.get_mode(), 1);
+    assert!(!c.get_searched() && c.get_places().row_count() == 0);
+    assert_eq!(plan.get_selected(), "0 B");
+    assert!(plan.get_warning() && !c.get_can_review());
+    c.invoke_accept();
+    c.invoke_review_selection();
+    assert!(!c.get_confirming() && rx.try_recv().is_err());
+    click(189., 497.);
+    assert!(c.get_busy());
+    c.invoke_cancel();
+    settle(&mut app);
+    assert!(!c.get_searched() && c.get_warning() == "Search cancelled.");
+    c.invoke_find();
+    settle(&mut app);
+    assert!(c.get_searched() && c.get_warning().is_empty());
+    assert_eq!(c.get_places().row_count(), 5);
+    assert!(place(0).enabled && place(1).packed && place(2).locked);
+    c.invoke_pick(1);
+    c.invoke_pick(2);
+    assert!(!c.get_can_review());
+    click(800., 352.);
+    assert!(place(0).picked && c.get_can_review());
+    assert_eq!(plan.get_selected(), "4.3 GiB");
+    assert!(!plan.get_warning());
+    render();
+    // Another method frees another amount in the same folders.
+    let names: Vec<_> = c.get_methods().iter().collect();
+    assert_eq!(names, ["LZNT1", "XPRESS4K", "XPRESS8K", "XPRESS16K", "LZX"]);
+    let about = c.get_note();
+    for (method, amount) in [(0, "2.3 GiB"), (4, "5.5 GiB"), (3, "4.3 GiB")] {
+        c.invoke_choose_method(method);
+        assert_eq!(c.get_method(), method);
+        assert!(place(0).picked && c.get_can_review());
+        assert_eq!(
+            (plan.get_selected(), place(0).amount),
+            (amount.into(), amount.into())
+        );
+        assert_eq!(c.get_note() == about, method == 3);
+        render();
+    }
+    click(1060., 753.);
+    assert!(c.get_confirming() && !c.get_undoing());
+    assert_eq!(c.get_review().row_count(), 1);
+    w.invoke_navigate(HOME);
+    dispatch(&mut app);
+    assert_eq!(w.get_page(), INSIGHTS);
+    w.invoke_escape();
+    dispatch(&mut app);
+    assert!(!c.get_confirming() && app.job.is_none() && place(0).picked);
+    for (undo, heading, before, after) in [
+        (false, "Compression Complete", "14.0 GiB", "18.3 GiB"),
+        (true, "Decompression Complete", "18.3 GiB", "14.0 GiB"),
+    ] {
+        let row = c
+            .get_places()
+            .iter()
+            .position(|p| p.name == "Example")
+            .unwrap();
+        assert_eq!(place(row).packed, undo);
+        if undo {
+            c.invoke_undo(row as i32);
+        } else {
+            c.invoke_review_selection();
+        }
+        assert_eq!(c.get_undoing(), undo);
+        render();
+        c.invoke_accept();
+        dispatch(&mut app);
+        assert!(app.job.is_some() && !c.get_confirming());
+        finish(&mut app);
+        assert_eq!(progress.get_completion_title(), heading);
+        progress.invoke_view_results();
+        dispatch(&mut app);
+        let receipt = w.global::<DoneData>();
+        assert_eq!(w.get_page(), DONE);
+        assert_eq!(receipt.get_task(), if undo { 2 } else { 1 });
+        assert_eq!(receipt.get_repacked_amount(), "4.3 GiB");
+        assert_eq!(receipt.get_heading(), heading);
+        assert!(receipt.get_space_title().ends_with("C:"));
+        assert!(receipt.get_before().starts_with(before));
+        assert!(receipt.get_after().starts_with(after));
+        // Nothing was removed, so the last scan still stands.
+        assert!(w.get_scanned());
+        render();
+        w.invoke_tool(GOAL);
+        dispatch(&mut app);
+        assert!(!c.get_can_review());
+    }
+    // Each drive has its own folders, and a chosen one is looked into.
+    plan.invoke_change("drive".into(), 1);
+    assert!(!c.get_searched() && c.get_places().row_count() == 0);
+    c.invoke_choose_folder();
+    settle(&mut app);
+    assert!(c.get_searched());
+    let added = c.get_places().iter().find(|p| p.name == "Raw").unwrap();
+    assert!(!added.enabled && !added.packed);
+    render();
+    plan.invoke_change("drive".into(), 0);
+    plan.invoke_change("mode".into(), 0);
+
+    // The simulator can also compare what old files cost.
+    w.invoke_tool(SIMULATE);
+    dispatch(&mut app);
+    let c = w.global::<CostData>();
+    let way = |row: usize| c.get_ways().row_data(row).unwrap();
+    assert!(!plan.get_comparing());
+    click(403., 167.);
+    assert!(plan.get_comparing() && c.get_mapped());
+    assert_eq!(c.get_heading(), "Cost over 3 years");
+    assert!(
+        c.get_summary()
+            .contains("files on C: haven’t changed for 1 year.")
+    );
+    let lowest: Vec<_> = c.get_ways().iter().map(|way| way.lowest).collect();
+    assert_eq!(lowest, [false, true, false]);
+    assert_eq!((way(0).name, way(2).share), ("Keep them on C:".into(), 1.));
+    assert!(way(1).share < way(0).share && way(0).share < 1.);
+    assert!(c.get_folders().row_count() > 3);
+    render();
+    // Cloud storage costs more with every year, and a drive doesn't.
+    let before = [way(0).cost, way(2).cost];
+    c.set_period(4);
+    c.invoke_change();
+    assert_eq!(c.get_heading(), "Cost over 10 years");
+    assert!(way(0).cost == before[0] && way(2).cost != before[1]);
+    // Prices are typed in, and nothing is compared without them.
+    for price in [Price::Here, Price::Other, Price::Cloud] {
+        price.set(&c, "");
+    }
+    c.invoke_change();
+    assert!(
+        c.get_ways()
+            .iter()
+            .all(|way| way.cost == "—" && !way.lowest)
+    );
+    assert_eq!(way(2).note, "Type in its price to compare it.");
+    click(294., 527.);
+    for key in ["1", ",", "5"] {
+        let text = slint::SharedString::from(key);
+        w.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        w.window().dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    assert_eq!(c.get_cloud(), "1,5");
+    assert!(way(2).cost != "—" && way(2).note.ends_with("each month"));
+    // One cost alone isn't the lowest of several.
+    assert!(!way(2).lowest);
+    Price::Here.set(&c, "200");
+    c.invoke_change();
+    assert!(way(2).lowest);
+    // Older and larger files are fewer, down to none.
+    let choices = |age, size| {
+        c.set_age(age);
+        c.set_size(size);
+        c.invoke_change();
+        c.get_summary()
+    };
+    assert_ne!(choices(0, 0), choices(1, 1));
+    assert_eq!(choices(4, 3), "No files on C: are this old and this large.");
+    assert!(c.get_ways().row_count() == 0 && c.get_folders().row_count() == 0);
+    render();
+    choices(1, 1);
+    plan.invoke_change("drive".into(), 1);
+    assert_eq!(way(0).name, "Keep them on D:");
+    assert!(c.get_folders().iter().all(|f| f.path.starts_with("D:")));
+    // A drive that wasn't scanned yet is scanned in Disk Atlas.
+    c.set_mapped(false);
+    c.set_ways(Default::default());
+    click(764., 525.);
+    dispatch(&mut app);
+    let atlas = w.global::<MapData>();
+    assert_eq!(w.get_page(), MAP);
+    let settle = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while atlas.get_busy() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            dispatch(app);
+        }
+    };
+    settle(&mut app);
+    assert!(atlas.get_source_root().starts_with("D:"));
+    // The page also takes up a scan that ends while it is open.
+    app.map.borrow_mut().scan_drive(&w, 'D');
+    assert!(atlas.get_busy());
+    app.open_tool(&w, SIMULATE);
+    assert!(c.get_mapped());
+    assert_eq!(way(0).name, "Keep them on D:");
+    c.set_ways(Default::default());
+    settle(&mut app);
+    assert_eq!(way(0).name, "Keep them on D:");
+    plan.invoke_change("drive".into(), 0);
+    plan.invoke_change("costs".into(), 0);
+
     w.invoke_tool(GOAL);
     dispatch(&mut app);
     w.global::<PlannerData>().invoke_review();
@@ -561,11 +950,10 @@ fn check() {
         dispatch(&mut app);
         assert_eq!(w.get_page(), ABOUT);
         w.set_notice(Default::default());
-        // Check the rendered marks and the independent pointer targets in both themes.
-        let requests = Rc::new(std::cell::Cell::new(0));
-        let count = requests.clone();
-        w.on_open_help(move || count.set(count.get() + 1));
-        assert_eq!(w.get_licence().as_str(), "GPL-3.0-only");
+        // Check the rendered marks and the only button in both themes.
+        // The page names this licence and the version in full.
+        assert_eq!(env!("CARGO_PKG_LICENSE"), "GPL-3.0-only");
+        assert_eq!(w.get_version(), env!("CARGO_PKG_VERSION"));
         let licence_requests = Rc::new(std::cell::Cell::new(0));
         let count = licence_requests.clone();
         w.on_open_licence(move || count.set(count.get() + 1));
@@ -586,36 +974,60 @@ fn check() {
             let about = shots::snapshot(&w).unwrap();
             let pixels = about.as_slice();
             let stride = size.width as usize;
-            let mark = pixels
-                .chunks_exact(stride)
-                .skip(cy - 73)
-                .take(60)
-                .flat_map(|row| &row[cx - 60..cx + 60]);
+            // The GPLv3 logo is at the top right, and the AXON Next logo in the
+            // last of the three credits.
+            let part = |top: usize, height: usize, left: usize, width: usize| {
+                let rows = pixels.chunks_exact(stride).skip(top).take(height);
+                rows.flat_map(move |row| &row[left..left + width])
+            };
+            let red = part(cy - 149, 72, cx + 200, 140);
             assert!(
-                mark.filter(|p| p.r > 155 && p.g < 65 && p.b < 65).count() > 500,
+                red.filter(|p| p.r > 155 && p.g < 65 && p.b < 65).count() > 500,
                 "missing red GNU GPLv3 logo"
             );
-            let footer = &pixels[(cy + 80) * stride..];
+            let wordmark = || part(cy - 4, 94, cx + 57, 282);
             assert!(
-                footer.iter().any(|p| p.r > 180 && p.g < 85 && p.b < 145),
+                wordmark().any(|p| p.r > 180 && p.g < 85 && p.b < 145),
                 "missing AXON Next red lighting"
             );
             assert!(
-                footer.iter().any(|p| p.g > 170 && p.r < 190 && p.b < 90),
+                wordmark().any(|p| p.g > 170 && p.r < 190 && p.b < 90),
                 "missing AXON Next circuit traces"
             );
             licence_requests.set(0);
-            requests.set(0);
-            for (dx, dy) in [(-45., -67.), (0., -43.), (45., -21.)] {
+            // No logo is a button, except Slint's own credit.
+            for (dx, dy) in [(270., -113.), (-310., -113.), (-300., 40.), (200., 40.)] {
                 press(dx, dy);
-                assert_eq!((licence_requests.get(), requests.get()), (0, 0));
+                assert_eq!(licence_requests.get(), 0);
                 assert_eq!(w.get_page(), ABOUT);
             }
-            press(25., -95.);
-            assert_eq!((licence_requests.get(), requests.get()), (1, 0));
-            press(0., 26.);
-            assert_eq!((licence_requests.get(), requests.get()), (1, 1));
+            press(-290., 193.);
+            assert_eq!(licence_requests.get(), 1);
             assert_eq!(w.get_page(), ABOUT);
+        }
+        // Help opens from Settings, beside the button for automatic reports.
+        w.invoke_navigate(SETTINGS);
+        dispatch(&mut app);
+        w.set_notice(Default::default());
+        let help_requests = Rc::new(std::cell::Cell::new(0));
+        let count = help_requests.clone();
+        w.on_open_help(move || count.set(count.get() + 1));
+        for theme in [1, 0] {
+            w.global::<Ui>().invoke_apply_theme(theme);
+            let settings = shots::snapshot(&w).unwrap();
+            if size == shots::CAPTURE_SIZE {
+                // The language list has the outline that cards and buttons have.
+                let outline = w.global::<Ui>().get_outline();
+                let rows = settings.as_slice().chunks_exact(size.width as usize);
+                let edge = rows.skip(450).take(250).map(|row| row[46]).filter(|p| {
+                    (p.r, p.g, p.b) == (outline.red(), outline.green(), outline.blue())
+                });
+                assert!(edge.count() > 20, "missing outline of a drop-down list");
+            }
+            help_requests.set(0);
+            press(cx as f32 - 352., 104. - cy as f32);
+            assert_eq!(help_requests.get(), 1);
+            assert_eq!(w.get_page(), SETTINGS);
         }
         w.set_notice(Default::default());
         w.invoke_navigate(RESULTS);
@@ -998,6 +1410,61 @@ fn check() {
     app.reports.borrow_mut().close(&w);
     wait_for_report(&app, &w);
     assert!(!r.get_loaded());
+    // Select All marks every report that can be deleted, and no other file.
+    let saved = storage::SavedReport::listed;
+    app.reports.borrow_mut().list(
+        &w,
+        vec![
+            saved(
+                "Disk-Atlas-C-8-Files-2026-12-06_13-04-36-0600.axn2",
+                1 << 20,
+                true,
+            ),
+            saved("mine.axn2", 4 << 20, false),
+            saved(
+                "Cleanup-Scan-2-Findings-2026-12-06_13-04-36-0600.axn2",
+                2 << 20,
+                true,
+            ),
+        ],
+    );
+    w.set_notice(Default::default());
+    r.invoke_show_saved();
+    let marked = || r.get_marked().iter().collect::<Vec<_>>();
+    assert!(r.get_show_history() && r.get_unmarked());
+    assert_eq!(marked(), [false; 3]);
+    let area = w.window().size();
+    let below = (
+        area.width as f32 / 2. - 350.,
+        area.height as f32 / 2. + 200.,
+    );
+    click(below.0, below.1);
+    assert_eq!(marked(), [true, false, true]);
+    assert_eq!(r.get_marked_names().row_count(), 2);
+    assert!(r.get_marked_names().iter().all(|n| !n.contains("mine")));
+    assert_eq!(r.get_marked_size(), "3.0 MiB");
+    // With everything marked there is nothing left to select.
+    assert!(!r.get_unmarked());
+    click(below.0, below.1);
+    assert_eq!(marked(), [true, false, true]);
+    // One report can be left out again. The button isn't there while a
+    // confirmation is open, and the demo has no authority to remove a file.
+    r.invoke_toggle_report(0);
+    assert!(r.get_unmarked());
+    r.set_confirm_marked(true);
+    click(below.0, below.1);
+    r.invoke_remove_report();
+    assert_eq!(marked(), [false, false, true]);
+    assert!(r.get_show_history() && !r.get_working());
+    r.set_confirm_marked(false);
+    click(below.0, below.1);
+    assert_eq!(marked(), [true, false, true]);
+    // A list that is opened again starts without a selection.
+    r.set_show_history(false);
+    r.invoke_show_saved();
+    assert_eq!(marked(), [false; 3]);
+    r.set_show_history(false);
+    app.reports.borrow_mut().list(&w, Vec::new());
     // The picker and its confirmation can be rendered with synthetic labels.
     r.set_history(slint::ModelRc::new(VecModel::from(vec![
         slint::SharedString::from(
@@ -1078,7 +1545,7 @@ fn check() {
     assert!(!map.get_show_coverage());
     // The banner is a summary. Only the details view contains the paths.
     assert_eq!(map.get_warning().as_str(), "Unreadable Entries  2");
-    click(1080., 166.); // View Entries
+    click(1080., 192.); // View Entries
     assert!(map.get_show_coverage());
     assert!(
         map.get_scan_notes()
@@ -1141,7 +1608,7 @@ fn check() {
     assert_eq!(map.get_scan_notes().row_count(), 0);
     // Open the system row, both usage controls, then ordinary files. Returning
     // to Biggest Files must drop every temporary list, including from the ring.
-    click(440., 539.);
+    click(440., 545.);
     assert!(map.get_system() && !map.get_usage());
     assert!(map.get_direct());
     assert_eq!(map.get_files().row_count(), 3);
@@ -1158,31 +1625,376 @@ fn check() {
             .advice
             .contains("virtual memory")
     );
-    click(680., 246.);
+    click(680., 263.);
     assert!(map.get_usage() && !map.get_system());
     assert_eq!(map.get_difference().as_str(), "1.5 GiB");
-    click(1094., 184.);
+    click(1094., 201.);
     assert!(!map.get_usage() && !map.get_direct());
-    click(440., 637.);
+    click(440., 640.);
     assert!(map.get_usage());
-    click(440., 686.);
+    click(440., 688.);
     assert!(map.get_direct() && !map.get_system() && !map.get_usage());
-    assert_eq!(map.get_files().row_count(), 3);
+    assert_eq!(map.get_files().row_count(), 100);
     assert_eq!(
         map.get_files().row_data(0).unwrap().title.as_str(),
         "Recovery.log"
     );
-    assert!(map.get_file_status().contains('3'));
-    click(1094., 184.);
+    assert!(map.get_file_status().is_empty());
+    let row = |title: &str| {
+        let row = map.get_folders().iter().find(|row| row.title == title);
+        row.unwrap_or_else(|| panic!("no row {title}")).tint
+    };
+    let file = |title: &str| {
+        let file = map.get_files().iter().find(|file| file.title == title);
+        file.unwrap_or_else(|| panic!("no file {title}")).tint
+    };
+    assert_eq!(file("Recovery.log"), row("Files in This Folder"));
+    click(1094., 201.);
     assert!(!map.get_direct());
     assert_eq!(map.get_files().row_count(), biggest);
-    click(166., 368.);
+    // A file has the colour of its folder on the left, also in an open folder.
+    assert_eq!(file("Lake footage.mkv"), row("Users"));
+    assert_eq!(file("World.dat"), row("ProgramData"));
+    assert_eq!(file("pagefile.sys"), row("System Files"));
+    click(166., 376.);
     assert!(map.get_direct() && map.get_system());
-    click(415., 292.);
+    assert_eq!(file("pagefile.sys"), row("System Files"));
+    click(415., 308.);
     assert!(!map.get_direct());
     assert_eq!(map.get_location().as_str(), r"C:\Users");
+    assert_eq!(file("Lake footage.mkv"), row("Demo"));
+    assert_eq!(file("World.dat"), file("pagefile.sys"));
+    assert_ne!(file("World.dat"), row("Demo"));
     map.invoke_browse(-1);
     assert!(map.get_at_root());
+    assert_eq!(file("World.dat"), row("ProgramData"));
+    // File types: kinds first, then the extensions of one kind. The list on
+    // the right follows the choice.
+    let picked = |app: &App, heading: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while map.get_file_heading() != heading {
+            assert!(Instant::now() < deadline, "no files for {heading}");
+            std::thread::sleep(Duration::from_millis(2));
+            app.map.borrow_mut().tick(&w, &app.history);
+        }
+    };
+    click(150., 144.);
+    assert_eq!(map.get_view(), 1);
+    let sizes: f32 = map.get_folders().iter().map(|row| row.fraction).sum();
+    assert!((sizes - 1.).abs() < 0.001);
+    assert_eq!(map.get_folders().row_data(0).unwrap().title, "Programs");
+    assert_eq!(map.get_files().row_count(), biggest);
+    // In this view, it has the colour of its type.
+    assert_eq!(file("Lake footage.mkv"), row("Videos"));
+    assert_eq!(file("World.dat"), row("Data Files"));
+    click(415., 305.);
+    picked(&app, "Programs");
+    let ending = |title: &str| title.rsplit('.').next().unwrap().to_owned();
+    for file in map.get_files().iter().take(50) {
+        let own = format!(".{}", ending(&file.title));
+        assert_eq!(file.tint, row(&own), "{}", file.title);
+    }
+    assert_eq!(
+        map.get_location().as_str(),
+        "Programs   ·   Local Disk (C:)"
+    );
+    assert!(map.get_direct() && !map.get_at_root() && !map.get_has_usage());
+    let programs = map.get_files().row_count();
+    assert!(programs < biggest);
+    assert_eq!(map.get_type_chosen(), -1);
+    render();
+    let dll = map.get_folders().row_data(0).unwrap();
+    assert_eq!(dll.title, ".dll");
+    click(415., 305.);
+    picked(&app, ".dll");
+    assert_eq!(map.get_type_chosen(), dll.entry);
+    assert!(map.get_files().row_count() < programs);
+    assert!(
+        map.get_files()
+            .iter()
+            .take(50)
+            .all(|file| file.title.ends_with(".dll"))
+    );
+    render();
+    // The arrow goes back to the kinds first.
+    click(55., 262.);
+    assert!(map.get_at_root() && !map.get_direct());
+    assert_eq!(map.get_files().row_count(), biggest);
+    // The folder stays the same from one view to the other.
+    map.invoke_show_view(0);
+    for _ in 0..3 {
+        let first = map.get_folders().row_data(0).unwrap();
+        map.invoke_browse(first.entry);
+    }
+    assert_eq!(map.get_location().as_str(), r"C:\Users\Demo\Videos");
+    let size = map.get_folder_size();
+    map.invoke_show_view(1);
+    assert_eq!(map.get_location().as_str(), r"C:\Users\Demo\Videos");
+    assert_eq!(map.get_folder_size(), size);
+    assert_eq!(map.get_folders().row_data(0).unwrap().title, "Videos");
+    render();
+    map.invoke_browse(-1);
+    assert_eq!(map.get_location().as_str(), r"C:\Users\Demo");
+    map.invoke_show_view(0);
+    map.invoke_browse(-1);
+    map.invoke_browse(-1);
+    assert!(map.get_at_root());
+    // A search goes through the whole map. Its button takes the focus, and
+    // the list follows every letter.
+    let settled = |app: &App, details: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !map.get_file_details().contains(details) {
+            assert!(Instant::now() < deadline, "{}", map.get_file_details());
+            std::thread::sleep(Duration::from_millis(2));
+            app.map.borrow_mut().tick(&w, &app.history);
+        }
+    };
+    click(1125., 200.);
+    assert!(map.get_searching());
+    settled(&app, "36420 files");
+    render();
+    for letter in ["c", "a", "c", "h", "e"] {
+        w.window().dispatch_event(WindowEvent::KeyPressed {
+            text: letter.into(),
+        });
+        w.window().dispatch_event(WindowEvent::KeyReleased {
+            text: letter.into(),
+        });
+    }
+    assert_eq!(map.get_search_text(), "cache");
+    settled(&app, "1 folder   ·   920 files");
+    let first = map.get_files().row_data(0).unwrap();
+    assert!(first.folder && first.path == r"C:\ProgramData\Package Cache");
+    render();
+    // A folder that was found opens in the map, and the search stays.
+    click(950., 370.);
+    assert_eq!(map.get_location().as_str(), r"C:\ProgramData\Package Cache");
+    assert!(map.get_searching() && map.get_direct());
+    assert_eq!(map.get_search_text(), "cache");
+    // So it does while the map is explored.
+    map.invoke_browse(-1);
+    assert_eq!(map.get_location().as_str(), r"C:\ProgramData");
+    assert!(map.get_searching() && map.get_files().row_data(0).unwrap().folder);
+    map.invoke_browse(-1);
+    // Type and size narrow it down. A file is only selected.
+    let folders = map
+        .get_search_types()
+        .iter()
+        .position(|name| name == "Folders");
+    assert_eq!(folders, Some(1));
+    let videos = map
+        .get_search_types()
+        .iter()
+        .position(|name| name == "Videos");
+    map.set_search_text(Default::default());
+    map.set_search_type(videos.unwrap() as i32);
+    map.set_search_least(4);
+    map.invoke_search();
+    settled(&app, "2 files");
+    map.invoke_choose_file(1);
+    assert_eq!(map.get_selected_file(), 1);
+    assert!(map.get_at_root());
+    // What was found also follows the view beside it.
+    assert_eq!(file("Trail camera.mp4"), row("Users"));
+    map.invoke_show_view(1);
+    assert_eq!(file("Trail camera.mp4"), row("Videos"));
+    assert_eq!(map.get_selected_file(), 1);
+    map.invoke_show_view(0);
+    assert_eq!(file("Trail camera.mp4"), row("Users"));
+    assert!(
+        map.get_files()
+            .row_data(1)
+            .unwrap()
+            .path
+            .ends_with("Trail camera.mp4")
+    );
+    // So do the largest size, the owner and a regular expression.
+    map.set_search_type(0);
+    map.set_search_least(0);
+    map.set_search_most(1);
+    map.invoke_search();
+    let files = crate::Core::demo::atlas(std::path::Path::new("C:"))
+        .unwrap()
+        .largest;
+    let small = files.iter().filter(|file| file.bytes <= 1 << 20).count();
+    settled(&app, &format!("{small} files"));
+    map.set_search_most(0);
+    map.invoke_search();
+    settled(&app, "36420 files");
+    assert!(map.get_owned());
+    click(1060., 244.);
+    for letter in ["t", "r", "u", "s", "t"] {
+        w.window().dispatch_event(WindowEvent::KeyPressed {
+            text: letter.into(),
+        });
+        w.window().dispatch_event(WindowEvent::KeyReleased {
+            text: letter.into(),
+        });
+    }
+    assert_eq!(map.get_search_owner(), "trust");
+    let windows = files
+        .iter()
+        .filter(|file| file.path.starts_with(r"C:\Windows"));
+    settled(&app, &format!("{} files", windows.count()));
+    assert!(
+        map.get_files()
+            .iter()
+            .take(50)
+            .all(|file| file.path.starts_with(r"C:\Windows"))
+    );
+    map.set_search_owner(Default::default());
+    // An expression that isn't complete leaves the list as it is.
+    map.set_search_text(r"^(trail|lake) \w+\.(mkv|mp4)$".into());
+    click(1086., 202.);
+    assert!(map.get_search_regex());
+    settled(&app, "2 files");
+    map.set_search_text("(".into());
+    map.invoke_search();
+    assert_eq!(
+        map.get_file_status(),
+        "This isn’t a valid regular expression."
+    );
+    assert_eq!(map.get_files().row_count(), 2);
+    render();
+    click(1086., 202.);
+    assert!(!map.get_search_regex());
+    map.set_search_text("no such file".into());
+    map.invoke_search();
+    settled(&app, "0 files");
+    assert_eq!(map.get_file_status(), "No Matching Entries");
+    render();
+    for event in [
+        WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        },
+        WindowEvent::KeyReleased {
+            text: slint::platform::Key::Escape.into(),
+        },
+    ] {
+        w.window().dispatch_event(event);
+    }
+    assert!(!map.get_searching() && !map.get_direct());
+    assert_eq!(map.get_files().row_count(), biggest);
+    render();
+    // In the treemap, the file that is selected in the list has an outline.
+    let blocks = w.global::<BlockData>();
+    click(242., 144.);
+    assert_eq!(map.get_view(), 2);
+    render();
+    let picture = || blocks.get_picture().size();
+    let full = picture();
+    assert!(full.width > 650 && full.height > 350, "{full:?}");
+    assert!(map.get_folders().row_count() == 0 && !map.get_total().is_empty());
+    let place = |block: &MapBlock| (block.x, block.y, block.width, block.height);
+    let marked = blocks.get_marked();
+    assert!(marked.shown);
+    let middle = (marked.x + marked.width / 2., marked.y + marked.height / 2.);
+    let block = blocks.invoke_at(0, middle.0, middle.1);
+    assert_eq!(block.title, map.get_files().row_data(0).unwrap().title);
+    assert!(block.amount.contains("Videos") && block.detail == r"C:\Users\Demo\Videos");
+    assert_eq!(block.tint, map.get_files().row_data(0).unwrap().tint);
+    // A click on a block lists its folder's files, with this one selected,
+    // also when it is far down the list.
+    let selected = || {
+        map.get_files()
+            .row_data(map.get_selected_file() as usize)
+            .unwrap()
+    };
+    let mut far = false;
+    for x in (4..full.width).step_by(7) {
+        let (x, y) = (x as f32, 60.);
+        let block = blocks.invoke_at(0, x, y);
+        assert!(block.shown);
+        if block.folder || block.title == "Other Entries" {
+            continue;
+        }
+        click(42. + x, 286. + y);
+        assert_eq!(
+            (selected().title, selected().tint),
+            (block.title.clone(), block.tint)
+        );
+        assert_eq!(place(&blocks.get_marked()), place(&block));
+        assert!(map.get_direct() && map.get_at_root());
+        if map.get_selected_file() > 40 {
+            far = true;
+            break;
+        }
+    }
+    assert!(far);
+    render();
+    // A folder that is opened on the other view is shown here as well.
+    map.invoke_show_view(0);
+    map.invoke_browse(map.get_folders().row_data(0).unwrap().entry);
+    map.invoke_show_view(2);
+    assert_eq!(map.get_location(), r"C:\Users");
+    render();
+    click(56., 262.);
+    assert!(map.get_at_root() && map.get_view() == 2);
+    // The picture always has the size that the window leaves for it.
+    w.window().set_size(slint::PhysicalSize::new(900, 640));
+    for _ in 0..3 {
+        shots::snapshot(&w).unwrap();
+    }
+    assert!(picture().width < full.width && picture().height < full.height);
+    w.window().set_size(shots::CAPTURE_SIZE);
+    for _ in 0..3 {
+        shots::snapshot(&w).unwrap();
+    }
+    assert_eq!(picture(), full);
+    // The menu has the layouts and the labels, and the settings keep them.
+    // A new layout puts the blocks in other places.
+    let settings = || app.prefs.borrow().settings.clone();
+    map.invoke_file_scope(false);
+    let before = blocks.get_marked();
+    assert!(before.shown && blocks.get_layout() == 0);
+    assert!(blocks.get_types().row_count() == 0 && blocks.get_folders().row_count() == 0);
+    click(590., 264.);
+    click(495., 363.);
+    assert_eq!(
+        (blocks.get_layout(), settings().treemap_layout.as_str()),
+        (1, "squarified")
+    );
+    assert_ne!(place(&before), place(&blocks.get_marked()));
+    click(495., 491.);
+    assert!(blocks.get_show_types() && settings().treemap_types);
+    assert!(blocks.get_types().iter().any(|label| label.title == ".mkv"));
+    click(495., 522.);
+    assert!(blocks.get_show_folders() && settings().treemap_folders);
+    let heading = blocks
+        .get_folders()
+        .iter()
+        .find(|label| label.title == "Users")
+        .unwrap();
+    let folder = blocks.invoke_at(0, heading.x + 9., heading.y + 5.);
+    assert!(folder.folder && folder.title == "Users" && folder.detail == r"C:\");
+    render();
+    click(12., 790.);
+    // Every step goes one folder closer to the selected file, or one back.
+    assert!(blocks.get_closer() && map.get_at_root());
+    let mut locations = Vec::new();
+    for _ in 0..3 {
+        click(160., 752.);
+        locations.push(map.get_location());
+        assert!(blocks.get_marked().shown);
+    }
+    assert_eq!(
+        locations,
+        [r"C:\Users", r"C:\Users\Demo", r"C:\Users\Demo\Videos"]
+    );
+    assert!(!blocks.get_closer() && map.get_selected_file() == 0);
+    render();
+    click(199., 752.);
+    assert_eq!(map.get_location(), r"C:\Users\Demo");
+    click(238., 752.);
+    assert!(map.get_at_root() && blocks.get_closer());
+    blocks.invoke_change("treemap-layout".into(), 0);
+    blocks.invoke_change("treemap-types".into(), 0);
+    blocks.invoke_change("treemap-folders".into(), 0);
+    assert_eq!(place(&before), place(&blocks.get_marked()));
+    assert!(blocks.get_types().row_count() == 0 && blocks.get_folders().row_count() == 0);
+    map.invoke_show_view(0);
+    assert!(picture().width == 0 && map.get_total().is_empty());
+    render();
     app.page(&w, REPORTS);
     // Returning to Reports resets the demo file picker. Simulate picking the
     // fixture again, as in the initial report test.

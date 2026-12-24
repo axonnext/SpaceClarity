@@ -1,0 +1,236 @@
+import { ListView, ProgressIndicator } from "std-widgets.slint";
+import { Btn, Card, FittedText, LabelText, Mark, Ui, ComboBox } from "../Controls/common.slint";
+
+export struct CompactPlace {
+    name: string, detail: string, amount: string, size: string,
+    picked: bool, enabled: bool, packed: bool, locked: bool,
+}
+
+export global CompactData {
+    in-out property <[string]> methods;
+    in-out property <int> method;
+    // What the chosen method means for the files.
+    in-out property <string> note;
+    in-out property <[CompactPlace]> places;
+    in-out property <bool> searched;
+    in-out property <bool> busy;
+    in-out property <bool> stopping;
+    in-out property <bool> picking;
+    in-out property <bool> known;
+    in-out property <float> share;
+    in-out property <string> activity;
+    in-out property <string> warning;
+    in-out property <string> empty;
+    in-out property <bool> can-review;
+    in-out property <bool> demo;
+    in-out property <bool> confirming;
+    in-out property <bool> undoing;
+    in-out property <string> total;
+    in-out property <string> question;
+    in-out property <[CompactPlace]> review;
+    callback find();
+    callback cancel();
+    callback choose-folder();
+    callback choose-method(int);
+    callback pick(int);
+    callback undo(int);
+    callback review-selection();
+    callback accept();
+    callback dismiss();
+}
+
+// What to do on the left of Make Room, below the goal.
+export component CompactControls inherits Rectangle {
+    // A small window only has room for the progress in place of the button
+    // that can't be used meanwhile.
+    in property <bool> tight;
+    LabelText {
+        x: 0px; y: 0px; width: methods.x - 8px; height: 34px;
+        text: Ui.tr("Method"); font-size: 13px;
+    }
+    methods := ComboBox {
+        x: parent.width - self.width; y: 0px; width: 147px; height: 34px;
+        accessible-label: Ui.tr("Method"); enabled: !CompactData.busy;
+        model: CompactData.methods;
+        current-index <=> CompactData.method;
+        selected(_) => { CompactData.choose-method(self.current-index); }
+    }
+    note := Text {
+        x: 0px; y: 45px; width: parent.width;
+        text: CompactData.note;
+        font-size: 12px; color: Ui.muted; wrap: word-wrap;
+    }
+    find := Btn {
+        x: 0px; y: note.y + note.height + 11px; width: parent.width; compact: true;
+        primary: !CompactData.busy && !CompactData.searched;
+        enabled: !CompactData.stopping && !CompactData.picking;
+        text: CompactData.stopping ? Ui.tr("Stopping…") : CompactData.busy ? Ui.tr("Cancel")
+            : CompactData.searched ? Ui.tr("Search again") : Ui.tr("Find folders");
+        clicked => {
+            if CompactData.busy { CompactData.cancel(); } else { CompactData.find(); }
+        }
+    }
+    if !root.tight || !CompactData.busy : Btn {
+        x: 0px; y: find.y + 42px; width: parent.width; compact: true;
+        enabled: !CompactData.busy && !CompactData.picking;
+        text: Ui.tr("Choose folder…");
+        clicked => { CompactData.choose-folder(); }
+    }
+    if CompactData.busy : Rectangle {
+        x: 0px; y: find.y + (root.tight ? 42px : 84px); width: parent.width; height: 34px;
+        LabelText {
+            x: 0px; y: 0px; width: parent.width; height: 20px;
+            text: CompactData.activity; color: Ui.teal; font-size: 13px;
+        }
+        ProgressIndicator {
+            x: 0px; y: 24px; width: parent.width; height: 4px;
+            indeterminate: !CompactData.known; progress: CompactData.share;
+        }
+    }
+}
+
+component PlaceRow inherits Rectangle {
+    in property <CompactPlace> place;
+    in property <int> index;
+    private property <bool> free: root.place.enabled && !CompactData.busy && !CompactData.confirming;
+    height: 56px; border-radius: 7px;
+    background: root.place.picked ? (Ui.dark ? Ui.soft : #f1f9f6) : hit.has-hover ? Ui.bg : transparent;
+    hit := TouchArea {
+        enabled: root.free; mouse-cursor: pointer;
+        clicked => { CompactData.pick(root.index); }
+    }
+    if !root.place.packed : Mark {
+        x: 3px; width: 38px; height: parent.height;
+        label: root.place.name; checked: root.place.picked; enabled: root.free;
+        toggle => { CompactData.pick(root.index); }
+    }
+    if root.place.packed : Image {
+        x: 13px; width: 18px; height: 18px;
+        source: @image-url("../Controls/done-check.svg"); colorize: Ui.teal;
+    }
+    LabelText {
+        x: 44px; y: 7px; height: 22px; width: side.x - self.x - 10px;
+        text: root.place.name; font-weight: 600;
+        color: root.place.enabled || root.place.packed ? Ui.ink : Ui.muted;
+    }
+    LabelText {
+        x: 44px; y: 29px; height: 19px; width: side.x - self.x - 10px;
+        text: root.place.detail; color: Ui.muted; font-size: 12px;
+    }
+    side := Rectangle {
+        x: parent.width - self.width - 8px; width: root.place.packed ? undo.width : 110px; height: parent.height;
+        if !root.place.packed : LabelText {
+            y: 7px; height: 22px; width: parent.width; horizontal-alignment: right;
+            text: root.place.amount; font-weight: 600; color: root.place.enabled ? Ui.teal : Ui.muted;
+        }
+        if !root.place.packed : LabelText {
+            y: 29px; height: 19px; width: parent.width; horizontal-alignment: right;
+            text: root.place.size; font-size: 12px; color: Ui.muted;
+        }
+        undo := Btn {
+            visible: root.place.packed; compact: true; width: self.preferred-width;
+            enabled: self.visible && !root.place.locked && !CompactData.busy;
+            text: Ui.tr("Decompress");
+            clicked => { CompactData.undo(root.index); }
+        }
+    }
+}
+
+// The folders on the right of Make Room, below the goal's figures.
+export component CompactList inherits Rectangle {
+    private property <length> warning-height: CompactData.warning == "" ? 0px : 26px;
+    if CompactData.warning != "" : LabelText {
+        x: 8px; y: 0px; height: 24px; width: parent.width - 16px;
+        text: CompactData.warning; color: Ui.amber; font-size: 13px; font-weight: 600;
+    }
+    list := ListView {
+        x: 0px; y: root.warning-height; width: parent.width;
+        height: max(1px, parent.height - self.y - 60px);
+        horizontal-scrollbar-policy: always-off;
+        for place[i] in CompactData.places : PlaceRow {
+            width: list.visible-width - (list.content-height > list.visible-height ? 14px : 0px);
+            place: place; index: i;
+        }
+    }
+    if CompactData.places.length == 0 : Text {
+        x: 20px; y: list.y; width: parent.width - 40px; height: list.height;
+        text: CompactData.empty; color: Ui.muted; font-size: 15px; wrap: word-wrap;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    Rectangle { x: 2px; y: parent.height - 57px; width: parent.width - 4px; height: 1px; background: Ui.line; }
+    LabelText {
+        x: 6px; y: parent.height - 54px; height: 50px; width: review.x - 18px;
+        text: Ui.tr("Savings are estimated from samples of the files.");
+        font-size: 12px; color: Ui.muted; wrap: word-wrap;
+    }
+    review := Btn {
+        x: parent.width - self.width - 2px; y: parent.height - 46px;
+        width: max(185px, self.preferred-width); compact: true; primary: true;
+        enabled: CompactData.can-review && !CompactData.busy;
+        text: Ui.tr("Review selection");
+        clicked => { CompactData.review-selection(); }
+    }
+}
+
+export component CompactConfirm inherits FocusScope {
+    init => { cancel.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape { CompactData.dismiss(); return accept; }
+        return reject;
+    }
+    Rectangle { background: Ui.dark ? #02090db3 : #0f2a2f66; }
+    TouchArea { clicked => { CompactData.dismiss(); } }
+    Card {
+        width: min(700px, root.width - 48px);
+        height: min(540px, root.height - 48px, 244px + CompactData.review.length * 50px);
+        TouchArea {}
+        FittedText {
+            x: 24px; width: parent.width - 48px; y: 18px; height: 34px;
+            text: CompactData.undoing ? Ui.tr("Decompress this folder?") : Ui.tr("Compress these folders?");
+            font-size: 24px; font-weight: 700;
+        }
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: 54px; height: 22px;
+            text: CompactData.total; color: Ui.muted;
+        }
+        Rectangle { x: 24px; y: 87px; height: 1px; width: parent.width - 48px; background: Ui.line; }
+        items := ListView {
+            x: 24px; y: 88px; width: parent.width - 48px; height: parent.height - 240px;
+            horizontal-scrollbar-policy: always-off;
+            for row in CompactData.review : Rectangle {
+                width: items.visible-width - (items.content-height > items.visible-height ? 14px : 0px); height: 50px;
+                accessible-role: list-item;
+                accessible-label: row.name + "   " + row.detail + "   " + row.amount;
+                LabelText {
+                    x: 0px; y: 4px; width: parent.width - 120px; height: 22px;
+                    text: row.name; font-weight: 600;
+                }
+                LabelText {
+                    x: 0px; y: 26px; width: parent.width - 8px; height: 18px;
+                    text: row.detail; font-size: 12px; color: Ui.muted;
+                }
+                LabelText {
+                    x: parent.width - 118px; y: 4px; width: 110px; height: 22px;
+                    text: row.amount; horizontal-alignment: right; font-weight: 600;
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Ui.line; }
+            }
+        }
+        Text {
+            x: 24px; width: parent.width - 48px; y: parent.height - 144px; height: 68px;
+            text: CompactData.question; wrap: word-wrap; vertical-alignment: center;
+            color: Ui.muted; font-size: 13px;
+        }
+        cancel := Btn {
+            x: confirm.x - self.width - 12px; width: max(130px, self.preferred-width); y: confirm.y;
+            text: Ui.tr("Cancel");
+            clicked => { CompactData.dismiss(); }
+        }
+        confirm := Btn {
+            x: parent.width - self.width - 24px; y: parent.height - self.height - 20px;
+            width: max(170px, self.preferred-width); primary: true;
+            text: CompactData.undoing ? Ui.tr("Decompress") : Ui.tr("Compress");
+            clicked => { CompactData.accept(); }
+        }
+    }
+}

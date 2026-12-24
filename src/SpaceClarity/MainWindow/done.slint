@@ -13,6 +13,14 @@ export global DoneData {
     in-out property <string> heading;
     in-out property <bool> has-skips;
     in-out property <string> amount;
+    // Everything went to the Recycle Bin and nothing was deleted.
+    in-out property <bool> recycled-only;
+    in-out property <string> recycled-amount;
+    // 0 for a cleanup, 1 for compressing and 2 for undoing that.
+    in-out property <int> task;
+    in-out property <string> repacked-amount;
+    in-out property <string> repacked-files;
+    in-out property <string> space-title;
     in-out property <string> before;
     in-out property <string> after;
     in-out property <float> before-fraction;
@@ -81,7 +89,7 @@ component Summary inherits Rectangle {
     if DoneData.has-skips : Rectangle {
         y: 0px; width: parent.width; height: root.short ? 57px : 76px;
         background: Ui.dark ? Ui.warning : #fff3de;
-        border-color: Ui.dark ? Ui.amber.darker(0.45) : #f1d6a6;
+        border-color: Ui.dark ? Ui.amber.darker(0.45) : #dfb873;
         border-width: 1px; border-radius: 13px;
         LabelText {
             x: 18px; width: inspect.x - self.x - 10px; height: parent.height;
@@ -97,13 +105,16 @@ component Summary inherits Rectangle {
     }
     number := LabelText {
         width: parent.width; height: root.short ? 66px : 84px;
-        y: heading.y + heading.height; text: DoneData.amount;
+        y: heading.y + heading.height; text: DoneData.task > 0 ? DoneData.repacked-amount : DoneData.recycled-only ? DoneData.recycled-amount : DoneData.amount;
         font-family: "SpaceClarity Display"; overflow: clip; font-size: root.short ? 53px : 66px; font-weight: 750;
         horizontal-alignment: center;
     }
     caption := LabelText {
         width: parent.width; height: 24px; y: number.y + number.height;
-        text: Ui.tr("Permanently removed"); color: Ui.muted;
+        text: DoneData.task == 1 ? Ui.tr("Freed by compression") : DoneData.task == 2 ? Ui.tr("Space taken up again")
+            : DoneData.task == 3 ? Ui.tr("Freed by hard links")
+            : DoneData.recycled-only ? Ui.tr("Moved to the Recycle Bin") : Ui.tr("Permanently removed");
+        color: Ui.muted;
         font-size: 16px; horizontal-alignment: center;
     }
     capacity := Card {
@@ -112,7 +123,7 @@ component Summary inherits Rectangle {
         LabelText {
             x: 20px; y: root.short ? 9px : 15px;
             width: parent.width - 40px; height: 29px;
-            text: Ui.tr("System drive free space"); font-size: 18px; font-weight: 700; overflow: clip;
+            text: DoneData.space-title; font-size: 18px; font-weight: 700; overflow: clip;
         }
         Reading {
             y: root.short ? 39px : 49px; width: parent.width - 40px;
@@ -129,23 +140,24 @@ component Summary inherits Rectangle {
         y: capacity.y + capacity.height + (root.short ? 12px : 18px);
         spacing: 10px; height: root.short ? 34px : 44px;
         width: parent.width; alignment: center;
-        Btn {
+        // The card and the comparison are about what was removed.
+        if DoneData.task == 0 : Btn {
             text: Ui.tr("Preview result card");
             primary: true; compact: root.short;
             clicked => { DoneData.preview(); }
         }
-        Btn {
+        if DoneData.task == 0 : Btn {
             text: Ui.tr("What came back?"); compact: root.short;
             clicked => { DoneData.regrowth(); }
         }
         Btn {
-            text: Ui.tr("Done"); compact: root.short;
+            text: Ui.tr("Done"); compact: root.short; primary: DoneData.task > 0;
             clicked => { DoneData.done(); }
         }
     }
     Btn {
         y: buttons.y + buttons.height + 6px; width: self.preferred-width;
-        text: Ui.tr("Cleanup details"); compact: true; flat: true;
+        text: DoneData.task > 0 ? Ui.tr("Details") : Ui.tr("Cleanup details"); compact: true; flat: true;
         clicked => { DoneData.show-details = true; }
     }
 }
@@ -168,7 +180,7 @@ component Stat inherits Rectangle {
 component Details inherits Card {
     LabelText {
         x: 24px; y: 17px; height: 31px; width: parent.width - 48px;
-        text: Ui.tr("Cleanup details"); font-size: 23px; font-weight: 700; overflow: clip;
+        text: DoneData.task > 0 ? Ui.tr("Details") : Ui.tr("Cleanup details"); font-size: 23px; font-weight: 700; overflow: clip;
     }
     body := ScrollView {
         x: 24px; y: 58px; width: parent.width - 48px; height: parent.height - 130px;
@@ -178,16 +190,26 @@ component Details inherits Card {
         VerticalLayout {
             x: 0px; y: 0px;
             width: body.visible-width - 15px;
-            height: 192px;
-            Stat { label: Ui.tr("Permanently removed"); value: DoneData.amount; }
-            Stat { label: Ui.tr("Permanently removed items"); value: DoneData.removed; }
-            Stat { label: Ui.tr("Moved to the Recycle Bin"); value: DoneData.recycled; }
-            Stat { label: Ui.tr("Handed off"); value: DoneData.handoffs; }
-            Stat { label: Ui.tr("Completed system actions"); value: DoneData.actions; }
+            height: DoneData.task > 0 ? 96px : 192px;
+            if DoneData.task > 0 : Stat {
+                label: DoneData.task == 1 ? Ui.tr("Freed by compression") : DoneData.task == 2 ? Ui.tr("Space taken up again")
+                    : Ui.tr("Freed by hard links");
+                value: DoneData.repacked-amount;
+            }
+            if DoneData.task > 0 : Stat {
+                label: DoneData.task == 1 ? Ui.tr("Compressed files") : DoneData.task == 2 ? Ui.tr("Decompressed files")
+                    : Ui.tr("Replaced copies");
+                value: DoneData.repacked-files;
+            }
+            if DoneData.task == 0 : Stat { label: Ui.tr("Permanently removed"); value: DoneData.amount; }
+            if DoneData.task == 0 : Stat { label: Ui.tr("Permanently removed items"); value: DoneData.removed; }
+            if DoneData.task == 0 : Stat { label: Ui.tr("Moved to the Recycle Bin"); value: DoneData.recycled; }
+            if DoneData.task == 0 : Stat { label: Ui.tr("Handed off"); value: DoneData.handoffs; }
+            if DoneData.task == 0 : Stat { label: Ui.tr("Completed system actions"); value: DoneData.actions; }
             Stat { label: Ui.tr("Skipped"); value: DoneData.skipped; }
         }
         log := Text {
-            x: 0px; y: DoneData.messages == "" ? 191px : 211px;
+            x: 0px; y: (DoneData.task > 0 ? 96px : 192px) + (DoneData.messages == "" ? -1px : 19px);
             width: body.visible-width - 16px;
             height: DoneData.messages == "" ? 0px : self.preferred-height;
             text: DoneData.messages; wrap: word-wrap;
@@ -202,7 +224,7 @@ component Details inherits Card {
             text: Ui.tr("View skipped items"); compact: true;
             clicked => { DoneData.show-skips = true; }
         }
-        Btn {
+        if DoneData.task == 0 : Btn {
             text: Ui.tr("Scan again"); compact: true;
             clicked => { DoneData.scan-again(); }
         }
@@ -349,7 +371,7 @@ component SkipInspector inherits Card {
     HorizontalLayout {
         width: parent.width - 44px; height: 34px; y: parent.height - 50px;
         spacing: 9px; alignment: end;
-        Btn {
+        if DoneData.task == 0 : Btn {
             text: Ui.tr("Scan again"); compact: true;
             clicked => { DoneData.scan-again(); }
         }
@@ -364,7 +386,7 @@ export component DonePage inherits Rectangle {
     LabelText {
         x: 0px; y: 0px; width: parent.width; height: 42px;
         font-weight: 750; font-size: 30px; color: Ui.ink;
-        text: Ui.tr("Cleanup results");
+        text: DoneData.task > 0 ? Ui.tr("Results") : Ui.tr("Cleanup results");
     }
     Rectangle {
         x: 0px; y: 48px; width: parent.width; height: parent.height - self.y;

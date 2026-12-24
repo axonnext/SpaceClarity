@@ -15,7 +15,7 @@ pub(super) enum Destination {
     ConfirmedPermanent,
 }
 
-fn request(
+pub(super) fn request(
     cancel: &AtomicBool,
     attempt: impl FnOnce() -> io::Result<()>,
     ask: impl FnOnce(&io::Error) -> bool,

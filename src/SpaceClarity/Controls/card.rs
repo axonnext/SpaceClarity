@@ -1,5 +1,8 @@
 //! The share card takes only aggregated counts and capacity readings: no paths, users, or timestamps.
-use crate::Core::localise::t;
+use crate::Core::{
+    engine::{Change, Repacked},
+    localise::t,
+};
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use image::{Rgba, RgbaImage};
 use std::{io, path::Path, sync::OnceLock};
@@ -70,13 +73,22 @@ pub struct Receipt {
     pub before: Option<(u64, u64)>,
     pub after: Option<(u64, u64)>,
     pub simulated: bool,
+    pub repacked: Option<Repacked>,
+    /// The drive that the space was measured on, unless it is the system's.
+    pub drive: Option<char>,
 }
 
 impl Receipt {
     /// Keep the window and exported image consistent when some or all of the
     /// selected operations were skipped. Counts alone cannot imply cancellation.
     pub(crate) fn heading(&self) -> String {
-        let label = t(if self.simulated {
+        let label = t(if let Some(done) = self.repacked {
+            match done.change {
+                Change::Compressed => "Compression complete",
+                Change::Unpacked => "Decompression complete",
+                Change::Linked => "Copies replaced",
+            }
+        } else if self.simulated {
             "Simulated cleanup"
         } else if self.skipped > 0 {
             "Cleanup results"

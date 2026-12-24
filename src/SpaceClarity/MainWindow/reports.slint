@@ -1,5 +1,5 @@
-import { LineEdit, ListView, TextEdit } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText, FittedText } from "../Controls/common.slint";
+import { ListView } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText, FittedText, LineEdit, TextEdit } from "../Controls/common.slint";
 
 export struct ReportRow {
     label: string, path: string, category: string, files: string, size: string, section: bool,
@@ -44,6 +44,8 @@ export global ReportsData {
     in-out property <[bool]> marked;
     in-out property <[string]> marked-names;
     in-out property <string> marked-size;
+    // Some report that can be deleted isn't marked yet.
+    in-out property <bool> unmarked;
     in-out property <bool> confirm-marked;
     in-out property <int> removal-index: -1;
     in-out property <bool> working;
@@ -58,6 +60,7 @@ export global ReportsData {
     callback close-report();
     callback show-saved();
     callback toggle-report(int);
+    callback mark-all-reports();
     callback open-history(int);
     callback remove-report();
     callback select-tab(int);
@@ -73,7 +76,7 @@ component Metric inherits Card {
     in property <string> detail;
     in property <bool> emphasis;
     background: root.emphasis ? Ui.strong : Ui.surface;
-    border-color: root.emphasis && !Ui.dark ? Ui.strong : Ui.line;
+    border-color: root.emphasis && !Ui.dark ? Ui.strong : Ui.outline;
     horizontal-stretch: 1;
     LabelText {
         x: 17px; y: 10px; width: parent.width - 34px; height: 18px;
@@ -100,7 +103,7 @@ component DriveMetric inherits Metric {
     value: ReportsData.mapped-size;
     detail: ReportsData.map-counts;
     background: hit.has-hover || keys.has-focus ? Ui.soft : Ui.surface;
-    border-color: keys.has-focus || hit.has-hover ? Ui.teal : Ui.line;
+    border-color: keys.has-focus || hit.has-hover ? Ui.teal : Ui.outline;
     border-width: keys.has-focus ? 2px : 1px;
     accessible-role: button;
     accessible-enabled: root.available;
@@ -359,21 +362,30 @@ component ReportDialog inherits Rectangle {
             x: 22px; y: 88px; width: parent.width - 44px; height: 105px;
             text: root.entry.path; wrap: char-wrap; read-only: true; font-size: 14px;
         }
+        // Below the check boxes, and only if there is one.
+        mark-all := Btn {
+            visible: ReportsData.show-history && !root.confirming && (ReportsData.unmarked || ReportsData.marked-names.length > 0);
+            enabled: self.visible && ReportsData.unmarked;
+            x: 22px; y: parent.height - 54px; width: self.preferred-width;
+            text: Ui.tr("Select all"); compact: true;
+            clicked => { ReportsData.mark-all-reports(); }
+        }
         HorizontalLayout {
-            x: 22px; y: parent.height - 54px;
-            width: parent.width - 44px; height: 34px;
+            x: mark-all.visible ? mark-all.x + mark-all.width + 9px : 22px; y: parent.height - 54px;
+            width: parent.width - self.x - 22px; height: 34px;
             alignment: end; spacing: 9px;
-            Btn {
-                visible: ReportsData.show-details && root.entry.path != "";
-                enabled: self.visible;
+            if ReportsData.show-details && root.entry.path != "" : Btn {
                 text: Ui.tr("Copy path"); compact: true;
                 clicked => { ReportsData.copy-text(root.entry.path); }
             }
+            // In a small window the count gets smaller, not the buttons.
             if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : FittedText {
+                min-width: 0px;
                 text: root.summary; ink: Ui.teal; font-weight: 600;
                 horizontal-alignment: right; horizontal-stretch: 1;
             }
             if ReportsData.show-history && !root.confirming && ReportsData.marked-names.length > 0 : Btn {
+                min-width: self.preferred-width;
                 text: Ui.tr("Delete selected reports"); compact: true;
                 clicked => { ReportsData.confirm-marked = true; }
             }
@@ -382,6 +394,7 @@ component ReportDialog inherits Rectangle {
                 clicked => { ReportsData.remove-report(); }
             }
             Btn {
+                min-width: self.preferred-width;
                 text: root.confirming ? Ui.tr("Cancel") : Ui.tr("Close"); compact: true; primary: true;
                 clicked => {
                     if root.confirming { root.cancel(); }

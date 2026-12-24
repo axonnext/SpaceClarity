@@ -1,6 +1,10 @@
 use crate::Core::{
     catalog::{Action, Rule},
-    engine::Finding,
+    engine::{
+        Finding,
+        compact::Place,
+        duplicates::{Copied, Found},
+    },
     spacemap::{BigFile, Folder, SpaceMap},
 };
 use std::path::{Path, PathBuf};
@@ -319,6 +323,384 @@ pub fn map_for(path: &Path) -> Option<SpaceMap> {
     }
 }
 
+/// A folder of an example drive: its path, its size and number of files, and
+/// the names and extensions that its own files take in turn.
+type Example<'a> = (&'a str, u64, u64, &'a [(&'a str, &'a str)]);
+
+const DRIVE_C: [Example; 25] = [
+    ("", 0, 0, &[("Install", "log"), ("Boot", "etl")]),
+    (
+        r"Users\Demo\Videos",
+        0,
+        0,
+        &[("Clip", "mp4"), ("Clip", "mkv"), ("Cover", "jpg")],
+    ),
+    (
+        r"Users\Demo\Videos\Lake house",
+        18_000_000_000,
+        140,
+        &[
+            ("Lake house", "mov"),
+            ("Lake house", "mp4"),
+            ("Sound", "wav"),
+        ],
+    ),
+    (
+        r"Users\Demo\Videos\Screen recordings",
+        9_000_000_000,
+        260,
+        &[("Recording", "mp4"), ("Recording", "mkv")],
+    ),
+    (
+        r"Users\Demo\Downloads",
+        0,
+        0,
+        &[
+            ("Setup", "exe"),
+            ("Archive", "zip"),
+            ("Manual", "pdf"),
+            ("Package", "msi"),
+            ("Backup", "7z"),
+            ("Table", "xlsx"),
+            ("Poster", "png"),
+        ],
+    ),
+    (
+        r"Users\Demo\Downloads\Photos",
+        8_000_000_000,
+        2900,
+        &[("IMG", "dng"), ("IMG", "jpg"), ("IMG", "heic")],
+    ),
+    (
+        r"Users\Demo\Downloads\Music",
+        3_100_000_000,
+        420,
+        &[("Track", "flac"), ("Track", "mp3")],
+    ),
+    (
+        r"Users\Demo\AppData\Local",
+        9_000_000_000,
+        4600,
+        &[
+            ("index", "db"),
+            ("cache", "bin"),
+            ("update", "tmp"),
+            ("module", "dll"),
+            ("session", "log"),
+        ],
+    ),
+    (
+        r"Users\Demo\AppData\Roaming",
+        4_000_000_000,
+        1900,
+        &[
+            ("history", "sqlite"),
+            ("plugin", "dll"),
+            ("settings", "json"),
+        ],
+    ),
+    (
+        "Program Files",
+        0,
+        0,
+        &[("library", "dll"), ("program", "exe"), ("resource", "dat")],
+    ),
+    (
+        r"Program Files\Studio",
+        21_000_000_000,
+        2600,
+        &[
+            ("library", "dll"),
+            ("scene", "blend"),
+            ("texture", "png"),
+            ("studio", "exe"),
+            ("sample", "wav"),
+        ],
+    ),
+    (
+        r"Program Files\Model viewer",
+        12_000_000_000,
+        1200,
+        &[("model", "onnx"), ("library", "dll"), ("mesh", "glb")],
+    ),
+    (
+        r"Program Files\Photo editor",
+        9_500_000_000,
+        1900,
+        &[("library", "dll"), ("sample", "tif"), ("editor", "exe")],
+    ),
+    (
+        r"Program Files\Office suite",
+        5_500_000_000,
+        1700,
+        &[("library", "dll"), ("suite", "exe"), ("template", "docx")],
+    ),
+    (
+        "Windows",
+        0,
+        0,
+        &[("system", "exe"), ("setup", "log"), ("letters", "ttf")],
+    ),
+    (
+        r"Windows\System32",
+        14_000_000_000,
+        4800,
+        &[
+            ("system", "dll"),
+            ("system", "exe"),
+            ("driver", "sys"),
+            ("language", "mui"),
+            ("events", "evtx"),
+        ],
+    ),
+    (
+        r"Windows\WinSxS",
+        17_000_000_000,
+        4300,
+        &[
+            ("component", "dll"),
+            ("component", "exe"),
+            ("component", "cat"),
+        ],
+    ),
+    (
+        r"Windows\Installer",
+        4_000_000_000,
+        300,
+        &[("package", "msi"), ("patch", "msp"), ("package", "cab")],
+    ),
+    ("Games", 0, 0, &[("level", "pak"), ("voice", "bank")]),
+    (
+        r"Games\Example",
+        13_000_000_000,
+        700,
+        &[
+            ("level", "pak"),
+            ("texture", "ucas"),
+            ("voice", "bank"),
+            ("game", "dll"),
+        ],
+    ),
+    (
+        r"Games\Racing",
+        5_500_000_000,
+        400,
+        &[("track", "pak"), ("engine", "bank"), ("race", "exe")],
+    ),
+    (
+        "ProgramData",
+        0,
+        0,
+        &[("state", "dat"), ("service", "log"), ("package", "msi")],
+    ),
+    (
+        r"ProgramData\Simulator",
+        5_000_000_000,
+        900,
+        &[("region", "dat"), ("terrain", "bin"), ("flight", "log")],
+    ),
+    (
+        r"ProgramData\Package Cache",
+        4_000_000_000,
+        1400,
+        &[("package", "msi"), ("package", "cab"), ("setup", "exe")],
+    ),
+    (
+        "$Recycle.Bin",
+        0,
+        0,
+        &[("$R", "mp4"), ("$R", "zip"), ("$R", "exe"), ("$R", "jpg")],
+    ),
+];
+
+const DRIVE_D: [Example; 12] = [
+    (
+        r"SteamLibrary\steamapps",
+        0,
+        0,
+        &[("depot", "bin"), ("manifest", "acf")],
+    ),
+    (
+        r"SteamLibrary\steamapps\common",
+        455_000_000_000,
+        24000,
+        &[
+            ("level", "vpk"),
+            ("sound", "wem"),
+            ("engine", "dll"),
+            ("save", "dat"),
+        ],
+    ),
+    (
+        r"SteamLibrary\steamapps\common\Worlds",
+        152_000_000_000,
+        6100,
+        &[
+            ("world", "ucas"),
+            ("world", "pak"),
+            ("voice", "bank"),
+            ("story", "bk2"),
+        ],
+    ),
+    (
+        r"SteamLibrary\steamapps\common\Harbour City",
+        118_000_000_000,
+        4200,
+        &[("city", "rpf"), ("radio", "bank"), ("script", "dll")],
+    ),
+    (
+        r"SteamLibrary\steamapps\common\Deep Field",
+        96_000_000_000,
+        2700,
+        &[("sector", "ba2"), ("voice", "fsb"), ("scene", "bik")],
+    ),
+    (
+        r"SteamLibrary\steamapps\common\Northwind Valley",
+        47_000_000_000,
+        9421,
+        &[("valley", "bundle"), ("music", "ogg"), ("texture", "dds")],
+    ),
+    (
+        r"SteamLibrary\steamapps\workshop",
+        14_000_000_000,
+        1100,
+        &[("mod", "vpk"), ("mod", "zip"), ("preview", "jpg")],
+    ),
+    (
+        "Footage",
+        0,
+        0,
+        &[
+            ("Clip", "mov"),
+            ("Clip", "mp4"),
+            ("Sound", "wav"),
+            ("Still", "jpg"),
+        ],
+    ),
+    (
+        r"Footage\Raw",
+        120_000_000_000,
+        610,
+        &[("Take", "braw"), ("Take", "mov"), ("Sound", "wav")],
+    ),
+    (
+        r"Footage\Exports",
+        38_000_000_000,
+        90,
+        &[("Export", "mp4"), ("Export", "mov")],
+    ),
+    (
+        "Backups",
+        0,
+        0,
+        &[
+            ("Backup", "vhdx"),
+            ("Archive", "zip"),
+            ("Backup", "tibx"),
+            ("Archive", "7z"),
+        ],
+    ),
+    (
+        r"Backups\Photo disc",
+        9_000_000_000,
+        3600,
+        &[("IMG", "dng"), ("IMG", "jpg"), ("IMG", "tif")],
+    ),
+];
+
+/// An example drive with every file named, like the map after a scan. Files
+/// that the short lists leave out get numbered names and made-up sizes, which
+/// add up to what is left of their folder.
+pub fn atlas(path: &Path) -> Option<SpaceMap> {
+    let mut map = map_for(path)?;
+    let examples: &[Example] = if map.root == r"C:\" {
+        &DRIVE_C
+    } else {
+        &DRIVE_D
+    };
+    let place = |folder: &str| format!("{}{folder}", map.root);
+    let added: Vec<_> = examples
+        .iter()
+        .filter(|(_, bytes, ..)| *bytes > 0)
+        .map(|&(folder, bytes, files, _)| Folder {
+            path: place(folder),
+            bytes,
+            files,
+            ..Default::default()
+        })
+        .collect();
+    map.folders.extend(added);
+    let mut named = Vec::new();
+    for &(folder, _, _, names) in examples {
+        let folder = format!("{}{folder}", map.root);
+        let inside = |path: &str| {
+            path.rsplit_once('\\').is_some_and(|(above, name)| {
+                !name.is_empty() && above == folder.trim_end_matches('\\')
+            })
+        };
+        let row = map.folders.iter().find(|row| row.path == folder)?;
+        let (mut bytes, mut files) = (row.bytes, row.files);
+        for child in map.folders.iter().filter(|row| inside(&row.path)) {
+            bytes -= child.bytes;
+            files -= child.files;
+        }
+        for file in map.largest.iter().filter(|file| inside(&file.path)) {
+            bytes -= file.bytes;
+            files -= 1;
+        }
+        // A few large files and many small ones, as in most folders.
+        let share = |file: u64| (file as f64 + 8.0).powf(-1.1);
+        let all: f64 = (0..files).map(share).sum();
+        let mut left = bytes;
+        for file in (0..files).rev() {
+            let size = match file {
+                0 => left,
+                _ => ((bytes as f64 * share(file) / all) as u64).min(left),
+            };
+            left -= size;
+            let (name, extension) = names[file as usize % names.len()];
+            let folder = folder.trim_end_matches('\\');
+            named.push(BigFile {
+                path: format!(r"{folder}\{name} {:04}.{extension}", file + 1),
+                bytes: size,
+                ..Default::default()
+            });
+        }
+    }
+    map.largest.extend(named);
+    map.largest
+        .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    let today = crate::Core::spacemap::today();
+    for file in &mut map.largest {
+        file.changed = today - age(&file.path);
+    }
+    Some(map)
+}
+
+/// How many days ago an example file last changed. Most of a folder is about
+/// as old as the rest of it.
+fn age(path: &str) -> u32 {
+    let usual = [
+        ("Footage", 620),
+        ("Backups", 560),
+        ("Videos", 540),
+        ("Pictures", 800),
+        ("Downloads", 420),
+        ("Documents", 300),
+        ("Program Files", 260),
+        ("steamapps", 210),
+        ("Games", 160),
+    ];
+    let (_, days) = usual
+        .into_iter()
+        .find(|(folder, _)| path.contains(folder))
+        .unwrap_or(("", 20));
+    let spread = path.bytes().fold(7u32, |sum, byte| {
+        sum.wrapping_mul(31).wrapping_add(u32::from(byte))
+    });
+    days * (40 + spread % 120) / 100
+}
+
 fn example_map(root: &str, entries: &[(&str, u64, u64)], files: &[(&str, u64)]) -> SpaceMap {
     let folders = entries
         .iter()
@@ -334,6 +716,7 @@ fn example_map(root: &str, entries: &[(&str, u64, u64)], files: &[(&str, u64)]) 
         .map(|(p, bytes)| BigFile {
             path: format!("{root}{p}"),
             bytes: *bytes,
+            ..Default::default()
         })
         .collect();
     SpaceMap {
@@ -353,6 +736,173 @@ fn example_map(root: &str, entries: &[(&str, u64, u64)], files: &[(&str, u64)]) 
         used_bytes: Some(entries[0].1 + 1_590_000_000),
         largest,
     }
+}
+
+/// The account that owns a file of the example.
+pub fn owner(path: &str) -> &'static str {
+    let inside = |folder: &str| path.starts_with(folder);
+    if inside(r"C:\Users\Demo") || inside(r"D:\") {
+        r"DEMO-PC\Demo"
+    } else if inside(r"C:\Windows") {
+        r"NT SERVICE\TrustedInstaller"
+    } else if path.ends_with(".sys") {
+        r"NT AUTHORITY\SYSTEM"
+    } else {
+        r"BUILTIN\Administrators"
+    }
+}
+
+/// Files with the same contents in one of the example's folders, as a search
+/// there finds them.
+pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
+    let groups: [(u64, &[Copied]); 7] = [
+        (
+            11_000_000_000,
+            &[
+                (r"C:\Users\Demo\Videos\Lake footage.mkv", 96, false),
+                (r"D:\Footage\Lake footage.mkv", 94, false),
+            ],
+        ),
+        (
+            7_000_000_000,
+            &[
+                (r"C:\Users\Demo\Downloads\Archive.zip", 210, false),
+                (
+                    r"C:\Users\Demo\Documents\Old laptop\Archive.zip",
+                    203,
+                    false,
+                ),
+                (r"D:\Backups\Archive-01.zip", 188, false),
+            ],
+        ),
+        (
+            5_700_000_000,
+            &[
+                (r"C:\Users\Demo\Downloads\Windows-media.iso", 47, false),
+                (r"C:\Users\Demo\Downloads\Windows-media (1).iso", 45, false),
+            ],
+        ),
+        (
+            76_000_000,
+            &[
+                (r"C:\Users\Demo\Music\Workshop recording.m4a", 320, false),
+                (r"C:\Users\Demo\Desktop\Workshop recording.m4a", 311, false),
+            ],
+        ),
+        (
+            48_300_000,
+            &[
+                (
+                    r"C:\Users\Demo\Pictures\Camera Roll\IMG_4127.dng",
+                    402,
+                    false,
+                ),
+                (
+                    r"C:\Users\Demo\Documents\Cabin album\IMG_4127.dng",
+                    390,
+                    false,
+                ),
+                (r"D:\Backups\Photo disc\IMG_4127.dng", 377, true),
+            ],
+        ),
+        (
+            36_000_000,
+            &[
+                (r"C:\Users\Demo\Documents\Trail guide.pdf", 130, false),
+                (r"C:\Users\Demo\Downloads\Trail guide.pdf", 129, false),
+            ],
+        ),
+        (
+            240_000,
+            &[
+                (r"C:\Users\Demo\Documents\Invoice template.docx", 501, false),
+                (r"C:\Users\Demo\Desktop\Invoice template.docx", 88, false),
+            ],
+        ),
+    ];
+    let groups = groups
+        .into_iter()
+        .filter(|&(bytes, _)| bytes >= least)
+        .map(|(bytes, twins)| {
+            let inside = |path: &str| folders.iter().any(|folder| path.starts_with(folder));
+            let twins = twins.iter().copied().filter(|&(path, ..)| inside(path));
+            (bytes, twins.collect())
+        })
+        .collect();
+    let files = folders
+        .iter()
+        .map(|folder| match *folder {
+            r"C:\" => 96_210,
+            r"D:\" => 41_873,
+            r"C:\Users\Demo\" => 18_432,
+            _ => 1_204,
+        })
+        .sum();
+    Found::demo(groups, files, samples)
+}
+
+/// Folders on an example drive that Windows could store in less space.
+pub fn compact(drive: char, added: &[PathBuf]) -> Vec<Place> {
+    let row = |name: &str, path: &str, [bytes, gain, saved]: [u64; 3], locked| {
+        // The amounts are for XPRESS16K. This is what the others usually save.
+        let amounts = |usual: u64| [54, 81, 93, 100, 128].map(|part| usual * 10_000 * part);
+        Place {
+            name: name.into(),
+            path: path.into(),
+            bytes: bytes * 1_000_000,
+            gains: amounts(gain),
+            saved: saved * 1_000_000,
+            again: amounts(saved),
+            locked,
+        }
+    };
+    let mut places = if drive == 'C' {
+        vec![
+            row("Example", r"C:\Games\Example", [13_000, 4_650, 0], false),
+            row("Racing", r"C:\Games\Racing", [5_500, 40, 1_720], false),
+            row(
+                "Studio",
+                r"C:\Program Files\Studio",
+                [21_000, 7_900, 0],
+                true,
+            ),
+            row(
+                "Model viewer",
+                r"C:\Program Files\Model viewer",
+                [12_000, 4_120, 0],
+                true,
+            ),
+            row(
+                "Photo editor",
+                r"C:\Program Files\Photo editor",
+                [9_500, 3_380, 0],
+                true,
+            ),
+        ]
+    } else {
+        let game = |name: &str, sizes| {
+            let path = format!(r"D:\SteamLibrary\steamapps\common\{name}");
+            row(name, &path, sizes, false)
+        };
+        vec![
+            game("Harbour City", [118_000, 33_040, 0]),
+            game("Deep Field", [96_000, 28_700, 0]),
+            game("Worlds", [152_000, 21_400, 0]),
+            game("Northwind Valley", [47_000, 0, 12_600]),
+        ]
+    };
+    for path in added {
+        let text = path.to_string_lossy();
+        let name = text.rsplit('\\').next().unwrap_or(&text);
+        // Footage is compressed by the camera already.
+        let sizes = if drive == 'C' {
+            [3_200, 1_900, 0]
+        } else {
+            [120_000, 0, 0]
+        };
+        places.push(row(name, &text, sizes, false));
+    }
+    places
 }
 
 /// Synthetic identities only. Demo jobs never call the Windows Shell.
@@ -396,4 +946,33 @@ pub fn bin_items() -> Vec<crate::Core::platform::BinItem> {
         });
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_drives_name_every_file_and_add_up() {
+        for drive in ["C:", "D:"] {
+            let map = atlas(Path::new(drive)).unwrap();
+            assert_eq!(map.largest.len() as u64, map.files);
+            assert_eq!(map.largest.iter().map(|f| f.bytes).sum::<u64>(), map.bytes);
+            assert!(map.largest.is_sorted_by(|a, b| a.bytes >= b.bytes));
+            let names: std::collections::HashSet<_> = map.largest.iter().map(|f| &f.path).collect();
+            assert_eq!(names.len(), map.largest.len());
+            // Every folder holds what its files take up.
+            for folder in &map.folders {
+                let start = format!(r"{}\", folder.path.trim_end_matches('\\'));
+                let inside = map.largest.iter().filter(|f| f.path.starts_with(&start));
+                let (bytes, files) = inside.fold((0, 0), |(b, n), f| (b + f.bytes, n + 1));
+                assert_eq!((bytes, files), (folder.bytes, folder.files), "{start}");
+            }
+            // The short lists still come first.
+            let short = map_for(Path::new(drive)).unwrap();
+            assert_eq!(map.largest[..3], short.largest[..3]);
+            assert_eq!(map.system_files, short.system_files);
+        }
+        assert!(atlas(Path::new("E:")).is_none());
+    }
 }

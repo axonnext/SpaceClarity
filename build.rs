@@ -227,6 +227,10 @@ fn compile_glyphs() -> io::Result<()> {
             "scan",
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="216" height="216" viewBox="0 0 108 108" fill="none" stroke="#08776d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><circle cx="54" cy="54" r="50" fill="#e7f5f1" stroke="#dbe6e3"/><path stroke-width="3.3" d="M63 50A13 13 0 1 1 37 50A13 13 0 1 1 63 50M59 59L70 70"/></svg>"##,
         ),
+        (
+            "pack",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="216" height="216" viewBox="0 0 108 108" fill="none" stroke="#08776d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><circle cx="54" cy="54" r="50" fill="#e7f5f1" stroke="#dbe6e3"/><path stroke-width="3.3" d="M39 54H69M54 33V47M48 41L54 47L60 41M54 75V61M48 67L54 61L60 67"/></svg>"##,
+        ),
     ] {
         raster(name, 216, svg)?;
         let dark = svg

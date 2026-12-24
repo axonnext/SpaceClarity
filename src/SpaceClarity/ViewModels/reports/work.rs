@@ -220,6 +220,17 @@ impl ReportState {
         self.present_history(w);
     }
 
+    /// Lists these reports as if they had been found on the drive.
+    #[cfg(test)]
+    pub(in crate::ViewModels) fn list(
+        &mut self,
+        w: &MainWindow,
+        history: Vec<storage::SavedReport>,
+    ) {
+        self.history = history;
+        self.present_history(w);
+    }
+
     fn present_history(&self, w: &MainWindow) {
         let data = w.global::<ReportsData>();
         let mut names = Vec::with_capacity(self.history.len());
@@ -230,7 +241,7 @@ impl ReportState {
             names.push(saved_label(entry));
             removable.push(entry.removable());
         }
-        clear_marks(&data, self.history.len());
+        clear_marks(&data, &self.history);
         data.set_storage_warning(total >= 1 << 30);
         data.set_saved_size(table::total_bytes(total).into());
         data.set_removable(ModelRc::new(VecModel::from(removable)));

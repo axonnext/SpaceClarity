@@ -1,0 +1,82 @@
+// The program, its licence and what it is made with.
+import { AboutSlint } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText, AppLogo } from "../Controls/common.slint";
+
+// Artwork, and a line below it that says what it stands for.
+component Credit inherits Rectangle {
+    in property <string> text;
+    background: Ui.bg; border-radius: 12px; border-width: 1px; border-color: Ui.outline;
+    @children
+    Text {
+        x: 10px; y: parent.height - 45px; width: parent.width - 20px; height: 36px;
+        text: root.text; wrap: word-wrap; color: Ui.ink; font-size: 13px;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+export component AboutPage inherits Rectangle {
+    in property <string> version;
+    callback open-licence();
+    // The wordmark, as wide as it is on the screen.
+    pure callback axon-next(float) -> image;
+    Card {
+        width: 744px; height: 412px;
+        AppLogo { x: 28px; y: 26px; width: 68px; height: 68px; }
+        Text {
+            x: 112px; y: 26px; text: "SpaceClarity"; color: Ui.ink;
+            font-size: 30px; font-family: "SpaceClarity Display"; font-weight: 800;
+        }
+        Text {
+            x: 113px; y: 67px; color: Ui.ink; font-size: 14px;
+            text: Ui.tr("Version") + " " + root.version + "   ·   © 2026 Michael Lauzon";
+        }
+        // GNU supplies red and black marks on one SVG sheet. Show the red mark
+        // on white in either theme.
+        Rectangle {
+            x: parent.width - self.width - 28px; y: 22px; width: 148px; height: 76px;
+            background: #fff; border-radius: 9px; clip: true;
+            border-width: Ui.dark ? 0px : 1px; border-color: Ui.outline;
+            Image {
+                x: 7px; y: 2px; width: 134px; height: 190px;
+                image-fit: contain;
+                source: @image-url("../../../assets/gpl-v3-logo.svg");
+                accessible-label: "GNU GPLv3";
+            }
+        }
+        LabelText {
+            x: 28px; y: 108px; width: parent.width - 56px; height: 40px;
+            text: Ui.tr("SpaceClarity is licensed under the GNU General Public License, version 3 only (GPLv3).");
+            wrap: word-wrap;
+        }
+        Credit {
+            x: 28px; y: 156px; width: 132px; height: 168px;
+            text: Ui.tr("Written in Rust");
+            Image {
+                x: 7px; y: 26px; width: 68px; height: 68px;
+                source: @image-url("../../../assets/rust-logo.svg");
+                colorize: Ui.dark ? #fff : #161b21;
+            }
+            Text { x: 78px; y: 48px; text: "Rust"; font-size: 19px; font-weight: 700; color: Ui.ink; }
+        }
+        Credit {
+            x: 172px; y: 156px; width: 240px; height: 168px;
+            text: Ui.tr("Desktop interface built with Slint");
+            AboutSlint { y: 8px; width: 176px; height: 112px; }
+        }
+        Credit {
+            x: 424px; y: 156px; width: 292px; height: 168px;
+            text: Ui.tr("AXON Next settings and reports");
+            // The wordmark includes the name and transparent top and bottom margins.
+            Image {
+                y: 13px; width: 282px; height: 94px; image-fit: contain;
+                source: root.axon-next(self.width / 1phx);
+                accessible-label: "AXON Next";
+            }
+        }
+        Btn {
+            x: 28px; y: 344px; width: self.preferred-width;
+            text: Ui.tr("Read GPLv3");
+            clicked => { root.open-licence(); }
+        }
+    }
+}

@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) mod activity;
 pub(crate) mod catalog;
+pub(crate) mod costs;
 pub(crate) mod demo;
 pub(crate) mod document;
 pub(crate) mod engine;

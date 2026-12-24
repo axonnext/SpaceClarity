@@ -1,5 +1,9 @@
 //! The two planning screens can prepare a selection but never run a cleanup.
-use super::{MainWindow, PlanCandidate, PlanDrive, PlannerData, RESULTS, Shared, cleanup};
+use super::{
+    MainWindow, PlanCandidate, PlanDrive, PlannerData, RESULTS, Shared, cleanup,
+    compact::CompactState,
+    costs::{CostState, Scans},
+};
 use crate::Core::{
     format_bytes,
     localise::t,
@@ -20,19 +24,19 @@ fn strings(values: impl Iterator<Item = String>) -> ModelRc<SharedString> {
 /// Home does. A drive that is stuck is left out.
 const DRIVE_WAIT: Duration = Duration::from_secs(1);
 
-fn drives(demo: bool, space: (u64, u64)) -> Vec<Drive> {
+fn drives(demo: bool, [system, games]: [(u64, u64); 2]) -> Vec<Drive> {
     if demo {
         return vec![
             Drive {
                 letter: 'C',
-                free: space.0,
-                total: space.1,
+                free: system.0,
+                total: system.1,
                 volume: Some("demo-system".into()),
             },
             Drive {
                 letter: 'D',
-                free: 212 * GIB,
-                total: 960 * GIB,
+                free: games.0,
+                total: games.1,
                 volume: Some("demo-games".into()),
             },
         ];
@@ -69,7 +73,7 @@ fn drives(demo: bool, space: (u64, u64)) -> Vec<Drive> {
 pub(super) struct PlannerState {
     demo: bool,
     cleanup: Shared<cleanup::CleanupState>,
-    demo_space: (u64, u64),
+    demo_space: [(u64, u64); 2],
     generation: Option<u64>,
     recycle: bool,
     section: i32,
@@ -87,14 +91,20 @@ pub(super) struct PlannerState {
     picked: BTreeSet<usize>,
     changes: Vec<Scenario>,
     include: bool,
+    /// Make room by compressing files instead of deleting some.
+    compressing: bool,
+    pub(super) compact: CompactState,
+    /// Compare what files cost instead of simulating changes.
+    comparing: bool,
+    costs: CostState,
 }
 
 impl PlannerState {
-    pub(super) fn new(demo: bool, cleanup: Shared<cleanup::CleanupState>) -> Self {
+    pub(super) fn new(demo: bool, cleanup: Shared<cleanup::CleanupState>, scans: Scans) -> Self {
         Self {
             demo,
             cleanup,
-            demo_space: (14 * GIB, 256 * GIB),
+            demo_space: super::DEMO_SPACE,
             generation: None,
             recycle: false,
             section: 1,
@@ -112,10 +122,57 @@ impl PlannerState {
             picked: BTreeSet::new(),
             changes: vec![],
             include: false,
+            compressing: false,
+            compact: CompactState::new(demo),
+            comparing: false,
+            costs: CostState::new(demo, scans),
         }
     }
 
-    pub(super) fn set_demo_space(&mut self, space: (u64, u64)) {
+    /// The drive that the simulator is about.
+    pub(super) fn sim_letter(&self) -> Option<char> {
+        self.disks.get(self.sim_drive).map(|disk| disk.letter)
+    }
+
+    pub(super) fn draw_costs(&self, w: &MainWindow) {
+        if let Some(letter) = self.sim_letter() {
+            self.costs.draw(w, letter);
+        }
+    }
+
+    /// The drive that needs room.
+    pub(super) fn plan_letter(&self) -> Option<char> {
+        self.disks.get(self.plan_drive).map(|disk| disk.letter)
+    }
+
+    pub(super) fn tick(&mut self, w: &MainWindow) {
+        let (chosen, changed) = self.compact.tick(w);
+        // A folder on another drive makes room there.
+        if let Some(drive) = chosen
+            && let Some(index) = self.disks.iter().position(|disk| disk.letter == drive)
+        {
+            if index != self.plan_drive {
+                self.plan_drive = index;
+                self.rebuild(true);
+            }
+            self.compact.find(w, drive);
+        }
+        if changed {
+            self.draw(w);
+        }
+        // Disk Atlas can finish a scan while this page is open.
+        if self.comparing
+            && w.get_page() == super::INSIGHTS
+            && w.get_section() == super::SIMULATE
+            && self
+                .sim_letter()
+                .is_some_and(|drive| self.costs.outdated(drive))
+        {
+            self.draw_costs(w);
+        }
+    }
+
+    pub(super) fn set_demo_space(&mut self, space: [(u64, u64); 2]) {
         self.demo_space = space;
     }
 
@@ -183,6 +240,7 @@ impl PlannerState {
             self.include = false;
         }
         self.rebuild(new_scan || changed);
+        self.costs.name(w);
         self.draw(w);
     }
 
@@ -240,6 +298,8 @@ impl PlannerState {
         let i = value as usize;
         let bytes = u64::from(value.clamp(0, 1_048_576) as u32) * GIB;
         match key {
+            "mode" => self.compressing = value == 1,
+            "costs" => self.comparing = value == 1,
             "drive" if i < self.disks.len() && self.section == 2 => self.sim_drive = i,
             "drive" if i < self.disks.len() => {
                 self.plan_drive = i;
@@ -319,12 +379,16 @@ impl PlannerState {
     }
 
     fn summary(&self, w: &MainWindow, data: &PlannerData<'_>, disk: &Drive) -> u64 {
-        let selected = planner::selected_size(&self.choices, &self.picked);
+        let mut selected = planner::selected_size(&self.choices, &self.picked);
         data.set_can_review(w.get_scanned() && selected > 0 && selected <= disk.total - disk.free);
-        data.set_selected(format_bytes(selected).into());
         if self.section == 2 {
+            data.set_selected(format_bytes(selected).into());
             return selected;
         }
+        if self.compressing {
+            selected = self.compact.gain().min(disk.total - disk.free);
+        }
+        data.set_selected(format_bytes(selected).into());
         data.set_available(format_bytes(disk.free).into());
         let budget = disk.free.saturating_add(selected).min(disk.total);
         let target = planner::target(self.goal, self.reserve, self.purpose == 3);
@@ -363,8 +427,14 @@ impl PlannerState {
         selected
     }
 
-    fn draw(&self, w: &MainWindow) {
+    pub(super) fn draw(&mut self, w: &MainWindow) {
         let data = w.global::<PlannerData>();
+        data.set_mode(self.compressing.into());
+        data.set_comparing(self.comparing);
+        if let Some(drive) = self.plan_letter() {
+            self.compact.select(drive);
+        }
+        self.compact.refresh(w);
         data.set_sources(strings(self.disks.iter().map(|d| format!("{}:", d.letter))));
         data.set_scanned(w.get_scanned());
         let Some(disk) = self.disks.get(self.plan_drive) else {
@@ -378,6 +448,9 @@ impl PlannerState {
         if self.section == 2 {
             data.set_source(self.sim_drive as i32);
             self.draw_simulator(&data, selected);
+            if self.comparing {
+                self.draw_costs(w);
+            }
             return;
         }
         data.set_source(self.plan_drive as i32);

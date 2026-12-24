@@ -7,15 +7,15 @@ use crate::MainWindow::{
 use crate::{
     Controls::card::{self, Receipt},
     Core::{
-        engine::{Finding, Outcome},
+        engine::{Change, Finding, Outcome},
         format_bytes,
         localise::{self, t},
-        platform,
+        platform::{self, compression::Method},
         storage::{self, Settings},
     },
     MainWindow::background::Background,
 };
-use slint::{ComponentHandle, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -25,7 +25,10 @@ use std::{
 };
 mod activity;
 mod cleanup;
+mod compact;
+mod costs;
 mod done;
+mod duplicates;
 mod footprint;
 mod jobs;
 mod map;
@@ -52,6 +55,34 @@ const FORECAST: i32 = 4;
 const APPS: i32 = 5;
 const INSTALL: i32 = 6;
 const MONITOR: i32 = 7;
+const DUPLICATES: i32 = 8;
+
+const DEMO_SPACE: [(u64, u64); 2] = [(14 << 30, 256 << 30), (212 << 30, 960 << 30)];
+
+/// The names in the menu under Insights.
+const TOOLS: [(i32, &str); 9] = [
+    (REWIND, "Rewind"),
+    (GOAL, "Make room"),
+    (SIMULATE, "Simulator"),
+    (REGROWTH, "Regrowth"),
+    (FORECAST, "Forecast"),
+    (APPS, "Apps"),
+    (INSTALL, "Installs"),
+    (MONITOR, "Live activity"),
+    (DUPLICATES, "Duplicates"),
+];
+
+/// Put the menu under Insights in alphabetical order, in the language shown.
+fn sort_tools(w: &MainWindow) {
+    let mut tools = TOOLS.map(|(section, name)| (section, t(name)));
+    tools.sort_by(|a, b| localise::compare(&a.1, &b.1));
+    let names: Vec<slint::SharedString> = tools.iter().map(|(_, name)| name.into()).collect();
+    // Setting the same names again would take the focus off the menu.
+    if !w.get_tool_names().iter().eq(names.iter().cloned()) {
+        w.set_tool_sections(slint::ModelRc::from(tools.map(|(section, _)| section)));
+        w.set_tool_names(slint::ModelRc::from(names.as_slice()));
+    }
+}
 type Shared<T> = Rc<RefCell<T>>;
 fn shared<T>(value: T) -> Shared<T> {
     Rc::new(RefCell::new(value))
@@ -68,7 +99,10 @@ struct App {
     demo: bool,
     standalone: bool,
     before: Option<(u64, u64)>,
-    demo_space: (u64, u64),
+    /// The drive whose files are being compressed.
+    repacked_on: Option<char>,
+    /// Free and total space of the demo's drives, C: and D:.
+    demo_space: [(u64, u64); 2],
     background: Background,
     last_tick: Instant,
     prefs: Shared<settings::Preferences>,
@@ -81,6 +115,7 @@ struct App {
     planner: Shared<planner::PlannerState>,
     footprint: Shared<footprint::FootprintState>,
     activity: Shared<activity::ActivityState>,
+    duplicates: Shared<duplicates::DuplicateState>,
     last_sample: Option<Instant>,
     scan_return: Option<i32>,
     job: Option<jobs::Job>,
@@ -116,6 +151,17 @@ enum Event {
     Tool(i32),
     Scan,
     Clean(Vec<Finding>, bool, bool, u64),
+    /// Move duplicate copies to the Recycle Bin, or replace them with hard
+    /// links.
+    Recycle(Vec<crate::Core::engine::duplicates::Choice>, bool, u64),
+    /// Compress folders. Without a method, store their files as before.
+    Repack(
+        Vec<crate::Core::engine::compact::Place>,
+        Option<Method>,
+        u64,
+    ),
+    /// Scan this drive in Disk Atlas.
+    MapDrive(char),
     Cancel,
     ViewResults,
     Browse,
@@ -182,19 +228,23 @@ impl App {
         let isolated = demo || standalone;
         let history = shared(crate::Core::history::History::open(demo, standalone));
         let cleanup = shared(cleanup::CleanupState::new(isolated));
-        let map = shared(map::MapState::new(isolated));
+        let scans = costs::Scans::default();
+        let look = map::tree::Look::of(&s);
+        let map = shared(map::MapState::new(isolated, scans.clone(), look));
         Self {
             demo,
             standalone,
             before: None,
-            demo_space: (14 << 30, 256 << 30),
+            repacked_on: None,
+            demo_space: DEMO_SPACE,
             background: Background::new(),
             last_tick: Instant::now(),
             prefs: shared(settings::Preferences::new(s, tray, isolated, blocked)),
-            planner: shared(planner::PlannerState::new(isolated, cleanup.clone())),
+            planner: shared(planner::PlannerState::new(isolated, cleanup.clone(), scans)),
             timeline: shared(timeline::TimelineState::new(demo, history.clone())),
             activity: shared(activity::ActivityState::new(isolated)),
             footprint: shared(footprint::FootprintState::new(isolated)),
+            duplicates: shared(duplicates::DuplicateState::new(isolated)),
             history,
             cleanup,
             scan_return: None,
@@ -236,11 +286,17 @@ impl App {
     }
 
     fn space(&self) -> Option<(u64, u64)> {
+        self.space_on(None)
+    }
+    /// The free and total space of a drive, or of the system's.
+    fn space_on(&self, drive: Option<char>) -> Option<(u64, u64)> {
         if self.demo {
-            Some(self.demo_space)
-        } else {
-            platform::disk_space(&platform::system_drive()).ok()
+            return Some(self.demo_space[usize::from(drive == Some('D'))]);
         }
+        let root = drive.map_or_else(platform::system_drive, |letter| {
+            PathBuf::from(format!(r"{letter}:\"))
+        });
+        platform::disk_space(&root).ok()
     }
     fn drives(&self, w: &MainWindow) {
         self.show_drives(w, || platform::drive_spaces(DRIVE_WAIT));
@@ -268,7 +324,7 @@ impl App {
         let extra = if self.demo {
             vec![capacity(
                 format!("{} (D:)", t("Games")),
-                Some((212 << 30, 960 << 30)),
+                Some(self.demo_space[1]),
             )]
         } else {
             spaces()
@@ -306,6 +362,7 @@ impl App {
         w.set_page(page);
     }
     fn refresh_tool(&self, w: &MainWindow) {
+        sort_tools(w);
         let section = w.get_section();
         match section {
             REWIND | REGROWTH | FORECAST => self.timeline.borrow_mut().refresh(w, section),
@@ -318,12 +375,13 @@ impl App {
             }
             APPS => self.footprint.borrow_mut().refresh(w),
             INSTALL | MONITOR => self.activity.borrow_mut().refresh(w, section),
+            DUPLICATES => self.duplicates.borrow_mut().refresh(w),
             _ => (),
         }
     }
 
     fn open_tool(&self, w: &MainWindow, section: i32) {
-        if !self.standalone && (REWIND..=MONITOR).contains(&section) {
+        if !self.standalone && (REWIND..=DUPLICATES).contains(&section) {
             if w.get_page() == HOME && section == REWIND {
                 self.timeline.borrow_mut().select_system_history();
             }
@@ -347,6 +405,8 @@ impl App {
             || self.prefs.borrow().hibernating()
             || w.global::<MapData>().get_busy()
             || w.global::<CleanupData>().get_confirming()
+            || w.global::<DuplicateData>().get_confirming()
+            || w.global::<CompactData>().get_confirming()
         {
             return;
         }
@@ -416,12 +476,21 @@ impl App {
         }
     }
     fn finish(&mut self, w: &MainWindow, result: Outcome) -> Receipt {
+        let repacked = result.repacked;
+        // Compressed files are often on another drive than Windows is.
+        let drive = self.repacked_on.take();
         if self.demo {
-            self.demo_space.0 = self
-                .demo_space
+            let (freed, taken) = match repacked {
+                Some(done) if done.change == Change::Unpacked => (0, done.bytes),
+                Some(done) => (done.bytes, 0),
+                None => (result.bytes, 0),
+            };
+            let space = &mut self.demo_space[usize::from(drive == Some('D'))];
+            space.0 = space
                 .0
-                .saturating_add(result.bytes)
-                .min(self.demo_space.1);
+                .saturating_add(freed)
+                .saturating_sub(taken)
+                .min(space.1);
         }
         // Only permanently removed bytes count. Demo preferences stay in
         // memory, so the simulated Home and Settings totals agree as well.
@@ -439,14 +508,19 @@ impl App {
             skipped: result.skipped,
             system_actions: result.system_actions,
             before: card::valid_space(self.before),
-            after: card::valid_space(self.space()),
+            after: card::valid_space(self.space_on(drive)),
             simulated: self.demo,
+            repacked,
+            drive,
         };
         self.history
             .borrow_mut()
-            .record_cleanup(&result.recovered, receipt.after);
-        self.cleanup.borrow_mut().load(w, Vec::new());
-        w.set_scanned(false);
+            .record_cleanup(&result.recovered, card::valid_space(self.space()));
+        // Compressing removes nothing, so what the last scan found stands.
+        if repacked.is_none_or(|done| done.change == Change::Linked) {
+            self.cleanup.borrow_mut().load(w, Vec::new());
+            w.set_scanned(false);
+        }
         self.done
             .borrow_mut()
             .load(w, receipt.clone(), result.messages, result.skips);
@@ -470,7 +544,9 @@ impl App {
         }
         let idle = self.job.is_none()
             && !w.global::<MapData>().get_busy()
-            && !w.global::<CleanupData>().get_confirming();
+            && !w.global::<CleanupData>().get_confirming()
+            && !w.global::<DuplicateData>().get_confirming()
+            && !w.global::<CompactData>().get_confirming();
         match event {
             Event::Page(page) if idle => self.page(w, page),
             Event::Tool(section) if idle => self.open_tool(w, section),
@@ -491,6 +567,48 @@ impl App {
                 }
                 self.before = self.space();
                 self.launch(w, jobs::Job::clean(self.demo, items, recycle, readonly));
+            }
+            Event::Recycle(choices, links, generation)
+                if !self.standalone
+                    && idle
+                    && !self.prefs.borrow().hibernating()
+                    && w.get_page() == INSIGHTS
+                    && w.get_section() == DUPLICATES
+                    && !choices.is_empty()
+                    && self.duplicates.borrow().generation() == generation =>
+            {
+                if links {
+                    // Space becomes free where most of the copies are.
+                    self.repacked_on = duplicates::main_drive(&choices);
+                    self.before = self.space_on(self.repacked_on);
+                    self.launch(w, jobs::Job::link(self.demo, choices));
+                } else {
+                    self.before = self.space();
+                    self.launch(w, jobs::Job::recycle(self.demo, choices));
+                }
+            }
+            Event::Repack(places, method, generation)
+                if !self.standalone
+                    && idle
+                    && !self.prefs.borrow().hibernating()
+                    && w.get_page() == INSIGHTS
+                    && w.get_section() == GOAL
+                    && !places.is_empty()
+                    && self.planner.borrow().compact.generation() == generation =>
+            {
+                // The folders of one list are all on the same drive.
+                self.repacked_on = crate::Core::planner::letter(&places[0].path);
+                self.before = self.space_on(self.repacked_on);
+                self.launch(w, jobs::Job::repack(self.demo, places, method));
+            }
+            Event::MapDrive(letter)
+                if !self.standalone
+                    && idle
+                    && w.get_page() == INSIGHTS
+                    && w.get_section() == SIMULATE =>
+            {
+                self.page(w, MAP);
+                self.map.borrow_mut().scan_drive(w, letter);
             }
             Event::ViewResults
                 if idle
@@ -533,6 +651,15 @@ impl App {
                 let data = w.global::<FootprintData>();
                 data.set_path(Default::default());
                 data.set_show_issues(false);
+            }
+            Event::Escape if w.get_page() == INSIGHTS && w.get_section() == DUPLICATES => {
+                self.duplicates.borrow().close_confirm(w);
+            }
+            Event::Escape if w.get_page() == INSIGHTS && w.get_section() == GOAL => {
+                self.planner.borrow_mut().compact.close_confirm(w);
+            }
+            Event::Escape if w.get_page() == MAP => {
+                self.map.borrow_mut().open_search(w, false);
             }
             Event::Escape => {
                 self.cleanup.borrow_mut().close_confirm(w);
@@ -612,6 +739,18 @@ impl App {
                 Ok(jobs::Work::Cleaned(result)) => {
                     self.finish(w, result);
                 }
+                Ok(jobs::Work::Recycled(result, gone)) => {
+                    self.duplicates.borrow_mut().remove(w, &gone);
+                    self.finish(w, result);
+                }
+                Ok(jobs::Work::Merged(merged)) => {
+                    self.duplicates.borrow_mut().merged(w, &merged);
+                    self.finish(w, merged.outcome);
+                }
+                Ok(jobs::Work::Repacked(result, changes, method)) => {
+                    self.planner.borrow_mut().compact.changed(&changes, method);
+                    self.finish(w, result);
+                }
                 Ok(jobs::Work::Cancelled) => {
                     self.page(w, HOME);
                     w.set_notice(t("Scan cancelled.").into());
@@ -644,6 +783,8 @@ impl App {
         self.cleanup.borrow_mut().tick_bin(w);
         self.activity.borrow_mut().tick(w);
         self.footprint.borrow_mut().tick(w);
+        self.duplicates.borrow_mut().tick(w);
+        self.planner.borrow_mut().tick(w);
         if w.get_page() == INSIGHTS && w.get_section() == REWIND {
             self.timeline.borrow_mut().tick(w);
         }
@@ -736,17 +877,17 @@ impl App {
             localise::count_shown(shown == "1", &shown, &one, &many).into()
         });
         w.set_version(env!("CARGO_PKG_VERSION").into());
-        w.set_licence(env!("CARGO_PKG_LICENSE").into());
         w.on_open_licence(|| {
             let _ = platform::open_licence();
         });
+        w.on_axon_next(crate::Controls::wordmark::axon_next);
         w.set_demo(self.demo && !self.standalone);
         w.global::<ReportsData>().set_standalone(self.standalone);
         w.on_open_help(|| {
             let _ = platform::open_help();
         });
         reports::bind(w, self.reports.clone());
-        map::bind(w, self.map.clone());
+        map::bind(w, self.map.clone(), self.prefs.clone());
         // Closing the document also releases its read-only map. Keep the
         // viewer open, including when launched from an associated file.
         let weak = w.as_weak();
@@ -769,6 +910,9 @@ impl App {
         } else {
             activity::bind(w, self.activity.clone());
             footprint::bind(w, self.footprint.clone());
+            duplicates::bind(w, self.duplicates.clone(), tx.clone());
+            compact::bind(w, self.planner.clone(), tx.clone());
+            costs::bind(w, self.planner.clone(), self.demo, tx.clone());
             timeline::bind(w, self.timeline.clone());
             planner::bind(w, self.planner.clone());
             settings::bind(w, self.prefs.clone());

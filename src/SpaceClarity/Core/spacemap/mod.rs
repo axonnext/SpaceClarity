@@ -2,13 +2,18 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 #[cfg(not(windows))]
 use std::fs::{Metadata, ReadDir};
+pub(crate) mod kinds;
+mod nature;
+// Elsewhere, only the tests read a drive's table.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ntfs;
 pub(crate) mod walk;
 #[cfg(windows)]
 mod win;
 use crate::Core::threads::{self, Lanes, Plan};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use walk::{Begin, Folder as OpenFolder, Opened, Parts, Step, Survey};
 #[cfg(windows)]
 pub(crate) use win::verify_read_path;
@@ -263,16 +268,47 @@ impl Gap {
 enum MapEntry {
     Normal(Entry),
     Reference(PathBuf),
-    Metadata(PathBuf, u64),
+    /// The size, and the time of the last change as in `Entry::File`.
+    Metadata(PathBuf, u64, u64),
     Unavailable(PathBuf, Gap),
     #[cfg(not(windows))]
     Failed(PathBuf, io::Error, bool),
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq)]
 pub struct BigFile {
     pub path: String,
     pub bytes: u64,
+    /// The day of the last change, as `day` counts them. Only a live map
+    /// knows it. Zero is an unknown day.
+    #[serde(skip)]
+    pub changed: u32,
+}
+
+/// Reports keep the name and the size of a file.
+impl PartialEq for BigFile {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.path, self.bytes) == (&other.path, other.bytes)
+    }
+}
+
+/// The day of a time that a folder's listing gives. Days are counted from the
+/// beginning of 1601, as Windows does.
+fn day(time: u64) -> u32 {
+    if cfg!(windows) {
+        // Ten million steps in a second.
+        (time / (86_400 * 10_000_000)) as u32
+    } else {
+        // Billionths of a second since 1970.
+        (time / (86_400 * 1_000_000_000)) as u32 + DAYS_TO_1970
+    }
+}
+
+const DAYS_TO_1970: u32 = 134_774;
+
+/// This day, counted like the days of the last changes.
+pub(crate) fn today() -> u32 {
+    (crate::Core::now() / 86_400) as u32 + DAYS_TO_1970
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -363,6 +399,7 @@ impl SpaceMap {
             self.system_files.push(BigFile {
                 path: path.to_owned(),
                 bytes,
+                ..Default::default()
             });
         }
     }
@@ -467,16 +504,7 @@ impl SpaceMap {
 }
 
 #[cfg(windows)]
-fn cloud_placeholder(attrs: u32) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
-    };
-    attrs
-        & (FILE_ATTRIBUTE_OFFLINE
-            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-            | FILE_ATTRIBUTE_RECALL_ON_OPEN)
-        != 0
-}
+use nature::placeholder as cloud_placeholder;
 
 /// Long-lived guards permit read/write sharing and deny deletion. A strict
 /// probe during rediscovery is limited to the location itself.
@@ -644,6 +672,9 @@ pub(crate) struct Frame {
     entries: Listing,
 }
 
+/// Why a link isn't followed.
+pub(crate) const LINK: &str = "Link recorded without following its target.";
+
 pub(crate) fn inventory_error(e: &io::Error) -> &'static str {
     if e.kind() == io::ErrorKind::InvalidInput && e.raw_os_error().is_none() {
         "This is a link, junction or special folder that cannot be scanned safely."
@@ -672,10 +703,8 @@ impl Listing {
                 skip(guard.path(), "The entry could not be read.", None)
             }
             MapEntry::Normal(entry) => return Ok(Some(entry)),
-            MapEntry::Reference(path) => {
-                skip(&path, "Link recorded without following its target.", None)
-            }
-            MapEntry::Metadata(path, _) => skip(
+            MapEntry::Reference(path) => skip(&path, LINK, None),
+            MapEntry::Metadata(path, ..) => skip(
                 &path,
                 "The file is offline or uses a special storage provider.",
                 None,
@@ -812,10 +841,11 @@ fn sort_files(rows: &mut [BigFile]) {
     });
 }
 
-fn measured_file(path: PathBuf, bytes: u64) -> Option<BigFile> {
+fn measured_file(path: PathBuf, bytes: u64, changed: u64) -> Option<BigFile> {
     Some(BigFile {
         path: path.into_os_string().into_string().ok()?,
         bytes,
+        changed: day(changed),
     })
 }
 
@@ -836,9 +866,10 @@ pub(crate) fn direct_files(path: &Path, stop: &AtomicBool) -> io::Result<(Vec<Bi
             #[cfg(not(windows))]
             Some(MapEntry::Failed(..)) => skipped += 1,
             Some(
-                MapEntry::Normal(Entry::File(file, bytes, ..)) | MapEntry::Metadata(file, bytes),
+                MapEntry::Normal(Entry::File(file, bytes, _, changed))
+                | MapEntry::Metadata(file, bytes, changed),
             ) => {
-                if let Some(row) = measured_file(file, bytes) {
+                if let Some(row) = measured_file(file, bytes, changed) {
                     files.push(row);
                 } else {
                     skipped += 1;
@@ -861,6 +892,52 @@ pub fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<SpaceMap> {
     scan_detailed(root, cancel).map(|(map, _)| map)
 }
 
+/// How far along a scan is, for a window to show.
+pub(crate) struct Watch {
+    done: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Self {
+            done: AtomicU64::new(0),
+            // Nothing is done yet, whatever there is to do.
+            total: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+impl Watch {
+    /// There is this much to do. Zero if nobody knows.
+    fn begin(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    fn add(&self, done: u64) {
+        self.done.fetch_add(done, Ordering::Relaxed);
+    }
+
+    /// Everything has been read. What is left takes a moment.
+    fn finish(&self) {
+        self.begin(1);
+        self.add(1);
+    }
+
+    /// The part that is done, from 0 to 1. Only a scan that has read everything
+    /// gets to 1: a drive's files can take up more than its used space.
+    pub(crate) fn share(&self) -> Option<f32> {
+        let total = self.total.load(Ordering::Relaxed);
+        let done = self.done.load(Ordering::Relaxed);
+        match total {
+            0 => None,
+            1 => Some(done.min(1) as f32),
+            _ => Some((done as f64 / total as f64).min(0.99) as f32),
+        }
+    }
+}
+
 /// Reads a drive or a folder for the map.
 struct Mapper<'a> {
     root: &'a Path,
@@ -868,6 +945,7 @@ struct Mapper<'a> {
     /// Attempts left at locations that are briefly in use.
     retries: AtomicUsize,
     cancel: &'a AtomicBool,
+    watch: &'a Watch,
 }
 
 /// What the map keeps from one folder.
@@ -902,11 +980,103 @@ impl Mapped {
         notes.info(path, kind, reason);
     }
 
+    fn link(&mut self, path: &Path) {
+        self.info(|c| &mut c.links, path, "Link", LINK);
+    }
+
+    fn metadata(&mut self, path: &Path) {
+        let reason = "File size read without opening the file.";
+        self.info(|c| &mut c.metadata, path, "File", reason);
+    }
+
+    fn unavailable(&mut self, path: &Path, gap: Gap) {
+        let kind = match gap {
+            Gap::Device => DEVICE,
+            Gap::Unreadable => FILE,
+            _ => FOLDER,
+        };
+        self.gap(path, gap, kind, None);
+    }
+
+    /// Count this folder with the one above.
+    fn group(&mut self, path: &Path) {
+        let reason = "Folder included in its parent’s totals.";
+        self.info(|c| &mut c.compacted, path, "Folder", reason);
+        self.truncate();
+    }
+
     /// A name that can't be represented has no row of its own.
     fn truncate(&mut self) {
         self.notes.get_or_insert_default().0.truncated = true;
     }
 }
+
+/// Puts a map together from its folders, each one before what is inside it.
+#[derive(Default)]
+struct Assembly {
+    map: SpaceMap,
+    notes: Notes,
+    /// The row that each open folder is counted in.
+    rows: Vec<usize>,
+    whole_drive: bool,
+}
+
+impl Assembly {
+    fn enter(&mut self, part: Mapped) {
+        let map = &mut self.map;
+        let row = if let Some(path) = part.path {
+            if self.rows.is_empty() {
+                map.root = path.clone();
+            }
+            map.folders.push(Folder {
+                path,
+                bytes: part.bytes,
+                files: part.files,
+                ..Folder::default()
+            });
+            map.folders.len() - 1
+        } else {
+            let row = self.rows.last().copied().unwrap_or(0);
+            if let Some(folder) = map.folders.get_mut(row) {
+                folder.bytes = folder.bytes.saturating_add(part.bytes);
+                folder.files += part.files;
+                folder.grouped_bytes = folder.grouped_bytes.saturating_add(part.bytes);
+                folder.grouped_files += part.files;
+            }
+            row
+        };
+        if let Some(found) = part.notes {
+            let (counts, more) = *found;
+            map.skipped += counts.skipped;
+            map.truncated |= counts.truncated;
+            map.coverage.add(&counts.coverage);
+            self.notes.errors.extend(more.errors);
+            self.notes.extra.extend(more.extra);
+        }
+        // Only files directly in a drive's root can be system files.
+        if self.whole_drive && self.rows.is_empty() {
+            for file in &part.largest {
+                map.record_system_file(&file.path, file.bytes);
+            }
+        }
+        map.largest.extend(part.largest);
+        self.rows.push(row);
+    }
+
+    fn leave(&mut self) {
+        if let Some(row) = self.rows.pop()
+            && let Some(&above) = self.rows.last()
+            && above != row
+        {
+            let folders = &mut self.map.folders;
+            let (bytes, files) = (folders[row].bytes, folders[row].files);
+            let above = &mut folders[above];
+            above.bytes = above.bytes.saturating_add(bytes);
+            above.files = above.files.saturating_add(files);
+        }
+    }
+}
+
 
 impl Mapper<'_> {
     // Reopen only transiently busy locations and keep the original identity
@@ -964,15 +1134,7 @@ impl Survey for Mapper<'_> {
                 // Never collapse a representable folder to fit a report budget.
                 match path.to_str() {
                     Some(text) if !grouped => found.path = Some(text.to_owned()),
-                    _ => {
-                        found.info(
-                            |c| &mut c.compacted,
-                            path,
-                            "Folder",
-                            "Folder included in its parent’s totals.",
-                        );
-                        found.truncate();
-                    }
+                    _ => found.group(path),
                 }
                 Opened::Folder(frame, found)
             }
@@ -991,7 +1153,46 @@ impl Survey for Mapper<'_> {
         grouped: &bool,
         found: &mut Mapped,
     ) -> io::Result<()> {
-        let grouped = *grouped || folder.path().to_str().is_none();
+        let result = self.entries(folder, *grouped, found);
+        self.watch.add(found.bytes);
+        result
+    }
+
+    fn files(&self, _: &(), _: Vec<Entry>) -> io::Result<Mapped> {
+        unreachable!("the map never opens a file")
+    }
+
+    fn finish(&self, _: usize, _: &(), found: io::Result<Parts<Mapped>>) -> Self::Output {
+        self.watch.finish();
+        let found = found?;
+        let mut whole = Assembly {
+            whole_drive: self.whole_drive,
+            ..Default::default()
+        };
+        let (mut folders, mut files) = (0, 0);
+        for part in found.iter() {
+            folders += usize::from(part.path.is_some());
+            files += part.largest.len();
+        }
+        whole.map.folders.reserve_exact(folders);
+        whole.map.largest.reserve_exact(files);
+        found.each(|step| match step {
+            Step::Enter(part) => whole.enter(part),
+            Step::Leave => whole.leave(),
+        });
+        Ok((whole.map, whole.notes))
+    }
+}
+
+impl Mapper<'_> {
+    /// Go through what is in an open folder.
+    fn entries(
+        &self,
+        folder: &mut OpenFolder<'_, Self>,
+        grouped: bool,
+        found: &mut Mapped,
+    ) -> io::Result<()> {
+        let grouped = grouped || folder.path().to_str().is_none();
         loop {
             folder.go_on()?;
             let entry = match folder.next_map() {
@@ -1004,14 +1205,9 @@ impl Survey for Mapper<'_> {
                     return Ok(());
                 }
             };
-            let (path, len) = match entry {
+            let (path, len, changed) = match entry {
                 MapEntry::Reference(path) => {
-                    found.info(
-                        |c| &mut c.links,
-                        &path,
-                        "Link",
-                        "Link recorded without following its target.",
-                    );
+                    found.link(&path);
                     continue;
                 }
                 #[cfg(not(windows))]
@@ -1025,12 +1221,7 @@ impl Survey for Mapper<'_> {
                     continue;
                 }
                 MapEntry::Unavailable(path, gap) => {
-                    let kind = match gap {
-                        Gap::Device => DEVICE,
-                        Gap::Unreadable => FILE,
-                        _ => FOLDER,
-                    };
-                    found.gap(&path, gap, kind, None);
+                    found.unavailable(&path, gap);
                     continue;
                 }
                 MapEntry::Normal(Entry::Skipped) => {
@@ -1041,99 +1232,22 @@ impl Survey for Mapper<'_> {
                     folder.enter(path, expected, grouped);
                     continue;
                 }
-                MapEntry::Normal(Entry::File(path, len, ..)) => (path, len),
-                MapEntry::Metadata(path, len) => {
-                    found.info(
-                        |c| &mut c.metadata,
-                        &path,
-                        "File",
-                        "File size read without opening the file.",
-                    );
-                    (path, len)
+                MapEntry::Normal(Entry::File(path, len, _, changed)) => (path, len, changed),
+                MapEntry::Metadata(path, len, changed) => {
+                    found.metadata(&path);
+                    (path, len, changed)
                 }
             };
             // Use the existing directory record, even for locked system files.
             found.bytes = found.bytes.saturating_add(len);
             found.files += 1;
-            if let Some(file) = measured_file(path, len) {
+            if let Some(file) = measured_file(path, len, changed) {
                 found.largest.push(file);
             } else {
                 // The file remains part of the measured totals.
                 found.truncate();
             }
         }
-    }
-
-    fn files(&self, _: &(), _: Vec<Entry>) -> io::Result<Mapped> {
-        unreachable!("the map never opens a file")
-    }
-
-    fn finish(&self, _: usize, _: &(), found: io::Result<Parts<Mapped>>) -> Self::Output {
-        let found = found?;
-        let mut map = SpaceMap::default();
-        let mut notes = Notes::default();
-        let (mut folders, mut files) = (0, 0);
-        for part in found.iter() {
-            folders += usize::from(part.path.is_some());
-            files += part.largest.len();
-        }
-        map.folders.reserve_exact(folders);
-        map.largest.reserve_exact(files);
-        // The row that each open folder is counted in.
-        let mut rows: Vec<usize> = Vec::new();
-        found.each(|step| match step {
-            Step::Enter(part) => {
-                let row = if let Some(path) = part.path {
-                    if rows.is_empty() {
-                        map.root = path.clone();
-                    }
-                    map.folders.push(Folder {
-                        path,
-                        bytes: part.bytes,
-                        files: part.files,
-                        ..Folder::default()
-                    });
-                    map.folders.len() - 1
-                } else {
-                    let row = rows.last().copied().unwrap_or(0);
-                    if let Some(folder) = map.folders.get_mut(row) {
-                        folder.bytes = folder.bytes.saturating_add(part.bytes);
-                        folder.files += part.files;
-                        folder.grouped_bytes = folder.grouped_bytes.saturating_add(part.bytes);
-                        folder.grouped_files += part.files;
-                    }
-                    row
-                };
-                if let Some(found) = part.notes {
-                    let (counts, more) = *found;
-                    map.skipped += counts.skipped;
-                    map.truncated |= counts.truncated;
-                    map.coverage.add(&counts.coverage);
-                    notes.errors.extend(more.errors);
-                    notes.extra.extend(more.extra);
-                }
-                // Only files directly in a drive's root can be system files.
-                if self.whole_drive && rows.is_empty() {
-                    for file in &part.largest {
-                        map.record_system_file(&file.path, file.bytes);
-                    }
-                }
-                map.largest.extend(part.largest);
-                rows.push(row);
-            }
-            Step::Leave => {
-                if let Some(row) = rows.pop()
-                    && let Some(&above) = rows.last()
-                    && above != row
-                {
-                    let (bytes, files) = (map.folders[row].bytes, map.folders[row].files);
-                    let above = &mut map.folders[above];
-                    above.bytes = above.bytes.saturating_add(bytes);
-                    above.files = above.files.saturating_add(files);
-                }
-            }
-        });
-        Ok((map, notes))
     }
 }
 
@@ -1142,6 +1256,14 @@ impl Survey for Mapper<'_> {
 pub(crate) fn scan_detailed(
     root: &Path,
     cancel: &AtomicBool,
+) -> io::Result<(SpaceMap, Vec<MapNote>)> {
+    scan_watched(root, cancel, &Watch::default())
+}
+
+pub(crate) fn scan_watched(
+    root: &Path,
+    cancel: &AtomicBool,
+    watch: &Watch,
 ) -> io::Result<(SpaceMap, Vec<MapNote>)> {
     cancelled(cancel)?;
     let ancestors = hold_chain(root, |p| DirGuard::open_with(p, Access::MapParent))?;
@@ -1152,12 +1274,29 @@ pub(crate) fn scan_detailed(
             && crate::Core::platform::local_capacity_drive(root),
         retries: AtomicUsize::new(144),
         cancel,
+        watch,
     };
-    let mut lanes = Lanes::default();
-    let lane = lanes.drive(root);
-    let output = walk::walk(&mapper, Plan::new(lanes.media), &[lane], cancel, |next| next());
+    let table = if mapper.whole_drive {
+        ntfs::read(root, cancel, watch)
+    } else {
+        None
+    };
     cancelled(cancel)?;
-    let (mut map, notes) = output.ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))??;
+    let (mut map, notes) = if let Some(found) = table {
+        found
+    } else {
+        // Nobody knows how many folders there are, but the files that have
+        // been measured take up about that part of the drive's used space.
+        let used = drive_root(root_text)
+            .and_then(|_| crate::Core::platform::disk_space(root).ok())
+            .map_or(0, |(free, total)| total.saturating_sub(free));
+        watch.begin(used);
+        let mut lanes = Lanes::default();
+        let lane = lanes.drive(root);
+        let output = walk::walk(&mapper, Plan::new(lanes.media), &[lane], cancel, |next| next());
+        cancelled(cancel)?;
+        output.ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))??
+    };
     revalidate_read_directories(&ancestors)?;
     map.bytes = map.folders[0].bytes;
     map.files = map.folders[0].files;
@@ -1240,6 +1379,7 @@ mod tests {
                 .map(|i| BigFile {
                     path: format!(r"C:\Users\test{i}"),
                     bytes: 45,
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()
@@ -1314,6 +1454,23 @@ mod tests {
         let stop = AtomicBool::new(false);
         assert_eq!(direct_files(&t.0, &stop).unwrap(), (vec![], 0));
         assert!(direct_files(&alias.join("sub"), &stop).is_err());
+    }
+
+    #[test]
+    fn the_share_that_is_done_only_grows_and_ends_with_the_scan() {
+        let watch = Watch::default();
+        assert_eq!(watch.share(), Some(0.0));
+        watch.begin(0);
+        assert_eq!(watch.share(), None);
+        watch.begin(400);
+        for (more, share) in [(0, 0.0), (100, 0.25), (200, 0.75), (900, 0.99)] {
+            watch.add(more);
+            assert_eq!(watch.share(), Some(share));
+        }
+        let t = Fixture::new();
+        fs::write(t.0.join("file"), b"abcd").unwrap();
+        scan_watched(&t.0, &AtomicBool::new(false), &watch).unwrap();
+        assert_eq!(watch.share(), Some(1.0));
     }
 
     #[cfg(unix)]

@@ -10,6 +10,8 @@ export global ProgressData {
     in-out property <image> ring;
     in-out property <image> tick;
     in-out property <bool> cleaning;
+    // 0 for a cleanup, 1 for compressing and 2 for undoing that.
+    in-out property <int> task;
     in-out property <bool> complete;
     in-out property <string> cleanup-title;
     in-out property <string> cleanup-note;
@@ -38,7 +40,7 @@ component ProgressEntry inherits Rectangle {
     if !root.item.done : Rectangle {
         x: 12px; width: 11px; height: 11px; border-radius: 6px;
         border-width: 1.5px;
-        border-color: root.item.active ? Ui.teal : (Ui.dark ? Ui.muted : #b8cac8);
+        border-color: root.item.active ? Ui.teal : (Ui.dark ? Ui.muted : #98b2ad);
         if root.item.active : Rectangle {
             width: 5px; height: 5px; border-radius: 3px; background: Ui.teal;
         }
@@ -88,6 +90,8 @@ export component ProgressPage inherits Rectangle {
             height: root.heading-height; width: 100%;
             horizontal-alignment: center;
             text: ProgressData.complete ? ProgressData.completion-title : ProgressData.stopping ? Ui.tr("Stopping…") :
+                  ProgressData.task == 1 ? Ui.tr("Compressing files…") : ProgressData.task == 2 ? Ui.tr("Decompressing files…") :
+                  ProgressData.task == 3 ? Ui.tr("Replacing copies…") :
                   ProgressData.cleaning ? Ui.tr("Cleaning up…") : Ui.tr("Looking around your PC…");
             font-size: root.compact ? 28px : 34px;
             font-weight: 700;
@@ -146,8 +150,9 @@ export component ProgressPage inherits Rectangle {
             width: max(155px, self.preferred-width);
             enabled: !ProgressData.stopping && !ProgressData.saving;
             primary: ProgressData.complete;
-            text: ProgressData.complete ? (ProgressData.cleaning ? Ui.tr("View cleanup results") : Ui.tr("View results")) :
-                  ProgressData.saving ? Ui.tr("Saving report…") : ProgressData.cleaning ? Ui.tr("Stop cleanup") : Ui.tr("Cancel scan");
+            text: ProgressData.complete ? (ProgressData.task == 0 ? Ui.tr("View cleanup results") : Ui.tr("View results")) :
+                  ProgressData.saving ? Ui.tr("Saving report…") : ProgressData.task > 0 ? Ui.tr("Stop") :
+                  ProgressData.cleaning ? Ui.tr("Stop cleanup") : Ui.tr("Cancel scan");
             compact: root.compact;
             clicked => {
                 if ProgressData.complete { ProgressData.view-results(); }

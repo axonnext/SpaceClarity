@@ -4,7 +4,11 @@ use super::{DoneData, MainWindow, SkipRow};
 use crate::Core::localise::diagnostic;
 use crate::{
     Controls::card::{self, Receipt},
-    Core::{engine::SkippedItem, format_bytes, localise::t},
+    Core::{
+        engine::{Change, SkippedItem},
+        format_bytes,
+        localise::t,
+    },
 };
 use slint::{
     ComponentHandle, Image, Model, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer,
@@ -76,6 +80,25 @@ impl DoneState {
         ui.set_heading(r.heading().into());
         ui.set_has_skips(r.skipped > 0);
         ui.set_amount(format_bytes(r.removed_bytes).into());
+        ui.set_recycled_only(r.permanent_files == 0 && r.recycled_files > 0);
+        let repacked = r.repacked.unwrap_or_default();
+        ui.set_task(match r.repacked.map(|done| done.change) {
+            None => 0,
+            Some(Change::Compressed) => 1,
+            Some(Change::Unpacked) => 2,
+            Some(Change::Linked) => 3,
+        });
+        ui.set_space_title(
+            r.drive
+                .map_or_else(
+                    || t("System drive free space"),
+                    |letter| format!("{}   ·   {letter}:", t("Free space")),
+                )
+                .into(),
+        );
+        ui.set_repacked_amount(format_bytes(repacked.bytes).into());
+        ui.set_repacked_files(repacked.files.to_string().into());
+        ui.set_recycled_amount(format_bytes(r.recycled_bytes).into());
         let (before, fraction) = reading(r.before);
         ui.set_before(before);
         ui.set_before_fraction(fraction);

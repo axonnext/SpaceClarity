@@ -507,7 +507,7 @@ impl Preferences {
         Ok(())
     }
 
-    fn change(&mut self, w: &MainWindow, action: &str, value: i32) -> bool {
+    pub(super) fn change(&mut self, w: &MainWindow, action: &str, value: i32) -> bool {
         let stopping_tray = action == "tray" && self.settings.tray && self.startup_available();
         if matches!(action, "startup" | "remove-startup")
             || (stopping_tray
@@ -584,6 +584,13 @@ fn edit(s: &mut Settings, action: &str, value: i32) {
                 s.theme = (*theme).into();
             }
         }
+        "treemap-layout" => {
+            if let Some(layout) = Settings::LAYOUTS.get(value as usize) {
+                s.treemap_layout = (*layout).into();
+            }
+        }
+        "treemap-types" => s.treemap_types = !s.treemap_types,
+        "treemap-folders" => s.treemap_folders = !s.treemap_folders,
         "report-limit" => s.automatic_report_limit = value.clamp(1, 500) as u32,
         "threshold" => s.threshold_gb = value.clamp(1, 500) as u64,
         "interval" if matches!(value, 30 | 60) => s.interval_minutes = value as u32,

@@ -9,6 +9,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0},
+    Globalization::GetCurrencyFormatEx,
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
     System::{
@@ -94,6 +95,54 @@ pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((free, total))
+}
+
+/// Whether files on this drive can have more than one name.
+pub fn hard_links(letter: char) -> bool {
+    use windows_sys::Win32::{
+        Storage::FileSystem::GetVolumeInformationW,
+        System::SystemServices::FILE_SUPPORTS_HARD_LINKS,
+    };
+    let root = [letter as u16, b':'.into(), b'\\'.into(), 0];
+    let mut flags = 0;
+    // SAFETY: the root ends with a zero, and only the flags are asked for.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        )
+    };
+    ok != 0 && flags & FILE_SUPPORTS_HARD_LINKS != 0
+}
+
+/// An amount in the currency of the user's region, as Windows writes it.
+pub fn money(amount: f64) -> String {
+    let plain = format!("{amount:.2}");
+    let value = wide(&plain);
+    let mut text = [0u16; 96];
+    // SAFETY: the value ends with a zero, and the output has the length given.
+    // Without a locale and a format, Windows takes the user's own.
+    let length = unsafe {
+        GetCurrencyFormatEx(
+            null(),
+            0,
+            value.as_ptr(),
+            null(),
+            text.as_mut_ptr(),
+            text.len() as i32,
+        )
+    };
+    match usize::try_from(length) {
+        // The length includes the zero at the end.
+        Ok(length) if length > 1 => String::from_utf16_lossy(&text[..length - 1]),
+        _ => plain,
+    }
 }
 
 fn bin_result(hr: i32) -> io::Result<()> {

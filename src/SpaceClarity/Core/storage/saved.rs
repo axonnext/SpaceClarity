@@ -9,6 +9,9 @@ pub(crate) struct SavedReport {
     pub bytes: u64,
     #[cfg(windows)]
     stamp: Option<Stamp>,
+    // Reports are deleted on Windows only. A test can list some that could be.
+    #[cfg(not(windows))]
+    removable: bool,
 }
 
 impl SavedReport {
@@ -16,7 +19,26 @@ impl SavedReport {
         #[cfg(windows)]
         return self.stamp.is_some();
         #[cfg(not(windows))]
-        false
+        self.removable
+    }
+
+    /// A report for a list on the screen. There is no file behind it.
+    #[cfg(test)]
+    pub(crate) fn listed(name: &str, bytes: u64, removable: bool) -> Self {
+        Self {
+            path: name.into(),
+            bytes,
+            #[cfg(windows)]
+            stamp: removable.then_some(Stamp {
+                volume: 0,
+                index: 0,
+                created: 0,
+                modified: 0,
+                bytes,
+            }),
+            #[cfg(not(windows))]
+            removable,
+        }
     }
 }
 
@@ -91,6 +113,8 @@ fn saved_in(dir: &Path) -> io::Result<Vec<SavedReport>> {
             bytes,
             #[cfg(windows)]
             stamp,
+            #[cfg(not(windows))]
+            removable: false,
         })
     };
     let mut lanes = Lanes::default();

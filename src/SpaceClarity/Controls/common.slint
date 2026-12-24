@@ -1,4 +1,6 @@
-import { Palette } from "std-widgets.slint";
+import {
+    Palette, ComboBox as PlainComboBox, LineEdit as PlainLineEdit, SpinBox as PlainSpinBox, TextEdit as PlainTextEdit
+} from "std-widgets.slint";
 
 export global Ui {
     in-out property <int> revision;
@@ -23,7 +25,12 @@ export global Ui {
     out property <color> ink: dark ? #eaf5f3 : #17383a;
     out property <color> muted: dark ? #aec5c3 : #577171;
     out property <color> teal: dark ? #66e1ca : #08776d;
+    // Rules between parts of a card, and what is left of a bar.
     out property <color> line: dark ? #34484c : #dbe6e3;
+    // Around buttons, cards and fields, and in a greener tone around those
+    // with a green background.
+    out property <color> outline: dark ? #5a7675 : #b0c6c1;
+    out property <color> green-outline: dark ? #4f7a72 : #a5cac1;
     out property <color> bg: dark ? #0e191c : #f5f8f7;
     out property <color> surface: dark ? #19272b : #fff;
     out property <color> soft: dark ? #203f3e : #e7f5f1;
@@ -75,7 +82,72 @@ export component Card inherits Rectangle {
     background: Ui.surface;
     border-radius: 16px;
     border-width: 1px;
-    border-color: Ui.line;
+    border-color: Ui.outline;
+}
+
+// Slint draws the outline of its own controls so faintly that it can hardly be
+// seen on white. This one covers it. A control in use keeps its own mark.
+component FieldOutline inherits Rectangle {
+    in property <length> radius: 4px;
+    // The height of the line at the bottom that marks a field in use.
+    in property <length> mark;
+    x: 0px; y: 0px; width: 100%; height: 100%;
+    Rectangle {
+        y: 0px; height: root.height - root.mark; clip: true;
+        Rectangle {
+            y: 0px; height: root.height;
+            border-radius: root.radius; border-width: 1px; border-color: Ui.outline;
+        }
+    }
+}
+
+export component ComboBox inherits Rectangle {
+    in property <[string]> model <=> plain.model;
+    in-out property <int> current-index <=> plain.current-index;
+    in property <bool> enabled <=> plain.enabled;
+    callback selected <=> plain.selected;
+    accessible-role: none;
+    forward-focus: plain;
+    plain := PlainComboBox { width: 100%; height: 100%; accessible-label: root.accessible-label; }
+    FieldOutline { radius: 3px; visible: !plain.has-focus; }
+}
+
+export component LineEdit inherits Rectangle {
+    in-out property <string> text <=> plain.text;
+    in property <string> placeholder-text <=> plain.placeholder-text;
+    in property <TextHorizontalAlignment> horizontal-alignment <=> plain.horizontal-alignment;
+    in property <bool> enabled <=> plain.enabled;
+    in property <bool> read-only <=> plain.read-only;
+    callback edited <=> plain.edited;
+    accessible-role: none;
+    forward-focus: plain;
+    plain := PlainLineEdit { width: 100%; height: 100%; accessible-label: root.accessible-label; }
+    FieldOutline { mark: plain.has-focus ? 2px : 0px; }
+}
+
+export component SpinBox inherits Rectangle {
+    in-out property <int> value <=> plain.value;
+    in property <int> minimum <=> plain.minimum;
+    in property <int> maximum <=> plain.maximum;
+    in property <bool> enabled <=> plain.enabled;
+    callback edited <=> plain.edited;
+    accessible-role: none;
+    forward-focus: plain;
+    plain := PlainSpinBox { width: 100%; height: 100%; accessible-label: root.accessible-label; }
+    FieldOutline { mark: plain.has-focus ? 2px : 0px; }
+}
+
+export component TextEdit inherits Rectangle {
+    in-out property <string> text <=> plain.text;
+    in property <TextWrap> wrap <=> plain.wrap;
+    in property <length> font-size <=> plain.font-size;
+    in property <bool> read-only <=> plain.read-only;
+    in-out property <length> content-y <=> plain.content-y;
+    accessible-role: none;
+    forward-focus: plain;
+    public function set-selection-offsets(anchor: int, focus: int) { plain.set-selection-offsets(anchor, focus); }
+    plain := PlainTextEdit { width: 100%; height: 100%; accessible-label: root.accessible-label; }
+    FieldOutline { mark: plain.has-focus ? 2px : 0px; }
 }
 
 export component Btn inherits Rectangle {
@@ -104,7 +176,7 @@ export component Btn inherits Rectangle {
     height: compact ? 34px : 44px;
     border-radius: navigation ? 10px : compact ? 8px : 11px;
     border-width: focus.has-focus ? 2px : 1px;
-    border-color: focus.has-focus ? #49b7a5 : navigation && !primary ? (hit.has-hover ? #74b6a9 : Ui.dark ? #365650 : #c9e1db) : primary || danger || flat || selected ? transparent : Ui.line;
+    border-color: focus.has-focus ? #49b7a5 : navigation && !primary ? (hit.has-hover ? #74b6a9 : Ui.green-outline) : primary || danger || flat || selected ? transparent : Ui.outline;
     opacity: enabled ? 1 : 0.48;
     background: !enabled ? base : hit.pressed ? base.darker(0.17) : hit.has-hover ? (Ui.dark && !primary && !danger ? (flat ? Ui.soft : base.brighter(0.18)) : navigation && !primary ? #dbf1eb : flat ? #e2f1ed : base.darker(0.06)) : base;
     animate background { duration: 105ms; }
@@ -139,8 +211,13 @@ export component Btn inherits Rectangle {
 // tab then fits its own label, and what is left is divided among them.
 export component TabRow inherits Rectangle {
     in property <[string]> names;
+    // The number that stands for each tab, where it isn't its position.
+    in property <[int]> values;
     in property <int> current;
     callback pick(int);
+    pure function value(tab: int) -> int {
+        return root.values.length > 0 ? root.values[tab] : tab;
+    }
     private property <length> share: self.width / max(1, names.length);
     labels := VerticalLayout {
         visible: false; width: self.preferred-width;
@@ -151,8 +228,92 @@ export component TabRow inherits Rectangle {
         for name[i] in root.names : Btn {
             height: root.height; horizontal-stretch: 1;
             preferred-width: labels.preferred-width + 6px <= root.share ? root.share : self.label-width + 8px;
-            compact: true; flat: true; selected: root.current == i; text: name;
+            compact: true; flat: true; selected: root.current == root.value(i); text: name;
+            clicked => { root.pick(root.value(i)); }
+        }
+    }
+}
+
+// Two or three ways to use the same page.
+export component Switch inherits Rectangle {
+    in property <[string]> names;
+    in property <int> current;
+    in property <bool> enabled: true;
+    callback pick(int);
+    width: row.preferred-width + 6px; height: 36px;
+    background: Ui.surface; border-radius: 10px; border-width: 1px; border-color: Ui.outline;
+    row := HorizontalLayout {
+        x: 3px; y: 3px; width: self.preferred-width; height: 30px; spacing: 2px;
+        for name[i] in root.names : Btn {
+            height: 30px; compact: true; flat: true; text: name;
+            enabled: root.enabled; selected: root.current == i;
             clicked => { root.pick(i); }
         }
+    }
+}
+
+// A check box that always shows its row's own state, also after a list uses
+// the row again for something else.
+export component Mark inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggle();
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.toggle(); } }
+    forward-focus: keys;
+    Rectangle {
+        width: 19px; height: 19px; border-radius: 5px; opacity: root.enabled ? 1 : 0.45;
+        background: root.checked ? Ui.accent : Ui.surface;
+        border-color: root.checked || hit.has-hover || keys.has-focus ? Ui.teal : Ui.muted;
+        border-width: 1.5px;
+        if root.checked : Image {
+            width: 15px; height: 15px; source: @image-url("done-check.svg"); colorize: white;
+        }
+    }
+    if keys.has-focus : Rectangle {
+        width: 27px; height: 27px; border-radius: 7px;
+        border-width: 1px; border-color: Ui.teal;
+    }
+    hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    keys := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// A check mark with its text beside it, on as many lines as that needs.
+export component MarkRow inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> text;
+    callback toggle();
+    height: max(30px, caption.preferred-height + 8px);
+    hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    Mark {
+        x: -4px; width: 27px; height: parent.height;
+        checked: root.checked; enabled: root.enabled; label: root.text;
+        toggle => { root.toggle(); }
+    }
+    caption := Text {
+        x: 30px; width: parent.width - self.x; height: parent.height;
+        text: root.text; color: root.enabled ? Ui.ink : Ui.muted; font-size: 13px;
+        wrap: word-wrap; vertical-alignment: center;
     }
 }

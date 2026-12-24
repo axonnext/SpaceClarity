@@ -1,0 +1,185 @@
+import { ScrollView } from "std-widgets.slint";
+import { Ui, Btn, Card, FittedText, LabelText, ComboBox, LineEdit } from "../Controls/common.slint";
+
+export struct CostWay { name: string, note: string, cost: string, share: float, lowest: bool }
+export struct CostFolder { path: string, size: string }
+
+export global CostData {
+    // Whether there is a scan of this drive.
+    in-out property <bool> mapped;
+    in-out property <string> invitation;
+    in-out property <[string]> ages;
+    in-out property <int> age: 1;
+    in-out property <[string]> sizes;
+    in-out property <int> size: 1;
+    in-out property <[string]> periods;
+    in-out property <int> period: 2;
+    // The prices as they were typed.
+    in-out property <string> here;
+    in-out property <string> other;
+    in-out property <string> cloud;
+    in-out property <string> heading;
+    in-out property <string> summary;
+    in-out property <[CostWay]> ways;
+    in-out property <[CostFolder]> folders;
+    callback change();
+    callback map-drive();
+}
+
+component Choice inherits Rectangle {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> current;
+    height: 38px;
+    LabelText {
+        x: 0px; width: parent.width - 142px; height: 100%;
+        text: root.label; font-size: 13px; wrap: word-wrap;
+    }
+    ComboBox {
+        x: parent.width - 134px; y: 1px; width: 134px; height: 33px;
+        accessible-label: root.label;
+        model: root.model; current-index <=> root.current;
+        selected(_) => { CostData.change(); }
+    }
+}
+
+component Price inherits Rectangle {
+    in property <string> label;
+    in-out property <string> amount;
+    height: 38px;
+    LabelText {
+        x: 0px; width: parent.width - 100px; height: 100%;
+        text: root.label; font-size: 13px; wrap: word-wrap;
+    }
+    LineEdit {
+        x: parent.width - 92px; width: 92px; height: 32px;
+        accessible-label: root.label; horizontal-alignment: right;
+        text <=> root.amount;
+        edited => { CostData.change(); }
+    }
+}
+
+export component CostControls inherits Card {
+    in property <[string]> drives;
+    in-out property <int> drive;
+    callback choose-drive(int);
+    ScrollView {
+        x: 12px; y: 8px; width: parent.width - 19px; height: parent.height - 16px;
+        horizontal-scrollbar-policy: always-off;
+        content-height: 335px;
+        Rectangle {
+            x: 5px; y: 0px; width: parent.width - 19px; height: 335px;
+            LabelText {
+                x: 0px; y: 5px; width: parent.width - 132px; height: 34px;
+                text: Ui.tr("Drive"); font-weight: 650;
+            }
+            ComboBox {
+                x: parent.width - 114px; y: 5px; width: 114px; height: 33px;
+                accessible-label: Ui.tr("Drive");
+                model: root.drives; current-index <=> root.drive;
+                selected(_) => { root.choose-drive(self.current-index); }
+            }
+            Choice { y: 48px; label: Ui.tr("Not changed for"); model: CostData.ages; current <=> CostData.age; }
+            Choice { y: 89px; label: Ui.tr("Files of at least"); model: CostData.sizes; current <=> CostData.size; }
+            Choice { y: 130px; label: Ui.tr("Compare over"); model: CostData.periods; current <=> CostData.period; }
+            Rectangle { y: 175px; height: 1px; background: Ui.line; }
+            LabelText {
+                x: 0px; y: 184px; width: parent.width; height: 24px;
+                text: Ui.tr("Your prices"); font-weight: 650;
+            }
+            Price { y: 212px; label: Ui.tr("This drive, per TB"); amount <=> CostData.here; }
+            Price { y: 253px; label: Ui.tr("Another drive, per TB"); amount <=> CostData.other; }
+            Price { y: 294px; label: Ui.tr("Cloud storage, per TB each month"); amount <=> CostData.cloud; }
+        }
+    }
+}
+
+component WayRow inherits Rectangle {
+    in property <CostWay> way;
+    height: 78px; border-radius: 10px;
+    background: root.way.lowest ? Ui.soft : transparent;
+    name := LabelText {
+        x: 14px; y: 9px; height: 23px; width: cost.x - self.x - 8px;
+        text: root.way.name; font-size: 15px; font-weight: 650;
+    }
+    cost := LabelText {
+        x: parent.width - self.width - 14px; y: 9px; height: 23px; width: min(self.preferred-width, parent.width / 2);
+        text: root.way.cost; font-size: 18px; font-weight: 700; horizontal-alignment: right;
+        color: root.way.lowest ? Ui.teal : Ui.ink;
+    }
+    LabelText {
+        x: 14px; y: 32px; height: 18px; width: parent.width - 28px;
+        text: root.way.note; font-size: 12px; color: Ui.muted;
+    }
+    Rectangle {
+        x: 14px; y: 56px; width: parent.width - 28px; height: 9px; border-radius: 5px;
+        background: Ui.dark ? Ui.line : #e5edeb;
+        Rectangle {
+            x: 0px; height: 100%; width: parent.width * root.way.share; border-radius: 5px;
+            background: root.way.lowest ? Ui.teal : (Ui.dark ? #729d98 : #97b8b2);
+        }
+    }
+}
+
+export component CostResults inherits Card {
+    if !CostData.mapped : Rectangle {
+        width: min(parent.width - 48px, 460px); height: 120px;
+        Text {
+            x: 0px; y: 0px; width: 100%; height: 66px;
+            text: CostData.invitation; font-size: 15px; color: Ui.muted; wrap: word-wrap;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        Btn {
+            y: 80px; width: self.preferred-width; compact: true; primary: true;
+            text: Ui.tr("Map drive"); clicked => { CostData.map-drive(); }
+        }
+    }
+    if CostData.mapped : Rectangle {
+        LabelText {
+            x: 19px; y: 12px; height: 30px; width: parent.width - 38px;
+            text: CostData.heading; font-size: 19px; font-weight: 650;
+        }
+        FittedText {
+            x: 19px; y: 43px; height: 24px; width: parent.width - 38px;
+            text: CostData.summary; font-size: 13px; ink: Ui.muted;
+        }
+        // In a small window, the folders and then the costs scroll.
+        details := ScrollView {
+            x: 14px; y: 80px; width: parent.width - 21px; height: max(1px, parent.height - 150px);
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: where.y + where.height + CostData.folders.length * 29px + 4px;
+            private property <length> room: self.width - 7px - (self.content-height > self.visible-height ? 9px : 0px);
+            for way[i] in CostData.ways : WayRow {
+                x: 0px; y: i * 86px; width: details.room; way: way;
+            }
+            where := Rectangle {
+                x: 0px; y: CostData.ways.length * 86px + 7px; width: details.room;
+                height: CostData.folders.length > 0 ? 45px : 0px;
+                visible: self.height > 0px;
+                Rectangle { y: 0px; height: 1px; background: Ui.line; }
+                LabelText {
+                    x: 5px; y: 12px; height: 24px; width: parent.width - 10px;
+                    text: Ui.tr("Where they are"); font-weight: 650;
+                }
+            }
+            for folder[i] in CostData.folders : Rectangle {
+                x: 5px; y: where.y + where.height + i * 29px; width: details.room - 10px; height: 29px;
+                LabelText { x: 0px; width: parent.width - 96px; height: 100%; text: folder.path; font-size: 13px; }
+                LabelText {
+                    x: parent.width - 90px; width: 90px; height: 100%;
+                    text: folder.size; font-size: 13px; font-weight: 600; horizontal-alignment: right;
+                }
+            }
+        }
+        Rectangle {
+            x: 14px; y: parent.height - 61px; height: 48px; width: parent.width - 28px;
+            border-radius: 9px; background: Ui.soft;
+            LabelText {
+                x: 12px; width: parent.width - 24px; height: 100%;
+                text: Ui.tr("This only compares costs. No files are moved.");
+                font-size: 13px; wrap: word-wrap; color: Ui.teal;
+            }
+        }
+    }
+}

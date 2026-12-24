@@ -1,6 +1,9 @@
 //! Read-only Windows inventory. Directory records are fetched from the
 //! verified handle so changes to a parent path cannot redirect enumeration.
-use super::{Access, DirGuard, Entry, Gap, MapEntry, cloud_placeholder, invalid_directory};
+use super::{
+    Access, DirGuard, Entry, Gap, MapEntry, cloud_placeholder, invalid_directory,
+    nature::{self, Nature, local_cloud, nature},
+};
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
@@ -20,8 +23,27 @@ use windows_sys::Win32::{
     System::SystemServices::{
         IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_MASK,
         IO_REPARSE_TAG_FILE_PLACEHOLDER, IO_REPARSE_TAG_ONEDRIVE, IO_REPARSE_TAG_STORAGE_SYNC,
+        IO_REPARSE_TAG_WOF,
     },
 };
+
+// The numbers in `nature` are the ones that Windows uses.
+const _: () = assert!(
+    nature::DIRECTORY == FILE_ATTRIBUTE_DIRECTORY
+        && nature::DEVICE == FILE_ATTRIBUTE_DEVICE
+        && nature::REPARSE_POINT == FILE_ATTRIBUTE_REPARSE_POINT
+        && nature::OFFLINE == FILE_ATTRIBUTE_OFFLINE
+        && nature::RECALL_ON_OPEN == FILE_ATTRIBUTE_RECALL_ON_OPEN
+        && nature::UNPINNED == FILE_ATTRIBUTE_UNPINNED
+        && nature::RECALL_ON_DATA_ACCESS == FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        && nature::APP_LINK == IO_REPARSE_TAG_APPEXECLINK
+        && nature::CLOUD == IO_REPARSE_TAG_CLOUD
+        && nature::CLOUD_MASK == IO_REPARSE_TAG_CLOUD_MASK
+        && nature::PLACEHOLDER == IO_REPARSE_TAG_FILE_PLACEHOLDER
+        && nature::STORAGE_SYNC == IO_REPARSE_TAG_STORAGE_SYNC
+        && nature::ONEDRIVE == IO_REPARSE_TAG_ONEDRIVE
+        && nature::PACKED == IO_REPARSE_TAG_WOF
+);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) struct Identity {
@@ -73,16 +95,6 @@ pub(super) fn open(path: &Path, mode: Access) -> io::Result<(File, Identity)> {
         verify_read_path(&file, path)?;
     }
     Ok((file, id))
-}
-
-// Only standard Cloud Files tags without offline/recall flags may be
-// enumerated. A pin request alone does not establish local availability.
-fn local_cloud(attrs: u32, tag: u32) -> bool {
-    attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-        == FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
-        && attrs & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_UNPINNED) == 0
-        && !cloud_placeholder(attrs)
-        && tag & !IO_REPARSE_TAG_CLOUD_MASK == IO_REPARSE_TAG_CLOUD
 }
 
 fn checked_cloud_tag(file: &File, attrs: u32) -> io::Result<u32> {
@@ -377,55 +389,30 @@ fn strict_entry(entry: MapEntry) -> Entry {
 // Only directory records feed this classifier. Never open the leaf, resolve
 // its target, or ask a sync provider to fetch its content to measure its size.
 fn classify(path: PathBuf, volume: u32, info: &FILE_ID_BOTH_DIR_INFO) -> MapEntry {
-    let attrs = info.FileAttributes;
-    if attrs & FILE_ATTRIBUTE_DEVICE != 0 {
-        return MapEntry::Unavailable(path, Gap::Device);
-    }
     // MS-FSCC FileIdBothDirectoryInformation and MS-FSA specify that EaSize
     // holds the reparse tag only when FILE_ATTRIBUTE_REPARSE_POINT is set.
-    // The name-surrogate bit covers junctions, mount points and symlinks.
-    const NAME_SURROGATE: u32 = 0x2000_0000;
-    let tag = if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        info.EaSize
-    } else {
-        0
-    };
-    if tag & NAME_SURROGATE != 0 || tag == IO_REPARSE_TAG_APPEXECLINK {
-        return MapEntry::Reference(path);
-    }
-    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        // The shared cursor filtered all reparse points before this classifier.
+    let nature = nature(info.FileAttributes, info.EaSize);
+    match nature {
+        Nature::Link => return MapEntry::Reference(path),
+        Nature::Gap(gap) => return MapEntry::Unavailable(path, gap),
         // The map will check both the directory ID and live tag on its handle.
-        if local_cloud(attrs, tag) {
+        Nature::Folder => {
             return MapEntry::Normal(Entry::Directory(path, Some(info.FileId as u64)));
         }
-        if cloud_placeholder(attrs)
-            || tag & !IO_REPARSE_TAG_CLOUD_MASK == IO_REPARSE_TAG_CLOUD
-            || matches!(
-                tag,
-                IO_REPARSE_TAG_FILE_PLACEHOLDER
-                    | IO_REPARSE_TAG_ONEDRIVE
-                    | IO_REPARSE_TAG_STORAGE_SYNC
-            )
-        {
-            return MapEntry::Unavailable(path, Gap::Cloud);
-        }
-        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return MapEntry::Unavailable(path, Gap::Other);
-        }
-        return MapEntry::Normal(Entry::Directory(path, Some(info.FileId as u64)));
+        Nature::File | Nature::Metadata => (),
     }
     let Ok(bytes) = u64::try_from(info.EndOfFile) else {
         return MapEntry::Unavailable(path, Gap::Unreadable);
     };
-    if special(attrs) {
-        return MapEntry::Metadata(path, bytes);
+    let changed = info.LastWriteTime as u64;
+    if nature == Nature::Metadata {
+        return MapEntry::Metadata(path, bytes, changed);
     }
     MapEntry::Normal(Entry::File(
         path,
         bytes,
         (u64::from(volume), info.FileId as u64),
-        info.LastWriteTime as u64,
+        changed,
     ))
 }
 
@@ -576,7 +563,10 @@ mod tests {
             (FILE_ATTRIBUTE_RECALL_ON_OPEN, 0),
             (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, 0),
         ] {
-            assert!(matches!(mapped(attrs, tag, 73), MapEntry::Metadata(_, 73)));
+            assert!(matches!(
+                mapped(attrs, tag, 73),
+                MapEntry::Metadata(_, 73, _)
+            ));
             assert!(matches!(
                 strict_entry(mapped(attrs, tag, 73)),
                 Entry::Skipped

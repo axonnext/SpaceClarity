@@ -390,12 +390,57 @@ fn removal_indices(index: i32, batch: bool, marks: &ModelRc<bool>) -> Vec<usize>
     }
 }
 
-fn clear_marks(data: &ReportsData, rows: usize) {
+fn clear_marks(data: &ReportsData, history: &[storage::SavedReport]) {
     data.set_confirm_marked(false);
     data.set_removal_index(-1);
-    data.set_marked(ModelRc::new(VecModel::from(vec![false; rows])));
-    data.set_marked_names(Default::default());
-    data.set_marked_size(Default::default());
+    data.set_marked(ModelRc::new(VecModel::from(vec![false; history.len()])));
+    show_marks(data, history);
+}
+
+/// Marks every report that can be deleted. The others have no check box.
+fn mark_all(marks: &ModelRc<bool>, removable: impl Iterator<Item = bool>) {
+    for (row, removable) in removable.enumerate() {
+        if removable && marks.row_data(row) == Some(false) {
+            marks.set_row_data(row, true);
+        }
+    }
+}
+
+/// Whether some report that can be deleted isn't marked.
+fn unmarked(marks: &ModelRc<bool>, mut removable: impl Iterator<Item = bool>) -> bool {
+    marks
+        .iter()
+        .any(|marked| removable.next() == Some(true) && !marked)
+}
+
+/// Says how many reports are marked, which ones they are and how much space
+/// they take up.
+fn show_marks(data: &ReportsData, history: &[storage::SavedReport]) {
+    let marks = data.get_marked();
+    let mut names = Vec::new();
+    let mut bytes = 0u128;
+    for i in removal_indices(-1, true, &marks) {
+        let entry = &history[i];
+        bytes += u128::from(entry.bytes);
+        names.push(saved_label(entry));
+    }
+    data.set_marked_size(if names.is_empty() {
+        Default::default()
+    } else {
+        table::total_bytes(bytes).into()
+    });
+    data.set_marked_names(ModelRc::new(VecModel::from(names)));
+    data.set_unmarked(unmarked(&marks, history.iter().map(|e| e.removable())));
+}
+
+/// The list is open, and no report is being deleted or waits for a
+/// confirmation.
+fn marking(data: &ReportsData, history: &[storage::SavedReport]) -> bool {
+    data.get_show_history()
+        && !data.get_working()
+        && !data.get_confirm_marked()
+        && data.get_removal_index() == -1
+        && data.get_marked().row_count() == history.len()
 }
 
 fn saved_label(entry: &storage::SavedReport) -> SharedString {
@@ -465,7 +510,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
         let Some(w) = weak.upgrade() else { return };
         let data = w.global::<ReportsData>();
         if !data.get_working() && !data.get_show_history() && !data.get_show_details() {
-            clear_marks(&data, viewer.borrow().history.len());
+            clear_marks(&data, &viewer.borrow().history);
             data.set_show_history(true);
         }
     });
@@ -474,35 +519,28 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
     data.on_toggle_report(move |index| {
         let Some(w) = weak.upgrade() else { return };
         let data = w.global::<ReportsData>();
-        let viewer = viewer.borrow();
-        if !data.get_show_history()
-            || data.get_working()
-            || data.get_confirm_marked()
-            || data.get_removal_index() != -1
-            || !viewer
-                .history
-                .get(index as usize)
-                .is_some_and(storage::SavedReport::removable)
-        {
+        let history = &viewer.borrow().history;
+        let entry = history.get(index as usize);
+        if !marking(&data, history) || !entry.is_some_and(storage::SavedReport::removable) {
             return;
         }
         let marks = data.get_marked();
-        if marks.row_count() != viewer.history.len() {
-            return;
-        }
         let Some(marked) = marks.row_data(index as usize) else {
             return;
         };
         marks.set_row_data(index as usize, !marked);
-        let mut names = Vec::new();
-        let mut bytes = 0u128;
-        for i in removal_indices(-1, true, &marks) {
-            let entry = &viewer.history[i];
-            bytes += u128::from(entry.bytes);
-            names.push(saved_label(entry));
+        show_marks(&data, history);
+    });
+    let weak = w.as_weak();
+    let viewer = state.clone();
+    data.on_mark_all_reports(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let data = w.global::<ReportsData>();
+        let history = &viewer.borrow().history;
+        if marking(&data, history) {
+            mark_all(&data.get_marked(), history.iter().map(|e| e.removable()));
+            show_marks(&data, history);
         }
-        data.set_marked_names(ModelRc::new(VecModel::from(names)));
-        data.set_marked_size(table::total_bytes(bytes).into());
     });
     let weak = w.as_weak();
     let viewer = state.clone();
@@ -619,7 +657,7 @@ fn bind_dialogs(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
             entries.push(entry.clone());
         }
         data.set_show_history(false);
-        clear_marks(&data, viewer.history.len());
+        clear_marks(&data, &viewer.history);
         viewer.start(&w, Request::Remove, move || {
             let mut result = work::Removal::default();
             for entry in entries {
@@ -716,6 +754,27 @@ mod tests {
         marks.set_row_data(2, false);
         assert_eq!(removal_indices(-1, true, &marks), vec![0, 4]);
         assert!(removal_indices(-1, true, &ModelRc::default()).is_empty());
+    }
+
+    #[test]
+    fn select_all_marks_exactly_the_reports_that_can_be_deleted() {
+        let removable = [true, false, true, true, false];
+        let marks = ModelRc::new(VecModel::from(vec![false, false, true, false, false]));
+        assert!(unmarked(&marks, removable.into_iter()));
+        mark_all(&marks, removable.into_iter());
+        assert_eq!(removal_indices(-1, true, &marks), vec![0, 2, 3]);
+        assert!(!unmarked(&marks, removable.into_iter()));
+        // A second click changes nothing, and one report can be left out again.
+        mark_all(&marks, removable.into_iter());
+        assert_eq!(removal_indices(-1, true, &marks), vec![0, 2, 3]);
+        marks.set_row_data(2, false);
+        assert!(unmarked(&marks, removable.into_iter()));
+        // Without a report that can be deleted there is nothing to select.
+        let marks = ModelRc::new(VecModel::from(vec![false; 2]));
+        assert!(!unmarked(&marks, [false; 2].into_iter()));
+        mark_all(&marks, [false; 2].into_iter());
+        assert!(removal_indices(-1, true, &marks).is_empty());
+        assert!(!unmarked(&ModelRc::default(), std::iter::empty()));
     }
 
     #[test]

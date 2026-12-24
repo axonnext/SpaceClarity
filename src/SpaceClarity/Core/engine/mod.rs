@@ -1,6 +1,9 @@
 //! The only path from a disk scan to a destructive operation.
 //! Saved scan reports contain summaries and cannot construct a live review.
+pub(crate) mod compact;
+pub(crate) mod duplicates;
 pub(crate) mod fs_guard;
+mod listing;
 mod measure;
 pub mod progress;
 mod recycling;
@@ -222,6 +225,37 @@ pub struct Outcome {
     pub skipped: u64,
     pub skips: Vec<SkippedItem>,
     pub messages: Vec<String>,
+    pub repacked: Option<Repacked>,
+}
+
+/// What was done with files that are all still there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Change {
+    /// Windows stores them in less space.
+    #[default]
+    Compressed,
+    /// It stores them as before again.
+    Unpacked,
+    /// Copies became other names for one file.
+    Linked,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repacked {
+    pub change: Change,
+    pub files: u64,
+    /// The space that this freed, or took up again.
+    pub bytes: u64,
+}
+
+impl Repacked {
+    pub(crate) fn none(change: Change) -> Self {
+        Self {
+            change,
+            files: 0,
+            bytes: 0,
+        }
+    }
 }
 
 impl Outcome {

@@ -645,6 +645,67 @@ pub(crate) fn diagnostic(error: impl std::fmt::Display) -> String {
     let message = error.to_string();
     catalogue().diagnostic(&message, ACTIVE.read().unwrap().index)
 }
+/// The order of two names in a list, by the rules of the language shown.
+pub(crate) fn compare(a: &str, b: &str) -> std::cmp::Ordering {
+    let packs = &catalogue().packs;
+    let code = packs[ACTIVE.read().unwrap().index].code.replace('_', "-");
+    alphabetical(a, b, &code)
+}
+
+#[cfg(windows)]
+fn alphabetical(a: &str, b: &str, language: &str) -> std::cmp::Ordering {
+    use windows_sys::Win32::Globalization::{CompareStringEx, LINGUISTIC_IGNORECASE};
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (first, second) = (wide(a), wide(b));
+    // Windows has no rules for a language it doesn't know. The empty name
+    // stands for the ones that apply everywhere.
+    [language, ""]
+        .into_iter()
+        .find_map(|language| {
+            // SAFETY: Every string ends with a zero, which a length of -1 asks for.
+            let order = unsafe {
+                CompareStringEx(
+                    wide(language).as_ptr(),
+                    LINGUISTIC_IGNORECASE,
+                    first.as_ptr(),
+                    -1,
+                    second.as_ptr(),
+                    -1,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            // 1, 2 and 3 are less, equal and greater. 0 is an error.
+            (order > 0).then(|| order.cmp(&2))
+        })
+        .unwrap_or_else(|| a.cmp(b))
+}
+
+/// Without Windows' rules, letters come in the order of the plain ones.
+#[cfg(not(windows))]
+fn alphabetical(a: &str, b: &str, _: &str) -> std::cmp::Ordering {
+    let plain = |text: &str| -> String {
+        text.to_lowercase()
+            .chars()
+            .map(|letter| match letter {
+                'à'..='å' | 'ā' | 'ă' | 'ą' | 'ạ'..='ặ' => 'a',
+                'ç' | 'ć'..='č' => 'c',
+                'ď' | 'đ' => 'd',
+                'è'..='ë' | 'ē'..='ě' | 'ẹ'..='ệ' => 'e',
+                'ì'..='ï' | 'ĩ'..='ı' | 'ỉ'..='ị' => 'i',
+                'ñ' | 'ń'..='ň' => 'n',
+                'ò'..='ö' | 'ø' | 'ō'..='ő' | 'ơ' | 'ọ'..='ợ' => 'o',
+                'ù'..='ü' | 'ũ'..='ų' | 'ư' | 'ụ'..='ự' => 'u',
+                'ý' | 'ÿ' | 'ỳ'..='ỹ' => 'y',
+                'ё' => 'е',
+                other => other,
+            })
+            .collect()
+    };
+    plain(a).cmp(&plain(b)).then_with(|| a.cmp(b))
+}
+
 /// A number and its noun as one phrase, so each language can word every
 /// number correctly: `one` is the whole phrase for exactly one, such as
 /// "1 file", and `many` the template for any other number, such as "{} files".
@@ -732,6 +793,39 @@ mod tests {
     }
     fn auto(tag: &str) -> usize {
         catalogue().select("auto", || tag.into()).index
+    }
+    #[test]
+    fn names_are_sorted_by_their_letters_and_not_by_accents_or_case() {
+        for (language, sorted) in [
+            (
+                "fr-CA",
+                [
+                    "activité",
+                    "Applis",
+                    "Doublons",
+                    "Évolution",
+                    "Installations",
+                ],
+            ),
+            (
+                "ru",
+                [
+                    "Активность",
+                    "Дубликаты",
+                    "История",
+                    "Приложения",
+                    "Симулятор",
+                ],
+            ),
+            // The rules that apply everywhere stand in for a language that
+            // Windows doesn't know.
+            ("none", ["a", "B", "c", "É", "f"]),
+        ] {
+            let mut names = sorted;
+            names.reverse();
+            names.sort_by(|a, b| alphabetical(a, b, language));
+            assert_eq!(names, sorted, "{language}");
+        }
     }
     #[test]
     fn title_case_is_for_display_only() {
@@ -871,11 +965,14 @@ mod tests {
             assert_eq!(c.translate(key, fr), french);
             assert_eq!(c.translate(key, ru), russian);
         }
-        // Every phrase for one names its number, and every template has a place for it.
+        // Every phrase for one names its number, and has places only for the
+        // other things that its key names.
+        let places = |text: &str| text.matches("{}").count();
         for &(key, _) in KEYS {
             if key.starts_with("1 ") {
                 for pack in &c.packs {
-                    assert!(pack.words.get(key).is_some_and(|text| text.contains('1') && !text.contains("{}")), "{key}");
+                    let text = pack.words.get(key).unwrap();
+                    assert!(text.contains('1') && places(text) == places(key), "{key}");
                 }
             }
         }

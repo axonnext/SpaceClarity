@@ -405,6 +405,7 @@ mod tests {
             .map(|i| BigFile {
                 path: format!("C:\\Données\\{i} [一].txt"),
                 bytes: i as u64,
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         let bytes = files.iter().map(|f| f.bytes).sum();

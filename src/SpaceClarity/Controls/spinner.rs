@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use slint::Image;
 
+/// What the drawing inside the ring stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drawing {
+    Scan,
+    Clean,
+    Pack,
+}
+
 // Only the arc changes at runtime. Paint into a fixed-size pixel buffer
 // without passing any generated strings to the renderer.
-pub(crate) fn ring(cleaning: bool, fraction: Option<f32>, elapsed: f32, dark: bool) -> Image {
+pub(crate) fn ring(drawing: Drawing, fraction: Option<f32>, elapsed: f32, dark: bool) -> Image {
+    use Drawing::*;
     use slint::{Rgba8Pixel, SharedPixelBuffer};
     use std::f32::consts::TAU;
-    let base = match (cleaning, dark) {
-        (true, true) => include_bytes!(concat!(env!("OUT_DIR"), "/clean-dark.rgba")),
-        (false, true) => include_bytes!(concat!(env!("OUT_DIR"), "/scan-dark.rgba")),
-        (true, false) => include_bytes!(concat!(env!("OUT_DIR"), "/clean.rgba")),
-        (false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/scan.rgba")),
+    let base = match (drawing, dark) {
+        (Scan, true) => include_bytes!(concat!(env!("OUT_DIR"), "/scan-dark.rgba")),
+        (Clean, true) => include_bytes!(concat!(env!("OUT_DIR"), "/clean-dark.rgba")),
+        (Pack, true) => include_bytes!(concat!(env!("OUT_DIR"), "/pack-dark.rgba")),
+        (Scan, false) => include_bytes!(concat!(env!("OUT_DIR"), "/scan.rgba")),
+        (Clean, false) => include_bytes!(concat!(env!("OUT_DIR"), "/clean.rgba")),
+        (Pack, false) => include_bytes!(concat!(env!("OUT_DIR"), "/pack.rgba")),
     };
     let arc = if dark {
         [102.0, 225.0, 202.0, 255.0]

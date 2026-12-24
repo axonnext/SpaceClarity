@@ -1,0 +1,293 @@
+import { Ui, Btn, LabelText } from "../Controls/common.slint";
+
+// A file, or a folder that is too small to show its files, and where it lies.
+export struct MapBlock {
+    shown: bool, folder: bool, title: string, detail: string, amount: string,
+    x: length, y: length, width: length, height: length, tint: color,
+}
+export struct BlockKind { title: string, tint: color }
+// The name of a file type or of a folder, and where that lies.
+export struct BlockLabel { title: string, x: length, y: length, width: length, height: length }
+
+export global BlockData {
+    in-out property <image> picture;
+    in-out property <[BlockKind]> kinds;
+    // Empty unless they are to be named.
+    in-out property <[BlockLabel]> types;
+    in-out property <[BlockLabel]> folders;
+    // The file that is selected in the list beside the picture.
+    in-out property <MapBlock> marked;
+    // Whether a smaller folder than this one has that file in it.
+    in-out property <bool> closer;
+    callback zoom(int);
+    // How the blocks are shown: rows, squarified, Hilbert or Moore.
+    in-out property <int> layout;
+    in-out property <bool> show-types;
+    in-out property <bool> show-folders;
+    callback change(string, int);
+    in-out property <int> revision;
+    callback arrange(length, length, float);
+    // The number is the picture's revision, so that a new one is looked at.
+    pure callback at(int, length, length) -> MapBlock;
+    callback choose(length, length);
+}
+
+// What the pointer is on. It stays beside the pointer and inside the picture.
+component BlockTip inherits Rectangle {
+    in property <MapBlock> block;
+    preferred-width: 24px + max(title.preferred-width + 17px, max(amount.preferred-width, place.preferred-width));
+    height: 70px;
+    background: Ui.surface; border-radius: 9px; border-width: 1px;
+    border-color: Ui.outline;
+    if !root.block.folder : Rectangle {
+        x: 12px; y: 13px; width: 11px; height: 11px; border-radius: 4px;
+        background: root.block.tint;
+    }
+    if root.block.folder : Image {
+        x: 10px; y: 11px; width: 15px; height: 15px;
+        source: @image-url("../Controls/map-folder.svg");
+    }
+    title := LabelText {
+        x: 29px; y: 8px; width: parent.width - self.x - 11px; height: 21px;
+        text: root.block.title; font-weight: 700;
+    }
+    amount := LabelText {
+        x: 12px; y: 28px; width: parent.width - 23px; height: 18px;
+        text: root.block.amount; font-size: 13px;
+    }
+    place := LabelText {
+        x: 12px; y: 45px; width: parent.width - 23px; height: 18px;
+        text: root.block.detail; font-size: 12px; color: Ui.muted;
+    }
+}
+
+// One of several choices, or something to turn on or off.
+component Choice inherits Rectangle {
+    in property <string> label;
+    in property <bool> chosen;
+    // Only one of these can be chosen.
+    in property <bool> single;
+    callback pick();
+    height: 30px;
+    forward-focus: keys;
+    border-radius: 7px;
+    background: hit.has-hover ? Ui.bg : transparent;
+    border-width: keys.has-focus ? 1px : 0px; border-color: Ui.teal;
+    if root.single : Rectangle {
+        x: 8px; width: 18px; height: 18px; border-radius: 9px;
+        background: Ui.surface;
+        border-width: root.chosen ? 5.5px : 1.5px;
+        border-color: root.chosen ? Ui.accent : hit.has-hover ? Ui.teal : Ui.muted;
+    }
+    if !root.single : Rectangle {
+        x: 8px; width: 18px; height: 18px; border-radius: 5px;
+        background: root.chosen ? Ui.accent : Ui.surface;
+        border-width: 1.5px;
+        border-color: root.chosen || hit.has-hover ? Ui.teal : Ui.muted;
+        if root.chosen : Image {
+            width: 14px; height: 14px; source: @image-url("../Controls/done-check.svg"); colorize: white;
+        }
+    }
+    name := LabelText {
+        x: 36px; width: parent.width - self.x - 6px; height: 100%;
+        text: root.label;
+    }
+    out property <length> needed: 36px + name.preferred-width + 14px;
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.pick();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component OneOf inherits Choice {
+    single: true;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: self.chosen;
+    accessible-label: self.label;
+    accessible-action-default => { self.pick(); }
+}
+
+component OnOff inherits Choice {
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: self.chosen;
+    accessible-label: self.label;
+    accessible-action-default => { self.pick(); }
+}
+
+// The button for the layouts and labels, and what it opens.
+export component BlockMenu inherits Rectangle {
+    in property <bool> enabled: true;
+    preferred-width: button.preferred-width;
+    height: 34px;
+    button := Btn {
+        width: 100%; compact: true; enabled: root.enabled;
+        text: Ui.tr("View"); selected: menu.is-open;
+        clicked => { menu.show(); }
+    }
+    menu := PopupWindow {
+        private property <length> needed: max(max(rows.needed, squares.needed), max(max(hilbert.needed, moore.needed), max(types.needed, folders.needed)));
+        x: root.width - self.width; y: root.height + 4px;
+        width: max(178px, self.needed + 16px); height: 268px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Ui.surface; border-radius: 12px;
+            border-width: 1px; border-color: Ui.outline;
+            LabelText { x: 16px; y: 9px; height: 22px; width: parent.width - 32px; text: Ui.tr("Layout"); font-weight: 650; }
+            rows := OneOf {
+                x: 8px; y: 34px; width: parent.width - 16px;
+                label: Ui.tr("Rows"); chosen: BlockData.layout == 0;
+                pick => { BlockData.change("treemap-layout", 0); }
+            }
+            squares := OneOf {
+                x: 8px; y: 64px; width: parent.width - 16px;
+                label: Ui.tr("Squarified"); chosen: BlockData.layout == 1;
+                pick => { BlockData.change("treemap-layout", 1); }
+            }
+            hilbert := OneOf {
+                x: 8px; y: 94px; width: parent.width - 16px;
+                label: Ui.tr("Hilbert"); chosen: BlockData.layout == 2;
+                pick => { BlockData.change("treemap-layout", 2); }
+            }
+            moore := OneOf {
+                x: 8px; y: 124px; width: parent.width - 16px;
+                label: Ui.tr("Moore"); chosen: BlockData.layout == 3;
+                pick => { BlockData.change("treemap-layout", 3); }
+            }
+            Rectangle { x: 16px; y: 161px; width: parent.width - 32px; height: 1px; background: Ui.line; }
+            LabelText { x: 16px; y: 168px; height: 22px; width: parent.width - 32px; text: Ui.tr("Labels"); font-weight: 650; }
+            types := OnOff {
+                x: 8px; y: 193px; width: parent.width - 16px;
+                label: Ui.tr("File types"); chosen: BlockData.show-types;
+                pick => { BlockData.change("treemap-types", 0); }
+            }
+            folders := OnOff {
+                x: 8px; y: 223px; width: parent.width - 16px;
+                label: Ui.tr("Folders"); chosen: BlockData.show-folders;
+                pick => { BlockData.change("treemap-folders", 0); }
+            }
+        }
+    }
+}
+
+// Closer to the selected file, one folder back, or back to the whole drive.
+component Zoom inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback pick();
+    width: 34px; height: 34px;
+    Btn {
+        width: 100%; compact: true; enabled: root.enabled;
+        accessible-label: root.label;
+        clicked => { root.pick(); }
+    }
+    Image {
+        width: 18px; height: 18px; source: root.icon; colorize: Ui.ink;
+        opacity: root.enabled ? 1 : 0.4;
+    }
+}
+
+export component BlockZoom inherits HorizontalLayout {
+    in property <bool> enabled: true;
+    in property <bool> whole;
+    height: 34px; spacing: 5px;
+    Zoom {
+        icon: @image-url("../Controls/zoom-in.svg"); label: Ui.tr("Zoom in");
+        enabled: root.enabled && BlockData.closer;
+        pick => { BlockData.zoom(1); }
+    }
+    Zoom {
+        icon: @image-url("../Controls/zoom-out.svg"); label: Ui.tr("Zoom out");
+        enabled: root.enabled && !root.whole;
+        pick => { BlockData.zoom(-1); }
+    }
+    Zoom {
+        icon: @image-url("../Controls/zoom-reset.svg"); label: Ui.tr("Reset zoom");
+        enabled: root.enabled && !root.whole;
+        pick => { BlockData.zoom(0); }
+    }
+}
+
+export component Blocks inherits Rectangle {
+    in property <bool> enabled: true;
+    private property <float> density: 1px / 1phx;
+    private property <length> room: self.height - 25px;
+    function arrange() {
+        BlockData.arrange(self.width, root.room, root.density);
+    }
+    init => { root.arrange(); }
+    changed width => { root.arrange(); }
+    changed room => { root.arrange(); }
+    changed density => { root.arrange(); }
+    accessible-role: image;
+    accessible-label: Ui.tr("Treemap");
+    private property <MapBlock> pointed: BlockData.at(BlockData.revision,
+        hit.has-hover && root.enabled ? hit.mouse-x : -1px, hit.mouse-y);
+    hit := TouchArea {
+        x: 0px; y: 0px; width: 100%; height: root.room; enabled: root.enabled;
+        mouse-cursor: root.pointed.shown ? pointer : default;
+        clicked => { BlockData.choose(self.mouse-x, self.mouse-y); }
+    }
+    Image {
+        x: 0px; y: 0px;
+        width: self.source.width * 1phx; height: self.source.height * 1phx;
+        source: BlockData.picture;
+    }
+    for folder in BlockData.folders : LabelText {
+        x: folder.x + 5px; y: folder.y; width: folder.width - 9px; height: 18px;
+        text: folder.title; font-size: 12px; font-weight: 600;
+    }
+    // White letters with a dark edge can be read on every colour.
+    for type in BlockData.types : Rectangle {
+        x: type.x; y: type.y; width: type.width; height: type.height;
+        visible: letters.preferred-width <= self.width - 5px;
+        Text {
+            x: letters.x + 1px; y: letters.y + 1px;
+            text: type.title; font-size: 12px; font-weight: 700; color: #000000b8;
+        }
+        letters := Text {
+            text: type.title; font-size: 12px; font-weight: 700; color: white;
+        }
+    }
+    if BlockData.marked.shown : Rectangle {
+        x: BlockData.marked.x - 1px; y: BlockData.marked.y - 1px;
+        width: max(5px, BlockData.marked.width + 2px); height: max(5px, BlockData.marked.height + 2px);
+        border-width: 2px; border-color: white;
+    }
+    // Only the kinds that have room on the line are named.
+    HorizontalLayout {
+        x: 1px; y: root.height - 18px; width: root.width - 2px; height: 18px;
+        spacing: 15px; alignment: start;
+        for kind in BlockData.kinds : Rectangle {
+            width: caption.preferred-width + 17px;
+            visible: self.x + self.width <= root.width - 2px;
+            Rectangle {
+                x: 0px; y: 4px; width: 11px; height: 11px; border-radius: 4px;
+                background: kind.tint;
+            }
+            caption := LabelText {
+                x: 17px; width: self.preferred-width; height: 100%;
+                text: kind.title; font-size: 12px; color: Ui.muted;
+            }
+        }
+    }
+    if root.pointed.shown : BlockTip {
+        private property <length> below: hit.mouse-y + 20px;
+        block: root.pointed;
+        width: min(self.preferred-width, root.width);
+        x: clamp(hit.mouse-x + 12px, 0px, root.width - self.width);
+        y: self.below + self.height <= root.height ? self.below : max(0px, hit.mouse-y - self.height - 9px);
+    }
+}

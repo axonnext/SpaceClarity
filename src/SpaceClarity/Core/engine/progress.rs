@@ -60,6 +60,8 @@ pub struct Status {
     pub bytes: u64,
     pub inspected: u64,
     pub ready: bool,
+    /// The units are bytes, not items.
+    pub sized: bool,
     pub saving: bool,
     pub readonly_leftovers: bool,
     pub excluded_drives: std::collections::BTreeSet<char>,
@@ -120,6 +122,12 @@ impl Progress {
         self.current_bytes.store(0, Ordering::Relaxed);
         self.finished.store(0, Ordering::Relaxed);
         state.ready = true;
+    }
+
+    /// Count bytes, for work that takes longer the larger a file is.
+    pub fn prepare_bytes(&self, name: &str, locations: usize, bytes: u64) {
+        self.prepare((0..locations).map(|index| (name, if index == 0 { bytes } else { 0 })));
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).sized = true;
     }
 
     pub fn fail(&self, message: &'static str) {

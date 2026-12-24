@@ -195,6 +195,10 @@ pub struct Settings {
     pub snooze_until: u64,
     pub language: String,
     pub theme: String,
+    /// How the treemap in Disk Atlas is drawn, and what is named in it.
+    pub treemap_layout: String,
+    pub treemap_types: bool,
+    pub treemap_folders: bool,
     pub lifetime_bytes: u64,
 }
 
@@ -218,12 +222,18 @@ impl Default for Settings {
             snooze_until: 0,
             language: "auto".into(),
             theme: "light".into(),
+            treemap_layout: Self::LAYOUTS[0].into(),
+            treemap_types: false,
+            treemap_folders: false,
             lifetime_bytes: 0,
         }
     }
 }
 
 impl Settings {
+    /// The layouts of the treemap, in the order that they are listed.
+    pub(crate) const LAYOUTS: [&str; 4] = ["rows", "squarified", "hilbert", "moore"];
+
     fn validate(&self) -> io::Result<()> {
         version(self.schema)?;
         if !(1..=500).contains(&self.automatic_report_limit) {
@@ -231,6 +241,9 @@ impl Settings {
         }
         if !matches!(self.theme.as_str(), "light" | "dark") {
             return Err(invalid("expected a light or dark theme"));
+        }
+        if !Self::LAYOUTS.contains(&self.treemap_layout.as_str()) {
+            return Err(invalid("expected a known treemap layout"));
         }
         if !matches!(self.interval_minutes, 30 | 60) || !(1..=500).contains(&self.threshold_gb) {
             return Err(invalid(
@@ -768,6 +781,9 @@ fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
         snooze_until: _,
         language: _,
         theme: _,
+        treemap_layout: _,
+        treemap_types: _,
+        treemap_folders: _,
         lifetime_bytes: _,
     } = &base;
     let mut merged = recovered;
@@ -794,7 +810,10 @@ fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
         next_weekly_retry,
         snooze_until,
         language,
-        theme
+        theme,
+        treemap_layout,
+        treemap_types,
+        treemap_folders
     );
     merged.lifetime_bytes = merged.lifetime_bytes.saturating_add(
         provisional
@@ -1798,6 +1817,7 @@ mod tests {
                 map.largest.push(crate::Core::spacemap::BigFile {
                     path: format!(r"C:\file {}", next(1 << 30)),
                     bytes: next(1 << 40),
+                    ..Default::default()
                 });
             }
             Report::new(&[], Some(map))

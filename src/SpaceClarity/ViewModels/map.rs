@@ -1,17 +1,30 @@
 //! Drive exploration. The only paths eligible for scanning come from the drive
 //! chooser. A report can populate the lists but cannot grant shell access.
 mod chart;
+mod find;
+mod layout;
+mod legend;
+mod owners;
+pub(super) mod tree;
+mod types;
 
-use super::{MainWindow, MapData, MapDetail, MapDrive, MapFile, MapFolder, ReportsData};
+use super::{BlockData, MainWindow, MapData, MapDetail, MapDrive, MapFile, MapFolder, ReportsData};
 use crate::Core::localise::diagnostic;
 use crate::Core::{
+    costs::Files,
     format_bytes,
-    localise::{file_count, t},
+    localise::{compare, count, file_count, t},
     platform,
-    spacemap::{self, BigFile, MapNote, SpaceMap},
+    spacemap::{
+        self, BigFile, MapNote, SpaceMap,
+        kinds::{FileTypes, Kind, kind_of},
+    },
     storage::{self, Report},
     threads as workers,
 };
+use find::{Filter, Hit, Pick};
+use legend::Legend;
+use owners::Owners;
 use slint::{ComponentHandle, Model, ModelRc, ModelTracker, SharedString, VecModel};
 use std::{
     borrow::Cow,
@@ -25,7 +38,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
+use types::TypeList;
 
 /// Files matched with their folders by one thread at a time.
 const BATCH: usize = 4096;
@@ -35,9 +50,43 @@ struct Listing {
     task: JoinHandle<io::Result<(Vec<BigFile>, u64)>>,
 }
 
+/// The smallest sizes that a search can ask for.
+const SIZES: [u64; 6] = [0, 1 << 20, 10 << 20, 100 << 20, 1 << 30, 10 << 30];
+
+/// What the list of files is wanted for.
+enum Wanted {
+    /// A kind of file or an extension. The number is that of the extension,
+    /// or -1.
+    Type(String, i32),
+    Search,
+}
+
+/// Files being picked from the map for the list. Dropping this stops it.
+struct Picking {
+    wanted: Wanted,
+    started: Instant,
+    stop: Arc<AtomicBool>,
+    task: Option<JoinHandle<Option<Vec<Hit>>>>,
+}
+
+impl Drop for Picking {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How the current folder is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Folders,
+    Types,
+    Blocks,
+}
+
 struct Scan {
     root: PathBuf,
     stop: Arc<AtomicBool>,
+    watch: Arc<spacemap::Watch>,
     task: JoinHandle<io::Result<IndexedMap>>,
 }
 
@@ -77,7 +126,22 @@ pub(super) struct MapState {
     report: Option<Arc<Report>>,
     saved: bool,
     current: usize,
-    index: FolderIndex,
+    index: Arc<FolderIndex>,
+    view: View,
+    /// The kind of file whose extensions are shown.
+    kind: Option<Kind>,
+    /// The sums of the folder on display, until another one is opened.
+    tally: Option<(usize, Rc<types::Tally>)>,
+    /// The blocks on display, and the room that the page has for them.
+    tree: Option<tree::Tree>,
+    canvas: tree::Canvas,
+    look: tree::Look,
+    picking: Option<Picking>,
+    searching: bool,
+    /// Whose files these are, once a search has asked for that.
+    owners: Option<Arc<Owners>>,
+    /// The kinds of file as the search lists them.
+    kinds: Vec<Kind>,
     notes: Rc<Vec<MapNote>>,
     scan: Option<Scan>,
     indexing: Option<Indexing>,
@@ -85,11 +149,15 @@ pub(super) struct MapState {
     // reports drops this handle, so a late result cannot replace a newer view.
     listing: Option<Listing>,
     direct: Option<FileList>,
+    /// The colours that the list of files shares with the view beside it.
+    legend: Legend,
     writer: Option<JoinHandle<io::Result<storage::ReportWrite>>>,
+    /// The simulator compares what the files of a scanned drive cost.
+    scans: super::costs::Scans,
 }
 
 impl MapState {
-    pub(super) fn new(demo: bool) -> Self {
+    pub(super) fn new(demo: bool, scans: super::costs::Scans, look: tree::Look) -> Self {
         let (default_drive, drives) = if demo {
             (
                 PathBuf::from(r"C:\"),
@@ -105,13 +173,25 @@ impl MapState {
             report: None,
             saved: false,
             current: 0,
-            index: FolderIndex::default(),
+            index: Arc::default(),
+            view: View::Folders,
+            kind: None,
+            tally: None,
+            tree: None,
+            canvas: Default::default(),
+            look,
+            picking: None,
+            searching: false,
+            owners: None,
+            kinds: Vec::new(),
             notes: Rc::default(),
             scan: None,
             indexing: None,
             listing: None,
             direct: None,
+            legend: Legend::default(),
             writer: None,
+            scans,
         }
     }
 
@@ -143,7 +223,7 @@ impl MapState {
 
     pub(super) fn demo_map(&mut self, w: &MainWindow) {
         if self.demo {
-            self.install(w, IndexedMap::new(crate::Core::demo::map()), false);
+            self.install(w, IndexedMap::new(example()), false);
         }
     }
 
@@ -152,7 +232,7 @@ impl MapState {
         if !self.demo {
             return;
         }
-        let mut map = crate::Core::demo::map();
+        let mut map = example();
         map.skipped = 2;
         map.coverage.denied = 1;
         map.coverage.busy = 1;
@@ -204,9 +284,13 @@ impl MapState {
         self.report = None;
         self.notes = Rc::default();
         self.biggest(w);
-        self.index = FolderIndex::default();
+        self.index = Arc::default();
         self.current = 0;
+        self.kind = None;
+        self.tally = None;
+        self.legend = Legend::default();
         self.saved = false;
+        self.close_blocks(w);
         let ui = w.global::<MapData>();
         ui.set_files(Default::default());
         ui.set_folders(Default::default());
@@ -226,6 +310,7 @@ impl MapState {
         ui.set_location(Default::default());
         ui.set_folder_size(Default::default());
         ui.set_details(Default::default());
+        ui.set_total(Default::default());
         self.toolbar(w);
     }
 
@@ -253,7 +338,15 @@ impl MapState {
     }
 
     fn install(&mut self, w: &MainWindow, indexed: IndexedMap, saved: bool) {
-        let IndexedMap { map, index, notes } = indexed;
+        let IndexedMap {
+            map,
+            index,
+            notes,
+            files,
+        } = indexed;
+        if !saved && let Some(letter) = drive_letter(&map.root) {
+            self.scans.borrow_mut().insert(letter, Rc::new(files));
+        }
         self.install_report(
             w,
             Arc::new(Report::new(&[], Some(map))),
@@ -273,7 +366,12 @@ impl MapState {
     ) {
         self.notes = Rc::new(notes);
         self.current = index.root;
-        self.index = index;
+        self.index = Arc::new(index);
+        self.kind = None;
+        self.tally = None;
+        self.picking = None;
+        self.searching = false;
+        self.owners = None;
         self.report = Some(report);
         self.saved = saved;
         let ui = w.global::<MapData>();
@@ -330,7 +428,8 @@ impl MapState {
         w.global::<MapData>().set_show_coverage(false);
         w.set_notice(SharedString::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let watch = Arc::new(spacemap::Watch::default());
+        let (flag, seen) = (stop.clone(), watch.clone());
         let drive = root.clone();
         let demo = self.demo;
         match thread::Builder::new()
@@ -338,22 +437,46 @@ impl MapState {
             .spawn(move || {
                 let (map, notes) = if demo {
                     (
-                        crate::Core::demo::map_for(&drive)
+                        crate::Core::demo::atlas(&drive)
                             .ok_or_else(|| io::Error::other("Demo drive unavailable"))?,
                         Vec::new(),
                     )
                 } else {
-                    spacemap::scan_detailed(&drive, &flag)?
+                    spacemap::scan_watched(&drive, &flag, &seen)?
                 };
                 if flag.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 Ok(IndexedMap::with_notes(map, notes))
             }) {
-            Ok(task) => self.scan = Some(Scan { root, task, stop }),
+            Ok(task) => {
+                self.scan = Some(Scan {
+                    root,
+                    stop,
+                    watch,
+                    task,
+                });
+                self.progress(w);
+            }
             Err(e) => w.set_notice(diagnostic(e).into()),
         }
         self.toolbar(w);
+    }
+
+    /// Another page asks for a scan of this drive.
+    pub(super) fn scan_drive(&mut self, w: &MainWindow, letter: char) {
+        let drive = |path: &PathBuf| drive_letter(&path.to_string_lossy()) == Some(letter);
+        if let Some(index) = self.drives.iter().position(drive) {
+            self.start(w, index);
+        }
+    }
+
+    /// The bar fills up while a drive is being scanned.
+    fn progress(&self, w: &MainWindow) {
+        if let Some(scan) = &self.scan {
+            let share = scan.watch.share().unwrap_or(-1.);
+            w.global::<MapData>().set_share(share);
+        }
     }
 
     pub(super) fn tick(
@@ -371,6 +494,7 @@ impl MapState {
                 .unwrap_or_else(|_| Err(io::Error::other("File listing stopped")));
             self.display_direct(w, result);
         }
+        self.show_picked(w);
         if self.indexing.as_ref().is_some_and(|i| i.task.is_finished())
             && let Some(Indexing { report, task }) = self.indexing.take()
         {
@@ -390,6 +514,7 @@ impl MapState {
             }
             self.toolbar(w);
         }
+        self.progress(w);
         if !self.scan.as_ref().is_some_and(|s| s.task.is_finished()) {
             return;
         }
@@ -442,8 +567,68 @@ impl MapState {
         }
         ui.set_coverage_rows(ModelRc::new(VecModel::from(counts)));
         self.filter_notes(w, ui.get_note_filter());
-        self.biggest(w);
-        self.show_folder(w);
+        if self.searching {
+            self.name_search(w);
+            self.search(w);
+        } else {
+            self.biggest(w);
+        }
+        self.show(w);
+    }
+
+    /// Show the current folder in the chosen way.
+    fn show(&mut self, w: &MainWindow) {
+        w.global::<MapData>().set_view(self.view as i32);
+        if self.view != View::Blocks {
+            self.close_blocks(w);
+        }
+        match self.view {
+            View::Folders => self.show_folder(w),
+            View::Types => self.show_types(w),
+            View::Blocks => {
+                self.legend = Legend::Kinds;
+                self.show_blocks(w);
+            }
+        }
+        // The same files, in the colours of what is now beside them.
+        if let Some(list) = self.direct.clone().or_else(|| self.all_files()) {
+            self.list_files(w, list);
+        }
+    }
+
+    /// Every file on the map, largest first.
+    fn all_files(&self) -> Option<FileList> {
+        let report = self.report.clone()?;
+        Some(FileList::new(report, self.index.max_file))
+    }
+
+    fn list_files(&self, w: &MainWindow, mut list: FileList) {
+        list.legend = self.legend.clone();
+        w.global::<MapData>().set_files(ModelRc::new(list));
+    }
+
+    fn set_view(&mut self, w: &MainWindow, view: i32) {
+        let view = match view {
+            0 => View::Folders,
+            1 => View::Types,
+            2 => View::Blocks,
+            _ => return,
+        };
+        if self.scan.is_some() || self.report.is_none() || self.view == view {
+            return;
+        }
+        self.view = view;
+        self.kind = None;
+        self.keep_or_reset(w);
+        self.show(w);
+    }
+
+    /// What a search found stays while the map is explored. Any other list
+    /// belongs to the folder it was opened in.
+    fn keep_or_reset(&mut self, w: &MainWindow) {
+        if !self.searching {
+            self.biggest(w);
+        }
     }
 
     fn filter_notes(&self, w: &MainWindow, filter: i32) {
@@ -552,21 +737,329 @@ impl MapState {
         );
     }
 
-    fn show_folder(&self, w: &MainWindow) {
-        let Some(report) = self.report.as_ref() else {
+    /// The current folder's path, or the name of the drive.
+    fn place(&self) -> String {
+        let Some(map) = self.map() else {
+            return String::new();
+        };
+        let folder = self.index.path(map, self.current);
+        if self.current == self.index.root && !self.saved {
+            drive_name(folder, self.demo)
+        } else {
+            folder.to_owned()
+        }
+    }
+
+    /// The size and the number of files of the current folder.
+    fn totals_here(&self, map: &SpaceMap) -> (u64, u64) {
+        map.folders
+            .get(self.current)
+            .map_or((map.bytes, map.files), |row| (row.bytes, row.files))
+    }
+
+    fn tally_here(&mut self, map: &SpaceMap) -> Rc<types::Tally> {
+        if let Some((folder, tally)) = &self.tally
+            && *folder == self.current
+        {
+            return tally.clone();
+        }
+        let tally = Rc::new(types::tally(map, &self.index, self.current));
+        self.tally = Some((self.current, tally.clone()));
+        tally
+    }
+
+    fn show_types(&mut self, w: &MainWindow) {
+        let Some(report) = self.report.clone() else {
             return;
         };
-        let Some(map) = self.map() else { return };
+        let Some(map) = report.space_map.as_ref() else {
+            return;
+        };
+        let tally = self.tally_here(map);
+        let (bytes, files) = self.totals_here(map);
+        let list = match self.kind {
+            Some(kind) => TypeList::extensions(&self.index.types, &tally, kind),
+            None => TypeList::kinds(&self.index.types, &tally, bytes),
+        };
+        self.legend = match self.kind {
+            Some(kind) => Legend::Extensions(kind, list.names(&self.index.types)),
+            None => Legend::Kinds,
+        };
         let ui = w.global::<MapData>();
-        let view = FolderList::new(report.clone(), &self.index, self.current);
-        let folder = self.index.path(map, self.current);
+        let at_root = self.current == self.index.root && self.kind.is_none();
+        ui.set_at_root(at_root);
+        ui.set_location(
+            match self.kind {
+                Some(kind) => format!("{}   ·   {}", t(kind.label()), self.place()),
+                None => self.place(),
+            }
+            .into(),
+        );
+        ui.set_has_usage(at_root && map.used_bytes.is_some());
+        ui.set_folder_size(format_bytes(chart::Shares::scale(&list)).into());
+        ui.set_details(
+            file_count(match self.kind {
+                Some(kind) => self
+                    .index
+                    .types
+                    .types()
+                    .iter()
+                    .zip(tally.iter())
+                    .filter(|((other, _), _)| *other == kind)
+                    .map(|(_, &(_, files))| files)
+                    .sum(),
+                None => files,
+            })
+            .into(),
+        );
+        ui.set_total(Default::default());
+        let slices = chart::slices(&list);
+        ui.set_ring(chart::render(&slices));
+        ui.set_slices(ModelRc::new(VecModel::from(slices)));
+        ui.set_folders(ModelRc::new(list));
+    }
+
+    /// Open a kind of file, or list the files with one extension.
+    fn open_type(&mut self, w: &MainWindow, entry: i32) {
+        let Ok(place) = usize::try_from(entry) else {
+            return;
+        };
+        let ui = w.global::<MapData>();
+        let (heading, pick) = if self.kind.is_some() {
+            let Some((_, name)) = self.index.types.types().get(place) else {
+                return;
+            };
+            (types::extension_label(name), Pick::Type(place))
+        } else {
+            let Some(&kind) = Kind::ALL.get(place) else {
+                return;
+            };
+            self.kind = Some(kind);
+            self.show(w);
+            (t(kind.label()), Pick::Kind(kind))
+        };
+        let entry = if matches!(pick, Pick::Type(_)) {
+            entry
+        } else {
+            -1
+        };
+        ui.set_type_chosen(entry);
+        let filter = Filter {
+            pick,
+            ..Default::default()
+        };
+        self.pick(w, Wanted::Type(heading, entry), self.current, filter);
+    }
+
+    pub(super) fn open_search(&mut self, w: &MainWindow, open: bool) {
+        if self.scan.is_some() || self.report.is_none() || self.searching == open {
+            return;
+        }
+        if !open {
+            return self.biggest(w);
+        }
+        self.reset_files(w, true);
+        self.searching = true;
+        let ui = w.global::<MapData>();
+        ui.set_search_text(Default::default());
+        ui.set_search_owner(Default::default());
+        ui.set_search_type(0);
+        ui.set_search_least(0);
+        ui.set_search_most(0);
+        ui.set_owned(!self.saved);
+        self.name_search(w);
+        ui.set_searching(true);
+        self.search(w);
+    }
+
+    /// The choices of a search, in the language shown.
+    fn name_search(&mut self, w: &MainWindow) {
+        let ui = w.global::<MapData>();
+        let chosen = usize::try_from(ui.get_search_type() - 2)
+            .ok()
+            .and_then(|index| self.kinds.get(index).copied());
+        self.kinds = Kind::ALL.to_vec();
+        self.kinds.sort_by(|&a, &b| {
+            // What is left over comes last.
+            (a == Kind::Other)
+                .cmp(&(b == Kind::Other))
+                .then_with(|| compare(&t(a.label()), &t(b.label())))
+        });
+        let names: Vec<SharedString> = ["Type", "Folders"]
+            .into_iter()
+            .chain(self.kinds.iter().map(|kind| kind.label()))
+            .map(|name| t(name).into())
+            .collect();
+        ui.set_search_types(ModelRc::new(VecModel::from(names)));
+        if let Some(place) = chosen.and_then(|kind| self.kinds.iter().position(|&k| k == kind)) {
+            ui.set_search_type(place as i32 + 2);
+        }
+        let sizes = |any: &str, sign: &str| {
+            let sizes = SIZES.iter().map(|&size| match size {
+                0 => t(any).into(),
+                _ => format!("{sign} {}", format_bytes(size).replace(".0", "")).into(),
+            });
+            ModelRc::new(VecModel::from(sizes.collect::<Vec<SharedString>>()))
+        };
+        ui.set_search_leasts(sizes("Smallest size", "≥"));
+        ui.set_search_mosts(sizes("Largest size", "≤"));
+    }
+
+    /// Look through the whole map, whichever folder is open.
+    fn search(&mut self, w: &MainWindow) {
+        if !self.searching {
+            return;
+        }
+        let ui = w.global::<MapData>();
+        let choice = |number: i32| usize::try_from(number).unwrap_or(0);
+        let pick = match choice(ui.get_search_type()) {
+            0 => Pick::Any,
+            1 => Pick::Folders,
+            kind => self
+                .kinds
+                .get(kind - 2)
+                .map_or(Pick::Any, |&kind| Pick::Kind(kind)),
+        };
+        let size = |number: i32| SIZES.get(choice(number)).copied().unwrap_or(0);
+        let filter = Filter {
+            text: ui.get_search_text().into(),
+            regex: ui.get_search_regex(),
+            least: size(ui.get_search_least()),
+            most: Some(size(ui.get_search_most()))
+                .filter(|&most| most > 0)
+                .unwrap_or(u64::MAX),
+            // A saved map can be another computer's.
+            owner: if self.saved {
+                String::new()
+            } else {
+                ui.get_search_owner().into()
+            },
+            pick,
+        };
+        if !filter.valid() {
+            // The list stays as it is until the expression is complete.
+            self.picking = None;
+            ui.set_file_status(t("This isn’t a valid regular expression.").into());
+            return;
+        }
+        if !filter.owner.trim().is_empty() && self.owners.is_none() {
+            self.owners = self.map().map(|map| Arc::new(Owners::new(map, self.demo)));
+        }
+        self.pick(w, Wanted::Search, self.index.root, filter);
+    }
+
+    /// A folder that was found opens in the map. The search stays.
+    fn choose_file(&mut self, w: &MainWindow, row: i32) {
+        w.global::<MapData>().set_selected_file(row);
+        let folder = self
+            .direct
+            .as_ref()
+            .and_then(|list| list.folder(usize::try_from(row).ok()?));
+        if let Some(folder) = folder.filter(|_| self.scan.is_none()) {
+            self.current = folder;
+            self.kind = None;
+            self.show(w);
+        }
+        self.mark(w);
+    }
+
+    /// Pick files off the UI thread. The list stays as it is until then.
+    fn pick(&mut self, w: &MainWindow, wanted: Wanted, folder: usize, filter: Filter) {
+        let Some(report) = self.report.clone() else {
+            return;
+        };
+        let (index, owners) = (self.index.clone(), self.owners.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        self.picking = None;
+        let started = thread::Builder::new()
+            .name("map-search".into())
+            .spawn(move || {
+                let map = report.space_map.as_ref()?;
+                find::find(map, &index, owners.as_deref(), folder, &filter, &flag)
+            });
+        match started {
+            Ok(task) => {
+                self.picking = Some(Picking {
+                    wanted,
+                    started: Instant::now(),
+                    stop,
+                    task: Some(task),
+                })
+            }
+            Err(e) => w.set_notice(diagnostic(e).into()),
+        }
+    }
+
+    fn show_picked(&mut self, w: &MainWindow) {
+        let Some(picking) = &self.picking else { return };
+        if !picking.task.as_ref().is_some_and(|task| task.is_finished()) {
+            // Looking up the owners of many files takes a while.
+            if picking.started.elapsed() > Duration::from_millis(400) {
+                w.global::<MapData>()
+                    .set_file_details(t("Looking for files…").into());
+            }
+            return;
+        }
+        let (Some(mut picking), Some(report)) = (self.picking.take(), self.report.clone()) else {
+            return;
+        };
+        let found = match picking.task.take().map(JoinHandle::join) {
+            Some(Ok(Some(found))) => found,
+            Some(Err(_)) => return worker_error(w),
+            _ => return,
+        };
+        let Some(map) = report.space_map.as_ref() else {
+            return;
+        };
+        let ui = w.global::<MapData>();
+        match &picking.wanted {
+            Wanted::Type(heading, entry) => {
+                self.reset_files(w, true);
+                ui.set_type_chosen(*entry);
+                ui.set_file_heading(heading.as_str().into());
+            }
+            Wanted::Search => self.clear_files(w, true),
+        }
+        let (mut folders, mut files, mut bytes) = (0u128, 0u64, 0u64);
+        for hit in &found {
+            match hit {
+                Hit::Folder(_) => folders += 1,
+                Hit::File(row) => {
+                    files += 1;
+                    bytes = bytes.saturating_add(map.largest[*row as usize].bytes);
+                }
+            }
+        }
+        let mut details = Vec::new();
+        if folders > 0 {
+            details.push(count(folders, "1 folder", "{} folders"));
+        }
+        if files > 0 || folders == 0 {
+            details.push(file_count(files));
+        }
+        // A file can be inside a folder on the list, so their sizes don't add up.
+        if folders == 0 {
+            details.push(format_bytes(bytes));
+        }
+        ui.set_file_details(details.join("   ·   ").into());
+        if map.partial_index() {
+            ui.set_file_status(map.report_summary().into());
+        } else if found.is_empty() {
+            ui.set_file_status(t("No matching entries").into());
+        }
+        let list = FileList::found(report, found);
+        self.direct = Some(list.clone());
+        self.list_files(w, list);
+        self.mark(w);
+    }
+
+    /// What the page says about the current folder, however it is shown.
+    fn show_totals(&self, w: &MainWindow, map: &SpaceMap, view: &FolderList) {
+        let ui = w.global::<MapData>();
         let at_root = self.current == self.index.root;
         ui.set_at_root(at_root);
-        ui.set_location(if at_root && !self.saved {
-            drive_name(folder, self.demo).into()
-        } else {
-            folder.into()
-        });
+        ui.set_location(self.place().into());
         ui.set_has_usage(at_root && map.used_bytes.is_some());
         ui.set_used_size(format_bytes(map.used_bytes.unwrap_or(0)).into());
         ui.set_mapped_size(format_bytes(view.total).into());
@@ -579,10 +1072,23 @@ impl MapState {
         ui.set_mapped_share((view.total as f64 / denom) as f32);
         ui.set_folder_size(format_bytes(view.total.max(view.scale)).into());
         ui.set_details(file_count(view.files).into());
+        ui.set_total(Default::default());
+    }
+
+    fn show_folder(&mut self, w: &MainWindow) {
+        let Some(report) = self.report.as_ref() else {
+            return;
+        };
+        let Some(map) = self.map() else { return };
+        let ui = w.global::<MapData>();
+        let view = FolderList::new(report.clone(), &self.index, self.current);
+        self.show_totals(w, map, &view);
         let slices = chart::slices(&view);
         ui.set_ring(chart::render(&slices));
         ui.set_slices(ModelRc::new(VecModel::from(slices)));
-        ui.set_folders(ModelRc::new(view));
+        let view = Rc::new(view);
+        ui.set_folders(view.clone().into());
+        self.legend = Legend::Folders(view);
     }
 
     fn browse(&mut self, w: &MainWindow, item: i32) {
@@ -625,23 +1131,42 @@ impl MapState {
             }
             return;
         }
+        if self.view == View::Types {
+            if item >= 0 {
+                return self.open_type(w, item);
+            }
+            if self.kind.take().is_some() {
+                self.keep_or_reset(w);
+                return self.show(w);
+            }
+        }
         let Some(target) = self.index.navigate(self.current, item) else {
             return;
         };
         self.current = target;
-        self.biggest(w);
-        self.show_folder(w);
+        self.keep_or_reset(w);
+        self.show(w);
     }
 
+    /// Empty the list for something else than a search.
     fn reset_files(&mut self, w: &MainWindow, direct: bool) {
+        self.searching = false;
+        w.global::<MapData>().set_searching(false);
+        self.clear_files(w, direct);
+    }
+
+    fn clear_files(&mut self, w: &MainWindow, direct: bool) {
         if let Some(task) = self.listing.take() {
             task.stop.store(true, Ordering::Relaxed);
         }
+        self.picking = None;
         self.direct = direct.then(|| FileList::direct(Arc::default()));
         let ui = w.global::<MapData>();
         ui.set_direct(direct);
         ui.set_system(false);
         ui.set_usage(false);
+        ui.set_file_heading(Default::default());
+        ui.set_type_chosen(-1);
         ui.set_selected_file(0);
         ui.set_files(Default::default());
         ui.set_file_status(Default::default());
@@ -651,18 +1176,16 @@ impl MapState {
 
     fn biggest(&mut self, w: &MainWindow) {
         self.reset_files(w, false);
-        if let Some(report) = &self.report {
+        if let Some(list) = self.all_files() {
             let ui = w.global::<MapData>();
-            ui.set_files(ModelRc::new(FileList::new(
-                report.clone(),
-                self.index.max_file,
-            )));
+            self.list_files(w, list);
             if self.saved
                 && let Some(map) = self.map().filter(|m| m.partial_index())
             {
                 ui.set_file_status(map.report_summary().into());
             }
         }
+        self.mark(w);
     }
 
     fn open_direct(&mut self, w: &MainWindow) {
@@ -697,10 +1220,11 @@ impl MapState {
             let count = files.len();
             let list = FileList::recorded(report.clone(), files);
             self.direct = Some(list.clone());
-            ui.set_files(ModelRc::new(list));
+            self.list_files(w, list);
             if map.truncated || count as u64 != view.direct_files || count == 0 {
                 ui.set_file_status(format!("{} {}", t("File names recorded"), count).into());
             }
+            self.mark(w);
             return;
         }
         let path = PathBuf::from(folder);
@@ -725,6 +1249,21 @@ impl MapState {
     fn display_direct(&mut self, w: &MainWindow, result: io::Result<(Vec<BigFile>, u64)>) {
         let ui = w.global::<MapData>();
         let Ok((files, skipped)) = result else {
+            // The drive's own table also has the files of folders that Windows
+            // doesn't open for anyone, so the map can know what is in them.
+            if let Some(report) = self.report.clone()
+                && let Some(map) = report.space_map.as_ref()
+                && let split = self.current == self.index.root
+                && !map.system_files.is_empty()
+                && let files = recorded_files(map, &self.index, self.current, split)
+                && !files.is_empty()
+            {
+                ui.set_file_status(Default::default());
+                let list = FileList::recorded(report.clone(), files);
+                self.direct = Some(list.clone());
+                self.list_files(w, list);
+                return self.mark(w);
+            }
             ui.set_file_status(t("Could not read this folder. Select it again to retry.").into());
             return;
         };
@@ -748,21 +1287,27 @@ impl MapState {
         });
         let list = FileList::direct(Arc::new(files));
         self.direct = Some(list.clone());
-        ui.set_files(ModelRc::new(list));
+        self.list_files(w, list);
+        self.mark(w);
     }
 
     fn path_action(&self, w: &MainWindow, file: bool, item: i32, open: bool) {
         let Some(map) = self.map() else { return };
+        // A folder in the list opens itself. A file opens where it is.
+        let mut inside = !file;
         let path: &str = if file {
             let row = item as usize;
-            let Some(f) = self
-                .direct
-                .as_ref()
-                .map_or_else(|| map.largest.get(row), |list| list.file(row))
-            else {
+            let Some((path, _)) = self.direct.as_ref().map_or_else(
+                || map.largest.get(row).map(|f| (f.path.as_str(), f.bytes)),
+                |list| list.entry(row),
+            ) else {
                 return;
             };
-            &f.path
+            inside = self
+                .direct
+                .as_ref()
+                .is_some_and(|list| list.folder(row).is_some());
+            path
         } else if item < 0 {
             self.index.path(map, self.current)
         } else {
@@ -774,7 +1319,7 @@ impl MapState {
         if !open {
             w.invoke_copy_text(path.into());
         } else if self.live() {
-            let dir = if file { parent_of(path) } else { Some(path) };
+            let dir = if inside { Some(path) } else { parent_of(path) };
             if let Some(dir) = dir
                 && let Err(e) = platform::open_folder(Path::new(dir))
             {
@@ -782,6 +1327,11 @@ impl MapState {
             }
         }
     }
+}
+
+/// The demo's system drive, with every file named.
+fn example() -> SpaceMap {
+    crate::Core::demo::atlas(Path::new("C:")).expect("the demo has a drive C")
 }
 
 fn worker_error(w: &MainWindow) {
@@ -975,6 +1525,7 @@ struct IndexedMap {
     map: SpaceMap,
     index: FolderIndex,
     notes: Vec<MapNote>,
+    files: Files,
 }
 
 impl IndexedMap {
@@ -983,7 +1534,13 @@ impl IndexedMap {
     }
     fn with_notes(map: SpaceMap, notes: Vec<MapNote>) -> Self {
         let index = FolderIndex::new(&map);
-        Self { map, index, notes }
+        let files = Files::new(&map);
+        Self {
+            map,
+            index,
+            notes,
+            files,
+        }
     }
 }
 
@@ -999,6 +1556,7 @@ struct FolderIndex {
     /// searches every recorded file.
     files: Vec<usize>,
     starts: Vec<usize>,
+    types: FileTypes,
 }
 
 // CLI maps may have a trailing separator on the root; older reports can
@@ -1112,7 +1670,19 @@ impl FolderIndex {
             children,
             files,
             starts,
+            types: FileTypes::new(map),
         }
+    }
+
+    /// This folder and all folders inside it.
+    fn within(&self, folder: usize) -> Vec<usize> {
+        let mut found = vec![folder];
+        let mut next = 0;
+        while let Some(&folder) = found.get(next) {
+            found.extend(self.children.get(folder).into_iter().flatten());
+            next += 1;
+        }
+        found
     }
 
     /// The recorded files directly in a folder, largest first.
@@ -1121,6 +1691,14 @@ impl FolderIndex {
             Some(&[start, end]) => &self.files[start..end],
             _ => &[],
         }
+    }
+
+    /// The folder that a file is directly in.
+    fn folder_of(&self, file: usize) -> Option<usize> {
+        let at = self.files.iter().position(|&other| other == file)?;
+        self.starts
+            .partition_point(|&start| start <= at)
+            .checked_sub(1)
     }
 
     fn path<'a>(&self, map: &'a SpaceMap, current: usize) -> &'a str {
@@ -1194,40 +1772,76 @@ enum FileSource {
     Scan(Arc<Report>),
     Recorded(Arc<Report>, Arc<Vec<usize>>),
     Direct(Arc<Vec<BigFile>>),
+    Found(Arc<Report>, Arc<Vec<Hit>>),
 }
 #[derive(Clone)]
-struct FileList(FileSource, u64);
+struct FileList {
+    source: FileSource,
+    /// The size that fills a whole bar.
+    max: u64,
+    legend: Legend,
+}
 impl FileList {
+    fn of(source: FileSource, max: u64) -> Self {
+        Self {
+            source,
+            max: max.max(1),
+            legend: Legend::default(),
+        }
+    }
     fn new(report: Arc<Report>, max: u64) -> Self {
-        Self(FileSource::Scan(report), max.max(1))
+        Self::of(FileSource::Scan(report), max)
     }
     fn direct(files: Arc<Vec<BigFile>>) -> Self {
-        let max = files.first().map_or(1, |f| f.bytes.max(1));
-        Self(FileSource::Direct(files), max)
+        let max = files.first().map_or(1, |f| f.bytes);
+        Self::of(FileSource::Direct(files), max)
     }
     fn recorded(report: Arc<Report>, indices: Vec<usize>) -> Self {
         let max = indices
             .first()
             .and_then(|&i| report.space_map.as_ref()?.largest.get(i))
-            .map_or(1, |f| f.bytes.max(1));
-        Self(FileSource::Recorded(report, Arc::new(indices)), max)
+            .map_or(1, |f| f.bytes);
+        Self::of(FileSource::Recorded(report, Arc::new(indices)), max)
     }
-    fn file(&self, row: usize) -> Option<&BigFile> {
-        match &self.0 {
+    fn found(report: Arc<Report>, hits: Vec<Hit>) -> Self {
+        let max = hits
+            .first()
+            .and_then(|hit| hit.of(report.space_map.as_ref()?))
+            .map_or(1, |(_, bytes)| bytes);
+        Self::of(FileSource::Found(report, Arc::new(hits)), max)
+    }
+    /// The path and size in a row.
+    fn entry(&self, row: usize) -> Option<(&str, u64)> {
+        let file = match &self.source {
             FileSource::Scan(report) => report.space_map.as_ref()?.largest.get(row),
             FileSource::Recorded(report, indices) => {
                 report.space_map.as_ref()?.largest.get(*indices.get(row)?)
             }
             FileSource::Direct(files) => files.get(row),
+            FileSource::Found(report, hits) => {
+                return hits.get(row)?.of(report.space_map.as_ref()?);
+            }
+        }?;
+        Some((&file.path, file.bytes))
+    }
+    /// The folder in a row, if it isn't a file.
+    fn folder(&self, row: usize) -> Option<usize> {
+        match &self.source {
+            FileSource::Found(_, hits) => match hits.get(row)? {
+                Hit::Folder(folder) => Some(*folder as usize),
+                Hit::File(_) => None,
+            },
+            _ => None,
         }
     }
 }
 impl Model for FileList {
     type Data = MapFile;
     fn row_count(&self) -> usize {
-        match &self.0 {
+        match &self.source {
             FileSource::Scan(report) => report.space_map.as_ref().map_or(0, |m| m.largest.len()),
             FileSource::Recorded(_, indices) => indices.len(),
+            FileSource::Found(_, hits) => hits.len(),
             FileSource::Direct(files) => files.len(),
         }
     }
@@ -1235,14 +1849,21 @@ impl Model for FileList {
         &()
     }
     fn row_data(&self, row: usize) -> Option<MapFile> {
-        let f = self.file(row)?;
+        let (path, bytes) = self.entry(row)?;
+        let folder = self.folder(row).is_some();
         Some(MapFile {
-            title: leaf(&f.path).into(),
-            advice: file_note(&f.path).into(),
-            directory: parent_of(&f.path).unwrap_or_default().into(),
-            path: f.path.as_str().into(),
-            amount: format_bytes(f.bytes).into(),
-            fraction: (f.bytes as f64 / self.1 as f64) as f32,
+            folder,
+            title: leaf(path).into(),
+            advice: if folder {
+                Default::default()
+            } else {
+                file_note(path).into()
+            },
+            directory: parent_of(path).unwrap_or_default().into(),
+            path: path.into(),
+            amount: format_bytes(bytes).into(),
+            fraction: (bytes as f64 / self.max as f64) as f32,
+            tint: self.legend.colour(path, bytes),
         })
     }
 }
@@ -1260,6 +1881,7 @@ enum LegendItem {
 
 struct FolderList {
     report: Arc<Report>,
+    current: usize,
     entries: Vec<LegendItem>,
     split_system: bool,
     system_bytes: u64,
@@ -1274,16 +1896,6 @@ struct FolderList {
 }
 
 impl FolderList {
-    fn bytes(&self, row: usize) -> u64 {
-        match self.entries[row] {
-            LegendItem::Child(i) => self.report.space_map.as_ref().unwrap().folders[i].bytes,
-            LegendItem::Direct => self.direct_bytes,
-            LegendItem::System => self.system_bytes,
-            LegendItem::Unmapped => self.unmapped,
-            LegendItem::Grouped => self.grouped_bytes,
-        }
-    }
-
     fn new(report: Arc<Report>, index: &FolderIndex, current: usize) -> Self {
         let map = report
             .space_map
@@ -1367,6 +1979,7 @@ impl FolderList {
         };
         Self {
             report,
+            current,
             entries,
             split_system,
             system_bytes,
@@ -1378,6 +1991,59 @@ impl FolderList {
             total,
             files,
             scale,
+        }
+    }
+}
+
+impl FolderList {
+    /// The row that a file counts towards. `None` if it isn't in this folder
+    /// or its row has no colour of its own.
+    fn row_of(&self, path: &str) -> Option<usize> {
+        let map = self.report.space_map.as_ref()?;
+        let folder = map.folders.get(self.current);
+        let here = folder_key(folder.map_or(&map.root, |folder| &folder.path));
+        let path = folder_key(path);
+        let rest = path.strip_prefix(here.as_ref())?;
+        // Only a drive ends with a separator.
+        let rest = if here.ends_with(['/', '\\']) {
+            rest
+        } else {
+            rest.strip_prefix(['/', '\\'])?
+        };
+        let coloured = &self.entries[..self.entries.len().min(chart::COLOURS.len())];
+        let row = |wanted: fn(&LegendItem) -> bool| coloured.iter().position(wanted);
+        let Some((name, _)) = rest.split_once(['/', '\\']) else {
+            let system = self.split_system && spacemap::system_file(&map.root, &path);
+            return if system {
+                row(|item| matches!(item, LegendItem::System))
+            } else {
+                row(|item| matches!(item, LegendItem::Direct))
+            };
+        };
+        let named = |item: &LegendItem| match item {
+            LegendItem::Child(child) => leaf(&map.folders[*child].path) == name,
+            _ => false,
+        };
+        // A folder that isn't listed at all is in the group.
+        match row(|item| matches!(item, LegendItem::Grouped)) {
+            Some(group) => self.entries.iter().position(named).or(Some(group)),
+            None => coloured.iter().position(named),
+        }
+    }
+}
+
+impl chart::Shares for FolderList {
+    fn scale(&self) -> u64 {
+        self.scale
+    }
+
+    fn bytes(&self, row: usize) -> u64 {
+        match self.entries[row] {
+            LegendItem::Child(i) => self.report.space_map.as_ref().unwrap().folders[i].bytes,
+            LegendItem::Direct => self.direct_bytes,
+            LegendItem::System => self.system_bytes,
+            LegendItem::Unmapped => self.unmapped,
+            LegendItem::Grouped => self.grouped_bytes,
         }
     }
 }
@@ -1470,6 +2136,14 @@ fn leaf(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// The letter of a whole drive.
+fn drive_letter(path: &str) -> Option<char> {
+    match *path.strip_prefix(r"\\?\").unwrap_or(path).as_bytes() {
+        [letter, b':'] | [letter, b':', b'\\'] => Some(letter.to_ascii_uppercase().into()),
+        _ => None,
+    }
+}
+
 fn drive_name(path: &str, demo: bool) -> String {
     let name = path.trim_end_matches(['/', '\\']);
     if demo && name.eq_ignore_ascii_case("C:") {
@@ -1481,7 +2155,11 @@ fn drive_name(path: &str, demo: bool) -> String {
     }
 }
 
-pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<MapState>>) {
+pub(super) fn bind(
+    w: &MainWindow,
+    state: Rc<RefCell<MapState>>,
+    prefs: Rc<RefCell<super::settings::Preferences>>,
+) {
     let ui = w.global::<MapData>();
     let (s, weak) = (state.clone(), w.as_weak());
     ui.on_segment_at(chart::segment_at);
@@ -1543,6 +2221,70 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<MapState>>) {
         }
     });
     let (s, weak) = (state.clone(), w.as_weak());
+    ui.on_open_search(move |open| {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().open_search(&w, open);
+        }
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
+    ui.on_search(move || {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().search(&w);
+        }
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
+    ui.on_choose_file(move |row| {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().choose_file(&w, row);
+        }
+    });
+    let blocks = w.global::<BlockData>();
+    let (s, weak) = (state.clone(), w.as_weak());
+    blocks.on_arrange(move |width, height, scale| {
+        if let Some(w) = weak.upgrade()
+            && let Ok(mut state) = s.try_borrow_mut()
+        {
+            let canvas = tree::Canvas {
+                width,
+                height,
+                scale,
+            };
+            state.arrange(&w, canvas);
+        }
+    });
+    let s = state.clone();
+    blocks.on_at(move |_, x, y| {
+        s.try_borrow()
+            .map_or_else(|_| Default::default(), |s| s.block_at(x, y))
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
+    blocks.on_choose(move |x, y| {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().choose_block(&w, x, y);
+        }
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
+    blocks.on_zoom(move |step| {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().zoom(&w, step);
+        }
+    });
+    state.borrow().name_look(w);
+    let (s, weak) = (state.clone(), w.as_weak());
+    blocks.on_change(move |action, value| {
+        if let Some(w) = weak.upgrade() {
+            prefs.borrow_mut().change(&w, &action, value);
+            let look = tree::Look::of(&prefs.borrow().settings);
+            s.borrow_mut().set_look(&w, look);
+        }
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
+    ui.on_show_view(move |view| {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().set_view(&w, view);
+        }
+    });
+    let (s, weak) = (state.clone(), w.as_weak());
     ui.on_browse(move |item| {
         if let Some(w) = weak.upgrade() {
             s.borrow_mut().browse(&w, item);
@@ -1580,7 +2322,17 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<MapState>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{chart::Shares as _, *};
+
+    #[test]
+    fn only_a_whole_drive_has_a_letter() {
+        for drive in [r"D:\", "d:", r"\\?\D:\"] {
+            assert_eq!(drive_letter(drive), Some('D'), "{drive}");
+        }
+        for path in [r"D:\Videos", r"\\server\share", "/", ""] {
+            assert_eq!(drive_letter(path), None, "{path}");
+        }
+    }
 
     #[test]
     fn recorded_file_drill_down_only_includes_immediate_children() {
@@ -1854,7 +2606,7 @@ mod tests {
 
     #[test]
     fn foreign_reports_never_become_scan_roots_or_live_targets() {
-        let mut state = MapState::new(true);
+        let mut state = MapState::new(true, Default::default(), Default::default());
         state.demo = false;
         state.saved = true;
         let map = SpaceMap {

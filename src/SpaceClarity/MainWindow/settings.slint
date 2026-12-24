@@ -1,5 +1,5 @@
-import { ComboBox, ListView, ScrollView, SpinBox } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Ui, Btn, Card, LabelText, ComboBox, SpinBox } from "../Controls/common.slint";
 
 export global SettingsData {
     in-out property <bool> demo;
@@ -388,6 +388,7 @@ component ApplicationSettings inherits Card {
 
 export component SettingsPage inherits Rectangle {
     in property <bool> busy;
+    callback open-help();
     private property <string> confirmation;
     private property <bool> reading-details: confirmation == "skipped" || confirmation == "startup" || confirmation == "language";
     private property <length> title-space: self.height < 580px ? 44px : 63px;
@@ -398,9 +399,18 @@ export component SettingsPage inherits Rectangle {
         text: Ui.tr("Settings");
         font-size: root.height < 580px ? 26px : 30px; font-weight: 700;
     }
+    // Help is on the left of the other buttons, which leave room for it.
+    help := Btn {
+        visible: root.confirmation == ""; enabled: self.visible;
+        x: parent.width - self.width - (SettingsData.failure-details == "" ? 1 : 2) * (root.button-width + 8px);
+        y: 4px; width: self.preferred-width; compact: true; primary: true;
+        text: Ui.tr("Open help"); has-icon: true; icon: @image-url("../Controls/open-help.svg");
+        clicked => { root.open-help(); }
+    }
+    private property <length> button-width: min(270px, (self.width - 214px - help.width) / 2);
     if root.confirmation == "" : Btn {
         x: parent.width - self.width - (SettingsData.failure-details == "" ? 0px : self.width + 8px);
-        y: 4px; width: min(270px, (parent.width - 206px) / 2);
+        y: 4px; width: root.button-width;
         text: Ui.tr("Automatic reports"); compact: true;
         clicked => { root.confirmation = "reports"; }
     }
@@ -433,7 +443,7 @@ export component SettingsPage inherits Rectangle {
         }
     }
     if root.confirmation == "" && SettingsData.failure-details != "" : Btn {
-        x: parent.width - self.width; y: 4px; width: min(270px, (parent.width - 206px) / 2);
+        x: parent.width - self.width; y: 4px; width: root.button-width;
         text: Ui.tr("Review Skipped Files"); compact: true;
         clicked => { root.confirmation = "skipped"; }
     }

@@ -177,6 +177,7 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
         (APPS, "17-app-footprint"),
         (INSTALL, "18-installation-tracker"),
         (MONITOR, "19-live-monitor"),
+        (DUPLICATES, "20-duplicate-files"),
     ] {
         app.open_tool(w, section);
         if section == INSTALL {
@@ -214,6 +215,54 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
         }
         if section == MONITOR {
             app.activity.borrow_mut().preview(w, section);
+        }
+        if section == GOAL {
+            let plan = w.global::<PlannerData>();
+            let data = w.global::<CompactData>();
+            plan.invoke_change("mode".into(), 1);
+            data.invoke_find();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while data.get_busy() {
+                if Instant::now() > deadline {
+                    return Err("Demo search timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                app.planner.borrow_mut().tick(w);
+            }
+            data.invoke_pick(0);
+            snap("13b-compress")?;
+            plan.invoke_change("mode".into(), 0);
+        }
+        if section == SIMULATE {
+            let plan = w.global::<PlannerData>();
+            plan.invoke_change("costs".into(), 1);
+            snap("14b-storage-costs")?;
+            plan.invoke_change("costs".into(), 0);
+        }
+        if section == DUPLICATES {
+            let data = w.global::<DuplicateData>();
+            data.set_place(1);
+            data.invoke_options();
+            data.invoke_search();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while data.get_busy() {
+                if Instant::now() > deadline {
+                    return Err("Demo search timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                app.duplicates.borrow_mut().tick(w);
+            }
+            data.invoke_extras();
+            data.invoke_review_selection();
+            if data.get_review().row_count() == 0 {
+                return Err("Missing duplicate files".into());
+            }
+            snap("20b-review-copies")?;
+            data.invoke_dismiss();
+            data.invoke_act(1);
+            snap("20c-hard-links")?;
+            data.invoke_act(0);
+            data.invoke_extras();
         }
         snap(name)?;
         if matches!(section, INSTALL | MONITOR) {
@@ -262,11 +311,46 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     }
     snap("05g-drive-usage")?;
     map.invoke_file_scope(true);
-    if !map.get_direct() || map.get_files().row_count() != 3 {
+    if !map.get_direct() || map.get_files().row_count() != 100 {
         return Err("Missing folder files".into());
     }
     snap("05b-folder-files")?;
     map.invoke_file_scope(false);
+    map.invoke_show_view(1);
+    snap("05h-file-types")?;
+    map.invoke_show_view(0);
+    map.invoke_open_search(true);
+    map.set_search_text("*.dng".into());
+    map.invoke_search();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !map.get_file_details().contains("967") {
+        if Instant::now() > deadline {
+            return Err("Search timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        app.map.borrow_mut().tick(w, &app.history);
+    }
+    snap("05i-search")?;
+    map.invoke_open_search(false);
+    // The page has to be drawn once before it knows how large the blocks can be.
+    map.invoke_show_view(2);
+    for _ in 0..2 {
+        snapshot(w).map_err(|e| e.to_string())?;
+    }
+    if w.global::<BlockData>().get_picture().size().width < 600 {
+        return Err("Missing treemap".into());
+    }
+    snap("05j-treemap")?;
+    let blocks = w.global::<BlockData>();
+    let labels = |layout| {
+        blocks.invoke_change("treemap-layout".into(), layout);
+        blocks.invoke_change("treemap-types".into(), 0);
+        blocks.invoke_change("treemap-folders".into(), 0);
+    };
+    labels(1);
+    snap("05k-treemap-labels")?;
+    labels(0);
+    map.invoke_show_view(0);
     app.map.borrow_mut().demo_coverage(w);
     snap("05c-scan-details")?;
     map.invoke_filter_notes(1);
@@ -423,6 +507,7 @@ fn saved_reports_preview(
     ])));
     data.set_marked_names(ModelRc::new(VecModel::from(marked)));
     data.set_marked_size("124.0 MiB".into());
+    data.set_unmarked(true);
     data.set_show_history(true);
     snap("09c-saved-reports")?;
     data.set_show_history(false);
@@ -432,5 +517,6 @@ fn saved_reports_preview(
     data.set_marked(Default::default());
     data.set_marked_names(Default::default());
     data.set_marked_size(Default::default());
+    data.set_unmarked(false);
     Ok(())
 }

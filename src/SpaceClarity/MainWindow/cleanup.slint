@@ -54,7 +54,7 @@ component Selector inherits Rectangle {
     Rectangle {
         width: 19px; height: 19px; border-radius: 5px;
         background: root.active ? Ui.accent : Ui.surface;
-        border-color: root.active || hit.has-hover || keyboard.has-focus ? Ui.teal : (Ui.dark ? #809d9c : #98b2ad);
+        border-color: root.active || hit.has-hover || keyboard.has-focus ? Ui.teal : (Ui.dark ? #809d9c : #7f9b95);
         border-width: 1.5px;
         if root.entry.partial : Rectangle { width: 11px; height: 2px; background: white; }
         if root.entry.checked : Image {
@@ -101,7 +101,7 @@ component CleanupEntry inherits Rectangle {
         width: parent.width - self.x;
         height: root.heading ? 60px : 64px;
         background: row-touch.has-hover ? (Ui.dark ? Ui.soft : #f0f8f5) : Ui.surface;
-        border-color: keyboard.has-focus || (root.heading && root.entry.expanded) ? (Ui.dark ? Ui.teal : #86bdb4) : Ui.line;
+        border-color: keyboard.has-focus || (root.heading && root.entry.expanded) ? (Ui.dark ? Ui.teal : #86bdb4) : Ui.outline;
         border-width: 1px;
         border-radius: root.heading ? 12px : 8px;
         if !root.entry.inspect-only : Selector {
