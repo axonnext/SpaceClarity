@@ -2,6 +2,7 @@
 use super::{MainWindow, ReportRow, ReportsData};
 use crate::Core::document::{self, Document, Opened};
 use crate::Core::localise::t;
+use crate::Core::number;
 use crate::Core::spacemap::SpaceMap;
 use crate::Core::storage::{self, Report};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -233,11 +234,11 @@ impl ReportState {
             let bytes = report.findings.iter().map(|r| u128::from(r.bytes)).sum();
             let files = report.findings.iter().map(|r| u128::from(r.files)).sum();
             data.set_candidate_size(table::total_bytes(bytes).into());
-            data.set_candidate_files(table::number(files).into());
+            data.set_candidate_files(number(files).into());
             data.set_locations(
                 crate::Core::localise::count_shown(
                     report.findings.len() == 1,
-                    &table::number(report.findings.len() as u128),
+                    &number(report.findings.len() as u128),
                     "1 location",
                     "{} locations",
                 )
@@ -290,15 +291,11 @@ impl ReportState {
         if let Some(map) = map {
             summary.push(format!("{}  {}", t("Drive mapped"), data.get_mapped_size()));
             if !has_cleanup {
-                summary.push(format!(
-                    "{}  {}",
-                    t("Files"),
-                    table::number(map.files.into())
-                ));
+                summary.push(format!("{}  {}", t("Files"), number(map.files.into())));
                 summary.push(format!(
                     "{}  {}",
                     t("Folders"),
-                    table::number(map.folders.len() as u128)
+                    number(map.folders.len() as u128)
                 ));
             }
         }
@@ -718,9 +715,9 @@ fn map_counts(map: &SpaceMap) -> String {
     format!(
         "{}  {}  ·  {}  {}",
         t("Folders"),
-        table::number(map.folders.len() as u128),
+        number(map.folders.len() as u128),
         t("Files"),
-        table::number(map.files.into())
+        number(map.files.into())
     )
 }
 
@@ -731,7 +728,7 @@ fn map_info(map: &SpaceMap) -> String {
             "  ·  {}",
             crate::Core::localise::count_shown(
                 map.skipped == 1,
-                &table::number(map.skipped.into()),
+                &number(map.skipped.into()),
                 "1 skipped",
                 "{} skipped",
             ),

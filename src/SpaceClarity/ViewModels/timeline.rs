@@ -5,6 +5,7 @@ use crate::Core::{
     format_bytes,
     history::{Delta, Forecast, History, Point, Regrowth},
     localise::{count, t},
+    number,
     spacemap::safe_display,
     storage::{local_clock, local_date, local_day},
 };
@@ -270,6 +271,17 @@ fn movers(changes: Vec<Delta>) -> Vec<TimelineRow> {
         .collect()
 }
 
+/// Why the list of changes is empty at this reading.
+fn nothing_changed(readings: usize, cursor: usize) -> &'static str {
+    if readings < 2 {
+        "Run a scan or map a drive to start building your timeline."
+    } else if cursor == 0 {
+        "Choose a later reading to compare two points in time."
+    } else {
+        "No matching location changes. Capacity readings alone cannot identify which folders grew."
+    }
+}
+
 fn rewind(h: &History, data: &TimelineData, points: &[Point], cursor: usize) -> Vec<TimelineRow> {
     data.set_title(t("Free space by reading").into());
     data.set_summary(t("What changed?").into());
@@ -293,9 +305,15 @@ fn rewind(h: &History, data: &TimelineData, points: &[Point], cursor: usize) -> 
         .into(),
     );
     data.set_explanation(
-        format!("{}   ·   {}/{}", local_date(p.at), cursor + 1, points.len()).into(),
+        format!(
+            "{}   ·   {}/{}",
+            local_date(p.at),
+            number(cursor as u128 + 1),
+            number(points.len() as u128)
+        )
+        .into(),
     );
-    data.set_empty(t(if cursor==0 {"Choose a later reading to compare two points in time."} else {"No matching location changes. Capacity readings alone cannot identify which folders grew."}).into());
+    data.set_empty(t(nothing_changed(points.len(), cursor)).into());
     if cursor > 0 {
         movers(h.changes(first.at, p.at))
     } else {
@@ -753,6 +771,15 @@ mod tests {
                 ("C:\\Downloads\\a\u{fffd}b", "C:\\Downloads\\a\u{fffd}b"),
             ]
         );
+    }
+
+    #[test]
+    fn a_later_reading_is_only_asked_for_if_there_is_one() {
+        let later = nothing_changed(2, 0);
+        assert!(later.starts_with("Choose a later reading"));
+        assert_eq!(nothing_changed(9, 0), later);
+        assert!(nothing_changed(1, 0).starts_with("Run a scan"));
+        assert!(nothing_changed(9, 4).starts_with("No matching"));
     }
 
     #[test]

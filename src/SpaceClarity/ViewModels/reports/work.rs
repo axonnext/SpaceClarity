@@ -41,7 +41,7 @@ impl Removal {
         let done = self.deleted.len();
         match self.first_error {
             None if done == 1 => t("Report deleted."),
-            None => format!("{}  {}", t("Reports deleted"), table::number(done as u128)),
+            None => format!("{}  {}", t("Reports deleted"), number(done as u128)),
             Some(err) if done == 0 && self.failed == 1 => {
                 format!(
                     "{} · {}",
@@ -52,9 +52,9 @@ impl Removal {
             Some(err) => format!(
                 "{}  {} · {}  {} · {}",
                 t("Reports deleted"),
-                table::number(done as u128),
+                number(done as u128),
                 t("Reports not deleted"),
-                table::number(self.failed as u128),
+                number(self.failed as u128),
                 diagnostic(err)
             ),
         }

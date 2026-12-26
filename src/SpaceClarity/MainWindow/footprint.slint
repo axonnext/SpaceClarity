@@ -1,5 +1,5 @@
-import { ListView, ProgressIndicator, ScrollView } from "std-widgets.slint";
-import { Btn, Card, LabelText, FittedText, Ui, LineEdit, TextEdit } from "../Controls/common.slint";
+import { WorkBar } from "../Controls/progress.slint";
+import { Btn, Card, LabelText, FittedText, Ui, LineEdit, TextEdit, ScrollView, ListView } from "../Controls/common.slint";
 
 export struct FootprintApp {
     title: string, amount: string, fraction: float, index: int, selected: bool,
@@ -142,8 +142,8 @@ component Overview inherits Rectangle {
         color: Ui.muted; font-size: 13px;
         text: FootprintData.busy ? Ui.tr("Measuring app storage…") : Ui.tr("Read-only estimates by app and location.");
     }
-    if FootprintData.busy : ProgressIndicator {
-        x: 0px; y: root.top - 6px; height: 3px; width: parent.width; indeterminate: true;
+    if FootprintData.busy : WorkBar {
+        x: 0px; y: root.top - 7px; width: parent.width;
     }
     action := Btn {
         x: root.width - self.width; y: 6px; width: self.preferred-width;
@@ -253,28 +253,6 @@ component Overview inherits Rectangle {
         color: FootprintData.warning == "" ? Ui.muted : Ui.amber; font-size: 12px;
         text: FootprintData.warning == "" ? Ui.tr("Folder matches are estimates. No files are changed.") : FootprintData.warning;
     }
-    if FootprintData.path != "" : Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height; background: Ui.dark ? #00000088 : #15353248;
-        TouchArea { clicked => { FootprintData.path = ""; } }
-        Card {
-            width: min(590px, root.width - 40px); height: min(254px, root.height - 30px);
-            TouchArea { }
-            LabelText {
-                x: 18px; y: 10px; width: parent.width - 36px; height: 34px;
-                font-size: 18px; font-weight: 700; text: Ui.tr("Location");
-            }
-            TextEdit {
-                x: 18px; y: 52px; width: parent.width - 36px; height: parent.height - 121px;
-                text: FootprintData.path; wrap: char-wrap; read-only: true; font-size: 14px;
-            }
-            HorizontalLayout {
-                x: 18px; y: parent.height - 51px; width: parent.width - 36px; height: 34px;
-                alignment: end; spacing: 10px;
-                Btn { compact: true; text: Ui.tr("Copy path"); clicked => { FootprintData.copy-path(FootprintData.path); } }
-                Btn { compact: true; primary: true; text: Ui.tr("Close"); clicked => { FootprintData.path = ""; } }
-            }
-        }
-    }
 }
 
 component IssueRow inherits Rectangle {
@@ -347,7 +325,7 @@ component SkippedEntries inherits Rectangle {
         count := LabelText {
             width: min(parent.width * 0.48, self.preferred-width);
             x: parent.width - self.width - 19px; y: 14px; height: 36px;
-            text: Ui.tr("Showing") + "  " + FootprintData.issues.length + " / " + FootprintData.issue-total;
+            text: Ui.tr("Showing") + "  " + Ui.number(FootprintData.issues.length) + " / " + FootprintData.issue-total;
             color: Ui.muted; font-size: 13px; horizontal-alignment: right;
         }
         entries := ListView {
@@ -399,4 +377,32 @@ export component FootprintPage inherits Rectangle {
     background: Ui.bg;
     if FootprintData.show-issues : SkippedEntries {}
     if !FootprintData.show-issues : Overview {}
+}
+
+export component FootprintLocation inherits FocusScope {
+    init => { close.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape { FootprintData.path = ""; return accept; }
+        return reject;
+    }
+    Rectangle { background: Ui.shade; }
+    TouchArea { clicked => { FootprintData.path = ""; } }
+    Card {
+        width: min(590px, root.width - 40px); height: min(254px, root.height - 30px);
+        TouchArea { }
+        LabelText {
+            x: 18px; y: 10px; width: parent.width - 36px; height: 34px;
+            font-size: 18px; font-weight: 700; text: Ui.tr("Location");
+        }
+        TextEdit {
+            x: 18px; y: 52px; width: parent.width - 36px; height: parent.height - 121px;
+            text: FootprintData.path; wrap: char-wrap; read-only: true; font-size: 14px;
+        }
+        HorizontalLayout {
+            x: 18px; y: parent.height - 51px; width: parent.width - 36px; height: 34px;
+            alignment: end; spacing: 10px;
+            Btn { compact: true; text: Ui.tr("Copy path"); clicked => { FootprintData.copy-path(FootprintData.path); } }
+            close := Btn { compact: true; primary: true; text: Ui.tr("Close"); clicked => { FootprintData.path = ""; } }
+        }
+    }
 }

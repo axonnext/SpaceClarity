@@ -10,6 +10,7 @@ use crate::{
         engine::{Change, Finding, Outcome},
         format_bytes,
         localise::{self, t},
+        number,
         platform::{self, compression::Method},
         storage::{self, Settings},
     },
@@ -209,7 +210,7 @@ fn home_history(mut readings: impl Iterator<Item = u64>) -> (String, String) {
     };
     (
         change,
-        t("Across {} readings").replace("{}", &n.to_string()),
+        t("Across {} readings").replace("{}", &number(n as u128)),
     )
 }
 
@@ -276,8 +277,8 @@ impl App {
         let (done, total) = old.moving.progress();
         if ours && total > 0 {
             let text = t("Moving documents from an earlier version: {} of {}")
-                .replacen("{}", &done.to_string(), 1)
-                .replacen("{}", &total.to_string(), 1);
+                .replacen("{}", &number(done as u128), 1)
+                .replacen("{}", &number(total as u128), 1);
             if text != current {
                 w.set_notice(text.as_str().into());
             }
@@ -421,7 +422,8 @@ impl App {
         self.cleanup.borrow_mut().load(w, vec![]);
         w.set_scanned(false);
         let readonly = self.prefs.borrow().settings.include_readonly_caches;
-        self.launch(w, jobs::Job::scan(self.demo, readonly));
+        let places = self.history.borrow().places();
+        self.launch(w, jobs::Job::scan(self.demo, readonly, places));
         if !self.demo
             && platform::standard_session_blocked()
             && !crate::Core::catalog::user_access_available()
@@ -439,6 +441,7 @@ impl App {
             items,
             report,
             saved,
+            empty,
         } = scan;
         let mut path = String::new();
         if let Some(result) = saved {
@@ -452,7 +455,9 @@ impl App {
                 ),
             }
         }
-        self.history.borrow_mut().record_scan(&report, self.space());
+        self.history
+            .borrow_mut()
+            .record_scan(&report, &empty, self.space());
         self.reports.borrow_mut().load(w, report, path);
         self.load_review(w, items);
     }
@@ -640,6 +645,10 @@ impl App {
             Event::Language => {
                 let ui = w.global::<Ui>();
                 ui.set_revision(ui.get_revision().wrapping_add(1));
+                // What it says at the top of the window is still there.
+                if let Some(notice) = localise::again(&w.get_notice()) {
+                    w.set_notice(notice.into());
+                }
                 self.page(w, w.get_page());
             }
             Event::Escape
@@ -661,6 +670,13 @@ impl App {
             Event::Escape if w.get_page() == MAP => {
                 self.map.borrow_mut().open_search(w, false);
             }
+            Event::Escape if w.get_page() == REPORTS => {
+                let data = w.global::<ReportsData>();
+                data.set_removal_index(-1);
+                data.set_confirm_marked(false);
+                data.set_show_history(false);
+                data.set_show_details(false);
+            }
             Event::Escape => {
                 self.cleanup.borrow_mut().close_confirm(w);
                 let d = w.global::<DoneData>();
@@ -669,7 +685,7 @@ impl App {
                 d.set_show_preview(false);
             }
             Event::Close if self.prefs.borrow().tray.is_some() => {
-                w.hide().map_err(|e| e.to_string())?
+                crate::MainWindow::placement::hide(w).map_err(|e| e.to_string())?
             }
             Event::Close | Event::Quit => self.request_exit(),
             Event::Elevate
@@ -760,6 +776,8 @@ impl App {
                     w.set_notice(t(e).into());
                 }
                 Err(e) => {
+                    // The next result has nothing to do with that drive.
+                    self.repacked_on = None;
                     self.page(w, HOME);
                     w.set_notice(diagnostic(e).into());
                 }
@@ -796,7 +814,7 @@ impl App {
             self.show_drives(w, platform::known_drive_spaces);
         }
         let reveal = || {
-            let _ = w.show();
+            let _ = crate::MainWindow::placement::show(w);
             w.window().set_minimized(false);
         };
         #[cfg(windows)]
@@ -873,6 +891,8 @@ impl App {
             }};
         }
         w.global::<Ui>().on_translate(|s| t(s.as_str()).into());
+        w.global::<Ui>()
+            .on_number(|n| number(n.max(0) as u128).into());
         w.global::<Ui>().on_translate_count(|shown, one, many| {
             localise::count_shown(shown == "1", &shown, &one, &many).into()
         });
@@ -934,7 +954,9 @@ impl App {
         connect!(w.global::<DoneData>(), on_done, Event::Page(HOME));
         connect!(w.global::<DoneData>(), on_regrowth, Event::Tool(REGROWTH));
         connect!(w.global::<DoneData>(), on_scan_again, Event::Scan);
-        connect!(w.global::<ProgressData>(), on_cancel, Event::Cancel);
+        let progress = w.global::<ProgressData>();
+        progress.on_ring(crate::Controls::spinner::ring);
+        connect!(progress, on_cancel, Event::Cancel);
         connect!(
             w.global::<ProgressData>(),
             on_view_results,

@@ -155,10 +155,13 @@ impl CompactState {
         }
     }
 
-    /// Another drive has other folders.
+    /// Another drive has other folders. A search on the one before stops.
     pub(super) fn select(&mut self, drive: char) {
-        if self.drive == Some(drive) || self.worker.is_some() {
+        if self.drive == Some(drive) {
             return;
+        }
+        if self.worker.as_ref().is_some_and(|w| w.drive != drive) {
+            self.cancel();
         }
         self.drive = Some(drive);
         self.searched = false;
@@ -172,6 +175,7 @@ impl CompactState {
         if self.worker.is_some() || self.picker.is_some() {
             return;
         }
+        self.select(drive);
         self.status = None;
         let demo = self.demo;
         let added: Vec<_> = self
@@ -198,18 +202,7 @@ impl CompactState {
                     .map_err(|_| {
                         "Could not verify your Windows account. Reopen SpaceClarity and scan again."
                     })?;
-                let mut folders: Vec<_> = added
-                    .into_iter()
-                    .map(|path| (folder_name(&path), path, true))
-                    .collect();
-                for (name, path) in found {
-                    if !folders
-                        .iter()
-                        .any(|(_, other, _)| catalog::same_path(other, &path))
-                    {
-                        folders.push((name, path, false));
-                    }
-                }
+                let folders = together(added, found);
                 let places = compact::examine(folders, methods, &flag, &seen);
                 Ok(places.map(|places| (places, methods)))
             });
@@ -263,13 +256,7 @@ impl CompactState {
                     match answer.unwrap_or(Ok(None)) {
                         Ok(Some(folder)) => {
                             chosen = planner::letter(&folder);
-                            if !self
-                                .added
-                                .iter()
-                                .any(|old| catalog::same_path(old, &folder))
-                            {
-                                self.added.push(folder);
-                            }
+                            self.add(folder);
                         }
                         Ok(None) => (),
                         Err(e) => w.set_notice(diagnostic(e).into()),
@@ -283,8 +270,9 @@ impl CompactState {
             } else if let Some(Worker { drive, task, .. }) = self.worker.take() {
                 changed = true;
                 match task.join() {
+                    // The plan is about another drive by now.
+                    _ if self.drive != Some(drive) => (),
                     Ok(Ok(Some((places, methods)))) => {
-                        self.drive = Some(drive);
                         self.searched = true;
                         self.methods = methods;
                         self.places = places;
@@ -301,6 +289,20 @@ impl CompactState {
             }
         }
         (chosen, changed)
+    }
+
+    /// As if the user had just chosen this folder.
+    #[cfg(test)]
+    pub(super) fn choose(&mut self, folder: &str) {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(Some(folder.into()))).unwrap();
+        self.picker = Some(rx);
+    }
+
+    /// A chosen folder takes the place of the ones inside it and around it.
+    fn add(&mut self, folder: PathBuf) {
+        self.added.retain(|old| !catalog::overlap(old, &folder));
+        self.added.push(folder);
     }
 
     pub(super) fn pick(&mut self, index: usize) {
@@ -498,6 +500,26 @@ impl CompactState {
     }
 }
 
+/// The folders that the user chose, and those that the search found. A chosen
+/// folder has everything inside it, and stands for a part of what is around
+/// it. Nothing is on the list twice.
+fn together(added: Vec<PathBuf>, found: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf, bool)> {
+    let mut folders: Vec<_> = added
+        .into_iter()
+        .map(|path| (folder_name(&path), path, true))
+        .collect();
+    let chosen = folders.len();
+    for (name, path) in found {
+        if !folders[..chosen]
+            .iter()
+            .any(|(_, other, _)| catalog::overlap(other, &path))
+        {
+            folders.push((name, path, false));
+        }
+    }
+    folders
+}
+
 fn folder_name(path: &std::path::Path) -> String {
     path.file_name().map_or_else(
         || path.to_string_lossy().into_owned(),
@@ -659,6 +681,35 @@ mod tests {
         state.select('D');
         assert_eq!((state.gain(), state.places.len()), (0, 0));
         assert_eq!(state.status, None);
+    }
+
+    #[test]
+    fn a_chosen_folder_stands_for_those_inside_and_around_it() {
+        let added = vec!["/games".into(), "/tools/editor/plugins".into()];
+        let found = ["/games/chess", "/tools/editor", "/tools/viewer", "/games2"]
+            .map(|path| (path[1..].to_owned(), path.into()))
+            .to_vec();
+        let list: Vec<_> = together(added, found)
+            .into_iter()
+            .map(|(name, _, chosen)| (name, chosen))
+            .collect();
+        assert_eq!(
+            list,
+            [
+                ("games".into(), true),
+                ("plugins".into(), true),
+                ("tools/viewer".into(), false),
+                ("games2".into(), false),
+            ]
+        );
+        let mut state = CompactState::new(true);
+        for path in ["/a/b/c", "/a/d", "/a/b", "/e", "/e", "/a/b/c"] {
+            state.add(path.into());
+        }
+        assert_eq!(
+            state.added,
+            ["/a/d", "/e", "/a/b/c"].map(PathBuf::from).to_vec()
+        );
     }
 
     #[test]

@@ -45,7 +45,7 @@ component BlockTip inherits Rectangle {
     }
     if root.block.folder : Image {
         x: 10px; y: 11px; width: 15px; height: 15px;
-        source: @image-url("../Controls/map-folder.svg");
+        source: Ui.dark ? @image-url("../Controls/map-folder-dark.svg") : @image-url("../Controls/map-folder.svg");
     }
     title := LabelText {
         x: 29px; y: 8px; width: parent.width - self.x - 11px; height: 21px;
@@ -261,10 +261,15 @@ export component Blocks inherits Rectangle {
             text: type.title; font-size: 12px; font-weight: 700; color: white;
         }
     }
+    // White with a dark edge, so it can be seen on blocks and on the gaps between folders.
     if BlockData.marked.shown : Rectangle {
-        x: BlockData.marked.x - 1px; y: BlockData.marked.y - 1px;
-        width: max(5px, BlockData.marked.width + 2px); height: max(5px, BlockData.marked.height + 2px);
-        border-width: 2px; border-color: white;
+        x: BlockData.marked.x - 2px; y: BlockData.marked.y - 2px;
+        width: max(7px, BlockData.marked.width + 4px); height: max(7px, BlockData.marked.height + 4px);
+        border-width: 1px; border-color: Ui.strong;
+        Rectangle {
+            width: parent.width - 2px; height: parent.height - 2px;
+            border-width: 2px; border-color: white;
+        }
     }
     // Only the kinds that have room on the line are named.
     HorizontalLayout {

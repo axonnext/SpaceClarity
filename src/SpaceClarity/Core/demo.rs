@@ -130,6 +130,7 @@ pub fn findings() -> Vec<Finding> {
     .chain(demo_installers())
     .chain(demo_personal())
     .chain(demo_windows())
+    .chain([demo_hibernation()])
     .collect()
 }
 
@@ -170,6 +171,26 @@ fn demo_windows() -> impl Iterator<Item = Finding> {
             files,
         )
     })
+}
+
+/// The file that Disk Atlas shows among the demo's system files.
+fn demo_hibernation() -> Finding {
+    Finding::demo(
+        Rule {
+            id: "hibernation".into(),
+            running: false,
+            group: "Hibernation".into(),
+            label: "Hibernation file".into(),
+            detail: "Disabling hibernation also disables Fast Startup. You can enable hibernation again in Settings.".into(),
+            path: r"C:\hiberfil.sys".into(),
+            action: Action::Hibernate,
+            default_selected: false,
+            min_age_days: 0,
+            min_bytes: 0,
+        },
+        1_700_000_000,
+        1,
+    )
 }
 
 fn demo_installers() -> impl Iterator<Item = Finding> {

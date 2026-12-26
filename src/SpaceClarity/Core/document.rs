@@ -1,7 +1,7 @@
 //! Read-only AXON Next presentation. Paths and links in documents are text,
 //! never shell targets or authorisation for a cleanup or a settings change.
 use crate::Core::{
-    format_bytes,
+    format_bytes, number,
     localise::t,
     spacemap::safe_display,
     storage::{self, Report},
@@ -291,7 +291,7 @@ impl Builder {
             Bool(v) => t(if *v { "Yes" } else { "No" }),
             Int(n) => match n.parse::<u64>() {
                 Ok(bytes) if key.ends_with("_bytes") || key == "bytes" => {
-                    format!("{}  ({bytes} B)", format_bytes(bytes))
+                    format!("{}  ({} B)", format_bytes(bytes), number(bytes.into()))
                 }
                 Ok(when)
                     if matches!(
@@ -415,7 +415,7 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
             out,
             "\n{}  ({})",
             t("Cleanup candidates"),
-            report.findings.len()
+            number(report.findings.len() as u128)
         )?;
         let mut rows = report.findings.iter().collect::<Vec<_>>();
         rows.sort_by_key(|row| (&row.group, std::cmp::Reverse(row.bytes)));
@@ -433,9 +433,9 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
                     crate::Core::catalog::literal_group(&row.group)
                 )),
                 format_bytes(row.bytes),
-                row.bytes,
+                number(row.bytes.into()),
                 t("Recorded files"),
-                row.files,
+                number(row.files.into()),
                 safe_display(&row.path)
             )?;
         }
@@ -448,11 +448,11 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
             safe_display(&map.root),
             t("Total size"),
             format_bytes(map.bytes),
-            map.bytes,
+            number(map.bytes.into()),
             t("Recorded files"),
-            map.files,
+            number(map.files.into()),
             t("Unreadable entries"),
-            map.skipped
+            number(map.skipped.into())
         )?;
         if map.partial_index() {
             writeln!(out, "{}", map.report_summary())?;
@@ -486,7 +486,7 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
                 "  ".repeat(indent),
                 safe_display(&f.path),
                 format_bytes(f.bytes),
-                f.files
+                number(f.files.into())
             )
         })?;
         for (label, files) in [
@@ -506,7 +506,7 @@ pub(crate) fn write_report(report: &Report, out: &mut dyn Write) -> io::Result<(
                     "{}    {}  ({} B)\n",
                     safe_display(&f.path),
                     format_bytes(f.bytes),
-                    f.bytes
+                    number(f.bytes.into())
                 )
             })?;
         }

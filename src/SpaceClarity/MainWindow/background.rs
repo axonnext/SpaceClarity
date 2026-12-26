@@ -308,6 +308,7 @@ mod tests {
         let scan = |status| engine::Scan {
             findings: findings.clone(),
             status,
+            empty: vec![],
         };
         assert_eq!(
             weekly_total(scan(engine::ScanStatus::Complete)),
@@ -316,7 +317,8 @@ mod tests {
         assert_eq!(
             weekly_total(engine::Scan {
                 findings: vec![],
-                status: engine::ScanStatus::Complete
+                status: engine::ScanStatus::Complete,
+                empty: vec![],
             }),
             Some(0)
         );

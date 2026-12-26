@@ -1,5 +1,5 @@
-import { ListView, ScrollView, ProgressIndicator } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText, FittedText, Switch, ComboBox, LineEdit } from "../Controls/common.slint";
+import { WorkBar } from "../Controls/progress.slint";
+import { Ui, Btn, Card, LabelText, FittedText, Switch, ComboBox, LineEdit, ScrollView, ListView } from "../Controls/common.slint";
 
 import { BlockMenu, Blocks, BlockZoom } from "blocks.slint";
 import { PlainReader } from "reports.slint";
@@ -17,7 +17,8 @@ export global MapData {
     in-out property <[MapFolder]> folders;
     in-out property <[MapFile]> files;
     in-out property <[MapFolder]> slices;
-    in-out property <image> ring;
+    // The slices as a ring, this many pixels wide.
+    pure callback ring([MapFolder], float) -> image;
     pure callback segment-at([MapFolder], float, float) -> int;
     in-out property <bool> ready;
     in-out property <bool> live;
@@ -183,9 +184,9 @@ component DriveChooser inherits Rectangle {
             text: (MapData.opening ? Ui.tr("Loading…") : Ui.tr("Measuring folders and files"))
                 + "   " + MapData.scanning-drive;
         }
-        ProgressIndicator {
-            x: 0px; y: 33px; width: parent.width; height: 4px;
-            indeterminate: MapData.opening || MapData.share < 0; progress: MapData.share;
+        WorkBar {
+            x: 0px; y: 33px; width: parent.width;
+            known: !MapData.opening && MapData.share >= 0; fraction: MapData.share;
         }
     }
 }
@@ -281,9 +282,10 @@ component FolderRing inherits Rectangle {
         MapData.segment-at(MapData.slices, 2 * (hit.mouse-x / root.width) - 1, 2 * (hit.mouse-y / root.height) - 1) : -1;
     private property <bool> active: pointed >= 0 && pointed < MapData.slices.length;
     private property <bool> can-enter: active && !MapData.busy && MapData.slices[pointed].entry != -2;
+    // Each pixel of the ring is one on the screen.
     Image {
-        width: parent.width; height: parent.height; source: MapData.ring;
-        image-fit: contain;
+        width: self.source.width * 1phx; height: self.source.height * 1phx;
+        source: MapData.ring(MapData.slices, root.width / 1phx);
         colorize: Ui.dark && MapData.slices.length == 0 ? Ui.line : transparent;
     }
     LabelText {
@@ -356,7 +358,8 @@ component FoldersCard inherits Card {
         text: Ui.tr("Drive Usage");
         clicked => { MapData.browse(-5); }
     }
-    private property <length> chart-width: min(360px, (self.width - 32px) * 0.435);
+    // The names beside the ring need some room in the smallest windows.
+    private property <length> chart-width: min(360px, (self.width - 32px) * 0.435, self.width - 316px);
     if MapData.view == 2 : Blocks {
         x: 18px; y: 113px; width: parent.width - 36px; height: max(1px, footer.y - self.y - 11px);
         enabled: !MapData.busy;
@@ -443,7 +446,7 @@ component FileRow inherits Rectangle {
             activate => { MapData.choose-file(root.index); }
             if root.file.folder : Image {
                 x: 10px; y: parent.height / 2 - 22px; width: 16px; height: 16px;
-                source: @image-url("../Controls/map-folder.svg");
+                source: Ui.dark ? @image-url("../Controls/map-folder-dark.svg") : @image-url("../Controls/map-folder.svg");
             }
             LabelText {
                 x: root.file.folder ? 31px : 10px; y: parent.height / 2 - 24px;
@@ -482,12 +485,22 @@ component SearchFields inherits FocusScope {
         if event.text == Key.Escape { MapData.open-search(false); return accept; }
         return reject;
     }
+    // Slint cuts off a hint that is too long for the field. That one gets
+    // smaller letters instead.
+    hint := Text { visible: false; text: Ui.tr("Search files and folders"); font-size: 14px; }
+    private property <bool> tight: hint.preferred-width > text.width - 24px;
     text := LineEdit {
         x: 0px; y: 0px; width: parent.width - 79px; height: 34px;
-        placeholder-text: Ui.tr("Search files and folders");
+        accessible-label: hint.text;
+        placeholder-text: root.tight ? "" : hint.text;
         text <=> MapData.search-text;
         edited => { MapData.search(); }
         init => { self.focus(); }
+    }
+    FittedText {
+        visible: root.tight && MapData.search-text == "";
+        x: 12px; y: 0px; width: text.width - 24px; height: 34px;
+        text: hint.text; ink: Ui.dark ? #ffffffc9 : #00000099;
     }
     MapHit {
         x: parent.width - 73px; y: 0px; width: 34px; height: 34px;
@@ -902,7 +915,7 @@ export component MapPage inherits Rectangle {
             }
         }
         private property <length> top: warning.y + warning.height + 10px;
-        private property <length> right-width: clamp(self.width * 0.335, 282px, 490px);
+        private property <length> right-width: clamp(self.width * 0.335, 305px, 490px);
         FoldersCard {
             x: 0px; y: parent.top; width: parent.width - parent.right-width - 15px;
             height: parent.height - self.y;

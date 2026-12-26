@@ -1,5 +1,5 @@
-import { ListView, ProgressIndicator } from "std-widgets.slint";
-import { Btn, Card, FittedText, LabelText, Mark, Ui, ComboBox } from "../Controls/common.slint";
+import { WorkBar } from "../Controls/progress.slint";
+import { Btn, Card, FittedText, LabelText, Mark, Ui, ComboBox, ListView } from "../Controls/common.slint";
 
 export struct CompactPlace {
     name: string, detail: string, amount: string, size: string,
@@ -82,9 +82,9 @@ export component CompactControls inherits Rectangle {
             x: 0px; y: 0px; width: parent.width; height: 20px;
             text: CompactData.activity; color: Ui.teal; font-size: 13px;
         }
-        ProgressIndicator {
-            x: 0px; y: 24px; width: parent.width; height: 4px;
-            indeterminate: !CompactData.known; progress: CompactData.share;
+        WorkBar {
+            x: 0px; y: 24px; width: parent.width;
+            known: CompactData.known; fraction: CompactData.share;
         }
     }
 }
@@ -178,7 +178,7 @@ export component CompactConfirm inherits FocusScope {
         if event.text == Key.Escape { CompactData.dismiss(); return accept; }
         return reject;
     }
-    Rectangle { background: Ui.dark ? #02090db3 : #0f2a2f66; }
+    Rectangle { background: Ui.shade; }
     TouchArea { clicked => { CompactData.dismiss(); } }
     Card {
         width: min(700px, root.width - 48px);

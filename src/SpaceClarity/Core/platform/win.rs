@@ -239,9 +239,11 @@ pub(super) fn ordinary_local_path(path: &Path) -> io::Result<PathBuf> {
 /// TEMP in its short form, such as `C:\Users\ALEXAN~1\AppData\Local\Temp`,
 /// when the user name is long or has a space, and some installers register
 /// one. Scans compare names and open a folder only by its full name. A path
-/// that Windows can't look up stays as it is.
+/// that Windows can't look up keeps its names. Its separators are Windows'
+/// own either way.
 pub fn long_path(path: &Path) -> PathBuf {
     use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    let path = &super::native(path);
     // Every short name Windows makes has a tilde. Never ask a network share.
     let tilde = |name: &OsStr| name.encode_wide().any(|unit| unit == u16::from(b'~'));
     if !path
@@ -633,6 +635,14 @@ mod tests {
             r"C:\Windows",
         ] {
             assert_eq!(long_path(Path::new(same)), Path::new(same));
+        }
+        for (typed, shown) in [
+            ("C:/Windows/System32/", r"C:\Windows\System32"),
+            (r"C:\Users\Alex/AppData/Local\Temp", r"C:\Users\Alex\AppData\Local\Temp"),
+            ("c:/", r"c:\"),
+            (r"\\server\share\a/b", r"\\server\share\a\b"),
+        ] {
+            assert_eq!(long_path(Path::new(typed)).as_os_str(), shown);
         }
     }
 

@@ -1,5 +1,6 @@
 import {
-    Palette, ComboBox as PlainComboBox, LineEdit as PlainLineEdit, SpinBox as PlainSpinBox, TextEdit as PlainTextEdit
+    Palette, ComboBox as PlainComboBox, LineEdit as PlainLineEdit, SpinBox as PlainSpinBox, TextEdit as PlainTextEdit,
+    ScrollView as PlainScrollView
 } from "std-widgets.slint";
 
 export global Ui {
@@ -9,6 +10,8 @@ export global Ui {
         if revision < 0 { return value; }
         return translate(value);
     }
+    // A whole number, written like every other one in the app.
+    pure callback number(int) -> string;
     pure callback translate-count(string, string, string) -> string;
     // A displayed number in its phrase: `one` is the whole phrase for exactly
     // one, such as "1 file", and `many` the template for any other number.
@@ -34,6 +37,8 @@ export global Ui {
     out property <color> bg: dark ? #0e191c : #f5f8f7;
     out property <color> surface: dark ? #19272b : #fff;
     out property <color> soft: dark ? #203f3e : #e7f5f1;
+    // Over the page behind a dialog.
+    out property <color> shade: dark ? #02090db3 : #0f2a2f66;
     out property <color> stripe: dark ? #1d2d31 : #f8faf9;
     out property <color> strong: #17383a;
     out property <color> accent: #08776d;
@@ -137,6 +142,74 @@ export component SpinBox inherits Rectangle {
     FieldOutline { mark: plain.has-focus ? 2px : 0px; }
 }
 
+// In dark mode, Slint draws the handle of a scroll bar in a colour that can
+// hardly be seen. This goes over it, in the same place and of the same size.
+component Handle inherits Rectangle {
+    in property <length> room;
+    in property <length> content;
+    in property <length> position;
+    // The pointer is over the bar, which makes the handle wider.
+    in property <bool> pointed;
+    private property <length> track: root.room - 32px;
+    out property <length> breadth: root.pointed ? 6px : 2px;
+    out property <length> size: max(min(16px, root.room), root.track * (root.room / root.content));
+    out property <length> start: 16px + (root.track - root.size) * (-root.position / (root.content - root.room));
+    animate breadth { duration: 150ms; easing: ease-out; }
+    border-radius: root.breadth / 2;
+    background: Ui.outline;
+}
+
+component Handles inherits Rectangle {
+    in property <bool> down;
+    in property <bool> across;
+    in property <length> content-width;
+    in property <length> content-height;
+    in property <length> content-x;
+    in property <length> content-y;
+    in property <bool> pointed;
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    if Ui.dark && root.down && root.content-height > root.height : Handle {
+        x: root.width - 4px - self.breadth; y: self.start; width: self.breadth; height: self.size;
+        room: root.height; content: root.content-height; position: root.content-y;
+        pointed: root.pointed && root.pointer-x > root.width - 14px && root.pointer-x < root.width;
+    }
+    if Ui.dark && root.across && root.content-width > root.width : Handle {
+        x: self.start; y: root.height - 4px - self.breadth; width: self.size; height: self.breadth;
+        room: root.width; content: root.content-width; position: root.content-x;
+        pointed: root.pointed && root.pointer-y > root.height - 14px && root.pointer-y < root.height;
+    }
+}
+
+export component ScrollView inherits Rectangle {
+    out property <length> visible-width <=> view.visible-width;
+    out property <length> visible-height <=> view.visible-height;
+    in-out property <length> content-width <=> view.content-width;
+    in-out property <length> content-height <=> view.content-height;
+    in-out property <length> content-x <=> view.content-x;
+    in-out property <length> content-y <=> view.content-y;
+    in property <ScrollBarPolicy> vertical-scrollbar-policy <=> view.vertical-scrollbar-policy;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy <=> view.horizontal-scrollbar-policy;
+    over := TouchArea {
+        enabled: Ui.dark;
+        view := PlainScrollView { width: 100%; height: 100%; @children }
+    }
+    Handles {
+        down: root.vertical-scrollbar-policy != ScrollBarPolicy.always-off;
+        across: root.horizontal-scrollbar-policy != ScrollBarPolicy.always-off;
+        content-width: root.content-width; content-height: root.content-height;
+        content-x: root.content-x; content-y: root.content-y;
+        pointed: over.has-hover; pointer-x: over.mouse-x; pointer-y: over.mouse-y;
+    }
+}
+
+// Slint only makes the rows in view if a component with this name holds them.
+export component ListView inherits ScrollView {
+    @children
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+}
+
 export component TextEdit inherits Rectangle {
     in-out property <string> text <=> plain.text;
     in property <TextWrap> wrap <=> plain.wrap;
@@ -146,7 +219,15 @@ export component TextEdit inherits Rectangle {
     accessible-role: none;
     forward-focus: plain;
     public function set-selection-offsets(anchor: int, focus: int) { plain.set-selection-offsets(anchor, focus); }
-    plain := PlainTextEdit { width: 100%; height: 100%; accessible-label: root.accessible-label; }
+    over := TouchArea {
+        enabled: Ui.dark;
+        plain := PlainTextEdit { width: 100%; height: 100%; accessible-label: root.accessible-label; }
+    }
+    Handles {
+        x: 12px; y: 12px; width: plain.visible-width; height: plain.visible-height; down: true;
+        content-height: plain.content-height; content-y: plain.content-y;
+        pointed: over.has-hover; pointer-x: over.mouse-x - self.x; pointer-y: over.mouse-y - self.y;
+    }
     FieldOutline { mark: plain.has-focus ? 2px : 0px; }
 }
 

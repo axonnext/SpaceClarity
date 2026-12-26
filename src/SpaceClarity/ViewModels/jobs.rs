@@ -2,22 +2,26 @@
 //! into Slint while a job is in flight. Joining returns the authoritative result.
 use super::{MainWindow, ProgressData, ProgressRow};
 use crate::{
-    Controls::spinner::{Drawing, ring},
+    Controls::{
+        spinner::{Drawing, turn},
+        symbol,
+    },
     Core::{
         catalog::Action,
         engine::{
             self, Change, Finding, Outcome, Repacked,
             compact::{self, Changed, Place},
             duplicates::{self, Choice, Merged},
-            progress::{Progress, ScanPace, Status},
+            progress::{Group, Progress, ScanPace, Status},
         },
         format_bytes,
         localise::t,
+        number,
         platform::compression::Method,
         storage::{self, Report},
     },
 };
-use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -33,6 +37,8 @@ pub(super) struct ScanResult {
     pub items: Vec<Finding>,
     pub report: Report,
     pub saved: Option<std::io::Result<PathBuf>>,
+    /// Places that have nothing to clean, or aren't there any more.
+    pub empty: Vec<PathBuf>,
 }
 
 impl ScanResult {
@@ -41,6 +47,7 @@ impl ScanResult {
             report: Report::new(&items, None),
             items,
             saved: None,
+            empty: vec![],
         }
     }
 }
@@ -110,6 +117,7 @@ fn finish_scan(
     let engine::Scan {
         findings: items,
         status,
+        empty,
     } = scan;
     if cancel.load(Ordering::Acquire) || status == engine::ScanStatus::Cancelled {
         return Work::Cancelled;
@@ -143,16 +151,21 @@ fn finish_scan(
         items,
         report,
         saved,
+        empty,
     }))
 }
 
 impl Job {
-    pub(super) fn scan(demo: bool, readonly: bool) -> Self {
+    /// `places` are where earlier scans and cleanups found something.
+    pub(super) fn scan(demo: bool, readonly: bool, places: Vec<PathBuf>) -> Self {
         Self::start(Task::Scan, move |cancel, tracker| {
             if demo {
                 return Work::Scanned(Box::new(ScanResult::demo(demo_scan(cancel, tracker))));
             }
-            let scan = engine::scan_with_progress(cancel, tracker, readonly);
+            let mut scan = engine::scan_with_progress(cancel, tracker, readonly);
+            if scan.status == engine::ScanStatus::Complete {
+                scan.empty.extend(engine::gone(places));
+            }
             finish_scan(scan, cancel, tracker, storage::save_report)
         })
     }
@@ -336,14 +349,97 @@ impl Drop for Job {
     }
 }
 
+/// What every scan looks for. Each of these has a row, six on either side,
+/// also if this PC has nothing there. The last two need no access to the
+/// account's own folders.
+const CATEGORIES: [&str; 12] = [
+    "Temporary",
+    "Browsers",
+    "Applications",
+    "Crash reports",
+    "Shader caches",
+    "Recycle Bin",
+    "Steam games",
+    "Old installers",
+    "Large downloads",
+    "Leftover app folders",
+    "Windows leftovers",
+    "Hibernation",
+];
+
+/// The category whose row a group of locations is in.
+fn category(group: &str) -> &str {
+    match group {
+        "Unverified app folders" => "Leftover app folders",
+        "Windows.old" => "Windows leftovers",
+        _ => group,
+    }
+}
+
+/// The rows of a scan. The categories come in the order in which they are
+/// checked. Those without any locations follow, and are done with the scan.
+fn scan_rows(state: &Status) -> Vec<ProgressRow> {
+    if !state.ready {
+        return Vec::new();
+    }
+    let mut rows: Vec<(&str, Group, bool)> = Vec::new();
+    for (index, group) in state.groups.iter().enumerate() {
+        let category = category(&group.name);
+        let active = state.active == Some(index);
+        let known = rows.iter_mut().find(|(other, ..)| *other == category);
+        if let Some((_, sum, shown)) = known {
+            sum.locations += group.locations;
+            sum.finished += group.finished;
+            sum.unavailable += group.unavailable;
+            sum.bytes = sum.bytes.saturating_add(group.bytes);
+            *shown |= active;
+        } else {
+            let mut row = group.clone();
+            if group.name == "Windows.old" {
+                row.name = category.into();
+            }
+            rows.push((category, row, active));
+        }
+    }
+    let over = state.active.is_none() && state.finished == state.total;
+    for (index, name) in CATEGORIES.into_iter().enumerate() {
+        if rows.iter().all(|(other, ..)| *other != name) {
+            let nothing = Group {
+                name: name.into(),
+                locations: 1,
+                finished: over.into(),
+                unavailable: (state.restricted && index < 10).into(),
+                bytes: 0,
+            };
+            rows.push((name, nothing, false));
+        }
+    }
+    rows.into_iter()
+        .map(|(_, row, active)| {
+            let done = row.finished == row.locations && row.unavailable == 0;
+            ProgressRow {
+                title: t(&row.name).into(),
+                amount: if row.unavailable > 0 {
+                    t("Partial").into()
+                } else if done || row.bytes > 0 {
+                    format_bytes(row.bytes).into()
+                } else {
+                    Default::default()
+                },
+                done,
+                active,
+            }
+        })
+        .collect()
+}
+
 fn present(w: &MainWindow, task: Task, stopping: bool, state: &Status, elapsed: f32) {
     let cleaning = task.cleaning();
     let data = w.global::<ProgressData>();
-    let changed = data.get_task() != task as i32;
     data.set_task(task as i32);
     data.set_complete(false);
     let unavailable = state.unavailable();
-    data.set_partial_scan(unavailable != 0);
+    data.set_partial_scan(state.partial());
     data.set_cleanup_title(Default::default());
     data.set_cleanup_note(Default::default());
     data.set_saving(state.saving);
@@ -353,23 +449,10 @@ fn present(w: &MainWindow, task: Task, stopping: bool, state: &Status, elapsed: 
     } else {
         0.0
     };
-    if !known || !data.get_known() || changed || data.get_fraction() != fraction {
-        data.set_ring(ring(
-            task.drawing(),
-            known.then_some(fraction),
-            elapsed,
-            w.global::<super::Ui>().get_dark(),
-        ));
-    }
-    if data.get_tick().size().width == 0 {
-        data.set_tick(Image::from_rgba8_premultiplied(slint::SharedPixelBuffer::<
-            slint::Rgba8Pixel,
-        >::clone_from_slice(
-            include_bytes!(concat!(env!("OUT_DIR"), "/progress-tick.rgba")),
-            32,
-            32,
-        )));
-    }
+    data.set_drawing(symbol(task.drawing() as usize));
+    data.set_turn(turn(known, elapsed));
+    // The mark for a finished row, which is bolder than the one in a box.
+    data.set_tick(symbol(17));
     data.set_cleaning(cleaning);
     data.set_stopping(stopping);
     data.set_known(known);
@@ -414,39 +497,23 @@ fn present(w: &MainWindow, task: Task, stopping: bool, state: &Status, elapsed: 
         });
         caption = format!(
             "{label}  {} / {}",
-            state.finished.saturating_sub(unavailable),
-            state.total
+            number(state.finished.saturating_sub(unavailable).into()),
+            number(state.total.into())
         );
         if !cleaning && state.inspected > 0 {
             caption.push_str(&format!(
                 "   ·   {}  {}",
                 t("Entries examined"),
-                state.inspected
+                number(state.inspected.into())
             ));
         }
     }
     data.set_caption(caption.into());
-    let rows: Vec<_> = state
-        .groups
-        .iter()
-        .enumerate()
-        .filter(|_| !cleaning)
-        .map(|(index, group)| {
-            let done = group.finished == group.locations && group.unavailable == 0;
-            ProgressRow {
-                title: t(&group.name).into(),
-                amount: if group.unavailable > 0 {
-                    t("Partial").into()
-                } else if done || group.bytes > 0 {
-                    format_bytes(group.bytes).into()
-                } else {
-                    Default::default()
-                },
-                done,
-                active: state.active == Some(index),
-            }
-        })
-        .collect();
+    let rows = if cleaning {
+        Vec::new()
+    } else {
+        scan_rows(state)
+    };
     // A large directory can update the examined count for many ticks before
     // any group changes. Keep the existing model and its scroll position.
     if !data.get_rows().iter().eq(rows.iter().cloned()) {
@@ -461,18 +528,12 @@ fn show_complete(w: &MainWindow, state: &Status) {
     let data = w.global::<ProgressData>();
     if state.total == 0 {
         // A valid, empty catalogue has no denominator for the running meter.
-        data.set_ring(ring(
-            Drawing::Scan,
-            Some(1.),
-            0.,
-            w.global::<super::Ui>().get_dark(),
-        ));
         data.set_fraction(1.);
         data.set_known(true);
         data.set_caption(format!("{}  0 / 0", t("Locations checked")).into());
     }
     data.set_activity(
-        t(if state.unavailable() > 0 {
+        t(if state.partial() {
             "Partial data. Uncertain paths are excluded."
         } else {
             "No files were removed."
@@ -551,7 +612,7 @@ pub(super) fn show_cleanup_end(w: &MainWindow, state: &Status, outcome: &Outcome
             t(label),
             format_bytes(bytes),
             t("Skipped"),
-            outcome.skipped
+            number(outcome.skipped as u128)
         )
         .into(),
     );
@@ -842,8 +903,8 @@ pub(super) fn check_fast_scan(w: &MainWindow) {
         job
     };
     let mut fast = finished(|p| {
-        p.prepare([("Browser caches", 1)]);
-        p.start("Browser caches", "Edge");
+        p.prepare([("Browsers", 1)]);
+        p.start("Browsers", "Edge");
         p.examine(31);
         p.finish_location(1, 0);
     });
@@ -852,21 +913,28 @@ pub(super) fn check_fast_scan(w: &MainWindow) {
     assert!(data.get_complete() && data.get_known());
     assert_eq!(data.get_fraction(), 1.);
     assert!(data.get_caption().contains("1 / 1") && data.get_caption().contains("31"));
-    assert_eq!(data.get_rows().row_count(), 1);
-    assert!(data.get_rows().row_data(0).unwrap().done);
+    // The other categories have nothing on this PC, and were checked too.
+    assert_eq!(data.get_rows().row_count(), 12);
+    assert_eq!(data.get_rows().row_data(0).unwrap().title, "Browsers");
+    assert!(
+        data.get_rows()
+            .iter()
+            .all(|row| row.done && row.amount == "0 B")
+    );
     assert!(fast.tick(w).is_none());
 
     let mut empty = finished(|p| p.prepare([]));
     assert!(!data.get_complete());
     assert!(matches!(empty.tick(w), Some(Ok(Work::Scanned(rows))) if rows.items.is_empty()));
     assert!(data.get_complete() && data.get_caption().contains("0 / 0"));
-    assert_eq!(data.get_rows().row_count(), 0);
+    assert_eq!(data.get_rows().row_count(), 12);
+    assert!(data.get_rows().iter().all(|row| row.done && !row.active));
     let mut cancelled = finished(|p| p.prepare([]));
     cancelled.cancel();
     assert!(matches!(cancelled.tick(w), Some(Ok(Work::Cancelled))));
     assert!(!data.get_complete());
 
-    let mut incomplete = finished(|p| p.prepare([("Browser caches", 1)]));
+    let mut incomplete = finished(|p| p.prepare([("Browsers", 1)]));
     assert!(matches!(incomplete.tick(w), Some(Err(_))));
     let mut failed =
         finished(|p| p.fail("Could not find the Windows cleanup locations. Scan again."));
@@ -879,6 +947,58 @@ pub(super) fn check_fast_scan(w: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_always_has_twelve_rows() {
+        let row = |rows: &[ProgressRow], title: &str| {
+            let title = t(title);
+            let found = rows.iter().find(|row| row.title == title);
+            found.unwrap_or_else(|| panic!("{title}")).clone()
+        };
+        let scan = Progress::default();
+        assert!(scan_rows(&scan.snapshot()).is_empty());
+        scan.prepare([
+            ("Windows leftovers", 1),
+            ("Windows.old", 1),
+            ("Temporary", 1),
+            ("Unverified app folders", 1),
+        ]);
+        scan.start("Windows leftovers", "Update");
+        scan.finish_location(1, 5);
+        scan.start("Windows.old", "Before");
+        let rows = scan_rows(&scan.snapshot());
+        assert_eq!(rows.len(), 12);
+        let shared = row(&rows, "Windows leftovers");
+        assert!(shared.active && !shared.done && shared.amount == "5 B");
+        assert_eq!(rows[0], shared);
+        assert_eq!(rows[2], row(&rows, "Unverified app folders"));
+        // Nothing is said about the others before the end.
+        let games = row(&rows, "Steam games");
+        assert!(!games.active && !games.done && games.amount.is_empty());
+        scan.finish_location(2, 7);
+        for (done, name) in [(3, "Temporary"), (4, "Unverified app folders")] {
+            scan.start(name, "Folder");
+            scan.finish_location(done, 0);
+        }
+        let rows = scan_rows(&scan.snapshot());
+        assert!(rows.len() == 12 && rows.iter().all(|row| row.done && !row.active));
+        assert_eq!(row(&rows, "Windows leftovers").amount, "12 B");
+        assert_eq!(row(&rows, "Steam games").amount, "0 B");
+        // An administrator's window without the account's own access has only
+        // looked at the locations of Windows.
+        scan.restrict();
+        assert!(scan.snapshot().partial());
+        let rows = scan_rows(&scan.snapshot());
+        assert!(row(&rows, "Windows leftovers").done && row(&rows, "Hibernation").done);
+        assert!(!row(&rows, "Steam games").done);
+        assert_eq!(row(&rows, "Steam games").amount, t("Partial"));
+        // The demo has something in every category.
+        let demo: HashSet<_> = crate::Core::demo::findings()
+            .iter()
+            .map(|found| found.rule.group.clone())
+            .collect();
+        assert_eq!(demo, CATEGORIES.map(String::from).into());
+    }
 
     #[test]
     fn live_scan_saves_only_cleanup_findings() {
@@ -962,6 +1082,7 @@ mod tests {
         engine::Scan {
             findings,
             status: engine::ScanStatus::Complete,
+            empty: vec![],
         }
     }
 
@@ -971,9 +1092,12 @@ mod tests {
         tracker.prepare([]);
         let stop = AtomicBool::new(false);
         let run = |findings: Vec<Finding>, status| {
-            finish_scan(engine::Scan { findings, status }, &stop, &tracker, |_| {
-                panic!("must not save")
-            })
+            let scan = engine::Scan {
+                findings,
+                status,
+                empty: vec![],
+            };
+            finish_scan(scan, &stop, &tracker, |_| panic!("must not save"))
         };
         let windows: Vec<Finding> = crate::Core::demo::findings()
             .into_iter()
@@ -1035,21 +1159,6 @@ mod tests {
             scan.saved.unwrap().unwrap_err().kind(),
             std::io::ErrorKind::PermissionDenied
         );
-    }
-
-    #[test]
-    fn progress_raster_is_fixed_size_even_for_nonfinite_values() {
-        for (fraction, elapsed) in [
-            (None, f32::MAX),
-            (None, f32::INFINITY),
-            (Some(f32::NAN), 0.0),
-            (Some(-1.0), 0.0),
-            (Some(0.75), 0.0),
-            (Some(2.0), 0.0),
-        ] {
-            let size = ring(Drawing::Clean, fraction, elapsed, false).size();
-            assert_eq!((size.width, size.height), (216, 216));
-        }
     }
 
     #[test]

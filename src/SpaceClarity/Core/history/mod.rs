@@ -1,10 +1,11 @@
-//! Read-only storage evidence. A history path is never opened, resolved or passed
-//! to the cleanup engine. Only live observations enter the local journal.
+//! Read-only storage evidence. A history path is never opened or passed to the
+//! cleanup engine. A scan only looks whether the place is still there. Only
+//! live observations enter the local journal.
 use crate::Core::now;
 use crate::Core::{
     engine::Finding,
     platform,
-    spacemap::SpaceMap,
+    spacemap::{SpaceMap, safe_display},
     storage::{self, Report},
     threads::{self, Medium},
 };
@@ -33,6 +34,8 @@ const MAX_READINGS: usize = 3200;
 const MAX_RECEIPTS: usize = 200;
 const PER_SCAN: usize = 80;
 const PER_MAP: usize = 48;
+const MAX_LISTINGS: usize = 27;
+const MAX_NAMES: usize = 512;
 const PERIODS: [u32; 5] = [0, 7, 30, 90, 365];
 
 fn volume(path: &str) -> &str {
@@ -73,6 +76,32 @@ struct Reading {
     /// The label is a name found on disk or in a Steam manifest, never
     /// interface text. Older histories omit it. See `literal_label`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    literal: bool,
+}
+
+/// The folders directly in a drive when it was last mapped, by name. One that
+/// isn't among them was made since then.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Listing {
+    at: u64,
+    root: String,
+    names: Vec<String>,
+}
+
+/// The name of an entry directly in `root`, as it is shown and in small
+/// letters. `root` is, too, and has no separator at its end.
+fn directly_in(root: &str, path: &str) -> Option<String> {
+    let path = safe_display(path).to_lowercase();
+    let name = path.strip_prefix(root)?.strip_prefix(['\\', '/'])?;
+    (!name.is_empty() && !name.contains(['\\', '/'])).then(|| name.to_owned())
+}
+
+/// A place in the history, and whether something was in it.
+struct Seen<'a> {
+    at: u64,
+    filled: bool,
+    path: &'a str,
+    label: &'a str,
     literal: bool,
 }
 
@@ -121,6 +150,9 @@ struct Journal {
     readings: Vec<Reading>,
     receipts: Vec<Recovery>,
     volumes: Vec<Volume>,
+    /// Histories from 0.18.7 and earlier have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    listings: Vec<Listing>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,6 +171,7 @@ impl Default for Journal {
             readings: vec![],
             receipts: vec![],
             volumes: vec![],
+            listings: vec![],
         }
     }
 }
@@ -160,7 +193,7 @@ impl Journal {
         };
         Self::validated(data)
     }
-    fn validated(data: Self) -> io::Result<Self> {
+    fn validated(mut data: Self) -> io::Result<Self> {
         if data.schema != 1
             || !PERIODS.contains(&data.days)
             || data.points.len() > MAX_POINTS
@@ -182,12 +215,20 @@ impl Journal {
                 .receipts
                 .iter()
                 .any(|r| !bounded(&r.path, &r.label) || r.cleared == 0)
+            || data.listings.len() > MAX_LISTINGS
+            || data.listings.iter().any(|l| {
+                l.names.len() > MAX_NAMES || l.names.iter().any(|name| !bounded(&l.root, name))
+            })
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid SpaceClarity storage history",
             ));
         }
+        // A location is found again by its path.
+        let readings = data.readings.iter_mut().map(|r| &mut r.path);
+        let receipts = data.receipts.iter_mut().map(|r| &mut r.path);
+        readings.chain(receipts).for_each(storage::native_location);
         Ok(data)
     }
 
@@ -219,12 +260,108 @@ impl Journal {
         })
     }
 
-    fn prune_state(&self) -> (usize, usize, usize, usize, bool) {
+    /// The last thing known of each place that a scan measured or a cleanup
+    /// cleared.
+    fn last_seen(&self) -> BTreeMap<String, Seen<'_>> {
+        let mut last = BTreeMap::new();
+        for r in self.readings.iter().filter(|r| !r.mapped) {
+            let seen = Seen {
+                at: r.at,
+                filled: r.bytes > 0,
+                path: &r.path,
+                label: &r.label,
+                literal: r.literal,
+            };
+            last.insert(r.path.to_lowercase(), seen);
+        }
+        for r in &self.receipts {
+            let key = r.path.to_lowercase();
+            if last.get(&key).is_none_or(|seen: &Seen| seen.at <= r.at) {
+                let seen = Seen {
+                    at: r.at,
+                    filled: true,
+                    path: &r.path,
+                    label: &r.label,
+                    literal: r.literal,
+                };
+                last.insert(key, seen);
+            }
+        }
+        last
+    }
+
+    /// A reading of nothing for each of these places that had something the
+    /// last time, or was cleared since. One is enough while it stays empty.
+    fn emptied(&self, empty: &HashSet<String>) -> Vec<Reading> {
+        (self.last_seen().into_iter())
+            .filter(|(key, seen)| seen.filled && empty.contains(key))
+            .map(|(_, seen)| Reading {
+                at: 0,
+                path: seen.path.to_owned(),
+                label: seen.label.to_owned(),
+                bytes: 0,
+                mapped: false,
+                literal: seen.literal,
+            })
+            .collect()
+    }
+
+    /// What changed in a drive's folders since the map before this one.
+    /// `names` are all that are there now, whether they were measured or not.
+    fn follow_folders(&mut self, at: u64, root: &str, names: Vec<String>, rows: &mut Vec<Reading>) {
+        let before = (self.listings.iter())
+            .position(|listing| listing.root == root)
+            .map(|place| self.listings.remove(place));
+        let mut last = BTreeMap::new();
+        for r in self.readings.iter().filter(|r| r.mapped) {
+            if let Some(name) = directly_in(root, &r.path) {
+                last.insert(name, r);
+            }
+        }
+        // Not there at the time of the last map.
+        let mut made = Vec::new();
+        if let Some(before) = before {
+            for row in rows.iter().filter(|row| row.bytes > 0) {
+                if directly_in(root, &row.path).is_some_and(|name| {
+                    !before.names.contains(&name)
+                        && last.get(&name).is_none_or(|r| r.at < before.at)
+                }) {
+                    made.push(Reading {
+                        at: before.at,
+                        bytes: 0,
+                        ..row.clone()
+                    });
+                }
+            }
+        }
+        // Not there any more.
+        let here: HashSet<_> = names.iter().collect();
+        for r in last.into_iter().filter(|(name, _)| !here.contains(name)) {
+            if r.1.bytes > 0 {
+                rows.push(Reading {
+                    bytes: 0,
+                    ..r.1.clone()
+                });
+            }
+        }
+        self.readings.extend(made);
+        if names.len() <= MAX_NAMES && names.iter().all(|name| bounded(root, name)) {
+            self.listings.push(Listing {
+                at,
+                root: root.to_owned(),
+                names,
+            });
+            keep_latest(&mut self.listings, MAX_LISTINGS);
+        }
+    }
+
+    fn prune_state(&self) -> (usize, usize, usize, usize, usize, bool) {
         (
             self.points.len(),
             self.readings.len(),
             self.receipts.len(),
             self.volumes.len(),
+            self.listings.len(),
             self.periodic,
         )
     }
@@ -242,6 +379,7 @@ impl Journal {
         self.points.retain(|p| current(p.at));
         self.readings.retain(|r| current(r.at));
         self.receipts.retain(|r| current(r.at));
+        self.listings.retain(|l| current(l.at));
         self.points.sort_by_key(|p| p.at);
         self.readings.sort_by_key(|r| r.at);
         self.receipts.sort_by_key(|r| r.at);
@@ -284,6 +422,11 @@ impl Journal {
                     .iter()
                     .map(|r| volume(&r.path).to_ascii_uppercase()),
             )
+            .chain(
+                self.listings
+                    .iter()
+                    .map(|l| volume(&l.root).to_ascii_uppercase()),
+            )
             .collect();
         self.volumes
             .retain(|v| live.contains(&v.drive.to_ascii_uppercase()));
@@ -309,6 +452,8 @@ impl Journal {
                     .retain(|r| !volume(&r.path).eq_ignore_ascii_case(drive));
                 self.receipts
                     .retain(|r| !volume(&r.path).eq_ignore_ascii_case(drive));
+                self.listings
+                    .retain(|l| !volume(&l.root).eq_ignore_ascii_case(drive));
                 known.serial = serial;
             }
         } else {
@@ -751,7 +896,21 @@ impl History {
         self.record(space, !self.demo, |_, _| {});
     }
 
-    pub fn record_scan(&mut self, report: &Report, space: Option<(u64, u64)>) {
+    /// Where something was the last time, or was cleared since. A scan that
+    /// doesn't find the place any more says so.
+    pub fn places(&self) -> Vec<PathBuf> {
+        (self.data.last_seen().into_values())
+            .filter_map(|seen| seen.filled.then(|| PathBuf::from(seen.path)))
+            .collect()
+    }
+
+    /// `empty` are the places that were checked and have nothing to clean.
+    pub fn record_scan(
+        &mut self,
+        report: &Report,
+        empty: &[PathBuf],
+        space: Option<(u64, u64)>,
+    ) {
         let mut rows: Vec<_> = report
             .findings
             .iter()
@@ -765,7 +924,12 @@ impl History {
                 literal: crate::Core::catalog::literal_group(&r.group),
             })
             .collect();
+        let empty: HashSet<_> = empty
+            .iter()
+            .map(|path| path.to_string_lossy().to_lowercase())
+            .collect();
         self.record(space, false, move |data, at| {
+            rows.extend(data.emptied(&empty));
             // Prioritise recently cleared locations even if their new size is small.
             let tracked: HashSet<_> = data
                 .receipts
@@ -795,6 +959,18 @@ impl History {
         }
         let gaps = map.gaps();
         let root = map.root.trim_end_matches(['\\', '/']);
+        let shown = safe_display(root).to_lowercase();
+        // Something unknown directly in the drive could be any of its folders.
+        let mut names = Some(Vec::new());
+        for path in map.unread() {
+            match directly_in(&shown, path) {
+                Some(name) => names.iter_mut().for_each(|names| names.push(name.clone())),
+                None if safe_display(path).trim_end_matches(['\\', '/']).to_lowercase() == shown => {
+                    names = None;
+                }
+                None => (),
+            }
+        }
         let mut rows = BTreeMap::new();
         for folder in &map.folders {
             let Some(name) = folder
@@ -804,11 +980,13 @@ impl History {
             else {
                 continue;
             };
-            if name.is_empty()
-                || name.contains(['\\', '/'])
-                || !bounded(&folder.path, name)
-                || gaps.contains(&folder.path)
-            {
+            if name.is_empty() || name.contains(['\\', '/']) {
+                continue;
+            }
+            if let Some(names) = &mut names {
+                names.push(safe_display(name).to_lowercase());
+            }
+            if !bounded(&folder.path, name) || gaps.contains(&folder.path) {
                 continue;
             }
             rows.insert((folder.bytes, &folder.path), name);
@@ -816,7 +994,7 @@ impl History {
                 rows.pop_first();
             }
         }
-        let rows: Vec<_> = rows
+        let mut rows: Vec<_> = rows
             .into_iter()
             .map(|((bytes, path), label)| Reading {
                 at: 0,
@@ -829,6 +1007,11 @@ impl History {
             })
             .collect();
         self.record(None, false, move |data, at| {
+            if let Some(mut names) = names {
+                names.sort_unstable();
+                names.dedup();
+                data.follow_folders(at, &shown, names, &mut rows);
+            }
             data.readings
                 .extend(rows.into_iter().map(|reading| Reading { at, ..reading }));
         });

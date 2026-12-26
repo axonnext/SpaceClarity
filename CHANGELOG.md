@@ -2,7 +2,103 @@
 
 [Project overview](README.md) · [Detailed version history](REFERENCE.md#version-numbering) · [Verification notes](REFERENCE.md#verification)
 
-These notes cover development from 0.14 to 0.16. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+These notes cover development from 0.14 to 0.19. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+
+## 0.19.2
+
+**Scan.** In a small window too, **Looking Around Your PC** shows all twelve categories at once. Until now, you had to scroll to the last two.
+
+## 0.19.1
+
+**Window.** On a small screen, the window opens in a size that fits. Until now, its lower part with the buttons was below the taskbar, for example on a laptop with 1920 × 1080 pixels at 150%. If you close the window to the notification area and then disconnect the screen it was on, it opens on another one.
+
+## 0.19.0
+
+**Cleanup.** **Confirm Cleanup** shows the locations in full. Until now, longer paths were cut off although there was room for them.
+
+## 0.18.9
+
+**Installs.** An app that is installed for your account only, in `AppData\Local\Programs`, is listed under its own name in **Installs** and **Live Activity**. Until now, all of these apps were a single folder with the name Programs.
+
+## 0.18.8
+
+**What Changed?** Folders directly on a drive that are new, or were deleted, since the last scan in Disk Atlas are listed too. Until now, only folders that both scans had found were compared, so a new folder with 100 GiB in it wasn’t mentioned.
+
+## 0.18.7
+
+**What Came Back?** If nothing came back to a location after a cleanup, the next scan says so and shows it as 100% retained. Until now, it stayed on **Pending** for ever. **What Changed?** lists the locations that were emptied as well.
+
+## 0.18.6
+
+**Progress bars.** The bars in Disk Atlas, **Duplicates**, **Compress** and **Apps** are teal like the rest of the app. They used to be blue.
+
+## 0.18.5
+
+**Space Rewind.** With only one reading, the page tells you to run a scan. Until now, it asked you to choose a later reading, although there was none.
+
+## 0.18.4
+
+**Apps.** Folders that Windows keeps for all apps, such as `CrashDumps` and `D3DSCache`, are part of **Shared Components**. Until now, they were listed as apps.
+
+## 0.18.3
+
+**Reports.** If you choose a baseline that isn’t a scan report, such as `settings.axn2`, the message says so. Until now, it complained about a date.
+
+## 0.18.2
+
+**Make Room.** The check boxes always show what is in the plan. Until now, a box could stay empty although its location was in the plan, if you clicked the box first and then its row. These boxes, and the ones for **Keep This Category** and **Include Planned Cleanup**, are teal like all the others.
+
+## 0.18.1
+
+**Locations.** Paths are written the way Windows writes them. Until now, many of them had both kinds of slashes, such as `C:\Users\Alex\AppData\Local\Google/Chrome/User Data`, in **Cleanup**, **Apps**, **Reports** and the lists in **Insights**. Steam’s folder is no longer in small letters. Earlier reports and readings are shown in the same way, so comparisons with them still match.
+
+## 0.18.0
+
+**Treemap.** The selected file has an outline that can be seen everywhere. Until now, it was white on white in light mode while the names of folders were shown.
+
+## 0.17.9
+
+**Dialogs.** **Saved Reports**, and **Location** in **Apps**, darken the whole window like every other dialog. Until now, a bright edge was left around the page. **Escape** closes both of them, also after you’ve used **Tab**.
+
+## 0.17.8
+
+**Dark mode.** Scroll bars, the folder symbol and the check mark in **Report Saved** are now easy to see. Scroll bars and the check mark were almost as dark as the page, and the folder symbol was nearly white.
+
+## 0.17.7
+
+**Layout.** In **Installs** and **Live Activity**, all amounts are in one column, also if a row has an arrow. The colour squares above the chart in **Space Rewind** are level with their names, and the texts on the left of the result card start at the same edge.
+
+## 0.17.6
+
+**Numbers.** Numbers over 999 have commas everywhere, for example 36,420 files. Until now, only some of the numbers in **Reports** had them.
+
+## 0.17.5
+
+**Scan.** **Looking Around Your PC** always lists the same twelve categories, six on each side. Until now, a category was missing if your PC had nothing in it. It now shows 0 B once the scan is complete.
+
+## 0.17.4
+
+**Languages.** When you change the language, the message at the top of the window changes with the rest of it.
+
+## 0.17.3
+
+**Layout.** Some texts were cut off in small windows, or in other languages: the hint in the search of Disk Atlas and its lists of sizes, notes in the folder list of **Installs**, and the translation status in **Settings**. They fit now.
+
+## 0.17.2
+
+**Compress.** A folder that you choose stands for everything inside it. Games in it are no longer listed as well, so their savings don’t count twice.
+
+## 0.17.1
+
+**Compress.** Another drive stops the search on the one before. Until now that search went on, and its result was thrown away. A folder that you choose on another drive starts with an empty list, also on a drive that you connected after opening the page.
+
+## 0.17.0
+
+**Compress.** Games in a Steam library inside a folder such as `D:\Games` are listed one by one. Until now the whole library was a single entry with the name `steamapps`. Games in a launcher’s folder there, such as `D:\Games\Epic Games`, are listed one by one too.
+
+## 0.16.9
+
+**Drawings.** The ring in Disk Atlas, the one that shows the progress of a scan or cleanup, check marks, symbols, the AXON Next logo and the preview of the result card had rough edges at some window sizes and display scales. They are now drawn in exactly the size in which you see them.
 
 ## 0.16.8
 

@@ -45,7 +45,7 @@ SpaceClarity watches the Windows process and recognisable setup helpers that out
 
 Review additions, edits and removals alongside the system drive’s free-space change. Running other installers at the same time makes the results harder to interpret.
 
-The tracker compares file metadata in local and roaming application data, shared program data and both Program Files folders. It allows up to 80,000 entries or four seconds per root for each pass. A partial comparison excludes uncertain paths. Choose **View Details** for the comparison or select a flagged folder to inspect its recorded issues. Folder totals use logical file lengths. Other processes, compression and changes outside the watched folders can all affect the drive reading. A label records what you were doing and cannot prove which process changed a file. There is no rollback operation.
+The tracker compares file metadata in local and roaming application data, shared program data and both Program Files folders. An app that is installed for your account only, in `AppData\Local\Programs`, is listed under its own name. It allows up to 80,000 entries or four seconds per root for each pass. A partial comparison excludes uncertain paths. Choose **View Details** for the comparison or select a flagged folder to inspect its recorded issues. Folder totals use logical file lengths. Other processes, compression and changes outside the watched folders can all affect the drive reading. A label records what you were doing and cannot prove which process changed a file. There is no rollback operation.
 
 ## 5. [Live Activity](docs/19-live-monitor.png)
 
@@ -69,7 +69,7 @@ Choose the fewest locations or restrict suggestions to caches. Protect categorie
 
 ### Compress instead of deleting
 
-Select **Compress** at the top of Make Room to free space without deleting anything. **Find Folders** looks for games and programs on the drive, and **Choose Folder…** adds one of your own. SpaceClarity reads samples of the files and shows about how much space [each folder would free](docs/13b-compress.png). Pick a **Method**, select folders until the goal is met and choose **Review Selection**.
+Select **Compress** at the top of Make Room to free space without deleting anything. **Find Folders** looks for games and programs on the drive, and **Choose Folder…** adds one of your own, which takes the place of any folders inside it or around it. SpaceClarity reads samples of the files and shows about how much space [each folder would free](docs/13b-compress.png). Pick a **Method**, select folders until the goal is met and choose **Review Selection**.
 
 | Method | What it does |
 | --- | --- |
@@ -87,7 +87,7 @@ A compressed folder shows how much it saves. **Decompress** stores its files as 
 
 After a confirmed permanent cleanup, run another scan to see how much space stayed clear. The comparison uses the latest removal recorded for each location and subtracts the estimated amount left behind. A location that had 2 GiB removed and subsequently gained 500 MiB has kept roughly three quarters of that recovery.
 
-A location stays pending until it can be measured again. Growth counts up to the amount originally cleared. New cache entries and regenerated copies can look alike, so this measurement cannot identify which files returned.
+A location stays pending until the next scan can check it. If there is nothing to clean in it then, or it no longer exists, 100% is retained. Growth counts up to the amount originally cleared. New cache entries and regenerated copies can look alike, so this measurement cannot identify which files returned.
 
 ## 8. [Space Rewind](docs/12-space-rewind.png)
 
@@ -99,9 +99,9 @@ For example, if the range starts at 350.9 GiB free, a reading of 349.2 GiB shows
 
 The Home summary compares the system drive’s first and last recorded values in the latest 30-day window. Select the summary to open that same range in Rewind. Visiting Home by itself preserves the drive you selected in Insights.
 
-The time ranges cover 24 hours, 7, 30, 90 or 365 days, subject to retention. A rise of at least 1 GiB and 25% within two days counts as sudden. Growth on at least three different days counts as recurring if the net change is positive. A gap in the readings stays unknown. The app compares matching locations and keeps different volumes separate when it detects a drive change.
+The time ranges cover 24 hours, 7, 30, 90 or 365 days, subject to retention. A rise of at least 1 GiB and 25% within two days counts as sudden. Growth on at least three different days counts as recurring if the net change is positive. A gap in the readings stays unknown. The app compares matching locations and keeps different volumes separate when it detects a drive change. A folder directly on the drive that is new, or gone, since the last scan in Disk Atlas is listed as well.
 
-**Scan My PC** measures eligible cleanup data. To record whole-folder sizes, open **Disk Atlas** and map a drive separately. A cache can appear inside a mapped folder, so adding the two changes together could double-count the same files. Each scan keeps up to 80 location readings, prioritising previously cleaned locations and large findings. Each map can add up to 48 top-level folder readings.
+**Scan My PC** measures eligible cleanup data. To record whole-folder sizes, open **Disk Atlas** and map a drive separately. A cache can appear inside a mapped folder, so adding the two changes together could double-count the same files. Each scan keeps up to 80 location readings, prioritising previously cleaned locations and large findings. Each map can add readings of the 48 largest top-level folders, and of those that are gone.
 
 ## 9. [Storage Simulator](docs/14-simulator.png)
 

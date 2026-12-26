@@ -994,7 +994,7 @@ fn recycle_with(
         out.messages
             .push(t("{} file(s) moved to the Recycle Bin.").replacen(
                 "{}",
-                &out.recycled_files.to_string(),
+                &crate::Core::number(out.recycled_files.into()),
                 1,
             ));
     }

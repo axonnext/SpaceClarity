@@ -204,9 +204,16 @@ impl Pack {
     fn summary(&self, remaining: &str) -> String {
         let total = KEYS.len();
         let count = self.words.len();
-        let mut line = format!("{} · {count}/{total} · {}%", self.name, count * 100 / total);
+        let number = |n: usize| super::number(n as u128);
+        let mut line = format!(
+            "{} · {}/{} · {}%",
+            self.name,
+            number(count),
+            number(total),
+            count * 100 / total
+        );
         if count < total {
-            line.push_str(&format!(" · {} {remaining}", total - count));
+            line.push_str(&format!(" · {} {remaining}", number(total - count)));
         }
         line
     }
@@ -421,6 +428,13 @@ impl Catalogue {
             .or_else(|| self.packs[0].words.get(key))
             .or_else(|| self.builtin.get(key))
             .map(String::as_str)
+    }
+
+    /// The key of a text that one of the languages shows as it is.
+    fn key_of(&self, text: &str) -> Option<&'static str> {
+        KEYS.iter().map(|&(key, _)| key).find(|key| {
+            (0..self.packs.len()).any(|index| self.lookup(key, index) == Some(text))
+        })
     }
 
     // Translate only known application diagnostics. Keep the original technical
@@ -641,6 +655,11 @@ pub fn set_language(tag: &str) {
 pub fn t(key: &str) -> String {
     catalogue().translate(key, ACTIVE.read().unwrap().index)
 }
+/// A text from the language before, in the one shown now. `None` if it isn't
+/// one of SpaceClarity's own texts, or has something else in it.
+pub(crate) fn again(text: &str) -> Option<String> {
+    catalogue().key_of(text).map(t)
+}
 pub(crate) fn diagnostic(error: impl std::fmt::Display) -> String {
     let message = error.to_string();
     catalogue().diagnostic(&message, ACTIVE.read().unwrap().index)
@@ -710,7 +729,7 @@ fn alphabetical(a: &str, b: &str, _: &str) -> std::cmp::Ordering {
 /// number correctly: `one` is the whole phrase for exactly one, such as
 /// "1 file", and `many` the template for any other number, such as "{} files".
 pub fn count(n: u128, one: &str, many: &str) -> String {
-    count_shown(n == 1, &n.to_string(), one, many)
+    count_shown(n == 1, &super::number(n), one, many)
 }
 /// As `count`, for a number already written out for display.
 pub fn count_shown(one_item: bool, shown: &str, one: &str, many: &str) -> String {
@@ -826,6 +845,20 @@ mod tests {
             names.sort_by(|a, b| alphabetical(a, b, language));
             assert_eq!(names, sorted, "{language}");
         }
+    }
+    #[test]
+    fn a_text_on_the_screen_leads_back_to_its_key() {
+        let c = catalogue();
+        for key in [
+            "Scan cancelled.",
+            "Scan again from Home to apply the cache setting.",
+        ] {
+            for index in 0..c.packs.len() {
+                assert_eq!(c.key_of(&c.translate(key, index)), Some(key));
+            }
+        }
+        assert_eq!(c.key_of(r"C:\Demo: Access is denied."), None);
+        assert_eq!(c.key_of(""), None);
     }
     #[test]
     fn title_case_is_for_display_only() {
@@ -948,6 +981,9 @@ mod tests {
         assert_eq!(file_count(0), "0 files");
         assert_eq!(file_count(1), "1 file");
         assert_eq!(file_count(2), "2 files");
+        assert_eq!(file_count(999), "999 files");
+        assert_eq!(file_count(36_420), "36,420 files");
+        assert_eq!(file_count(1_000_000), "1,000,000 files");
         assert_eq!(count(1, "1 skipped", "{} skipped"), "1 skipped");
         assert_eq!(count_shown(false, "1,024", "1 location", "{} locations"), "1,024 locations");
         let c = catalogue();

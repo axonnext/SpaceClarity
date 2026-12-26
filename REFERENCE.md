@@ -1,4 +1,4 @@
-# SpaceClarity 0.16.8 reference and development history
+# SpaceClarity 0.19.2 reference and development history
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
@@ -12,7 +12,7 @@ Choose **Settings → Open Help** to open the [illustrated guide](SpaceClarity-H
 
 A native 64-bit helper checks the installation folder’s ownership, permissions and path during installation, repair and removal. A reused folder must also protect the files it passes rights on to, and standard users must be able to open it and read and run its files. After copying, Setup gives every installed file its own protected permissions: only Administrators and Windows can change it, and every user can read and run it. An update first checks anything it would keep, such as an extra dictionary. Setup displays the reason for a rejected folder in the setup language. A folder that still holds SpaceClarity’s own files after Windows stopped listing it in **Settings → Apps** is reinstalled in place: Setup replaces those files, protects them and registers SpaceClarity again. Anything else in it apart from `Data` and `Languages` still stops Setup. If an update is interrupted, for example by a power cut, run Setup again: it puts the earlier files back and then installs its own version. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries and only administrators can change them. Only one SpaceClarity Setup or uninstaller runs on a PC at a time, in any session. Each reads the registered installation again just before it changes a file, and stops without changing anything if another program installed, updated or removed SpaceClarity while its window was open. The uninstaller also checks again that SpaceClarity isn’t running.
 
-Run `SpaceClarity-0.16.8-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
+Run `SpaceClarity-0.19.2-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
 
 Run the installer again for the installed version to repair the program and Help, check the installed files, restore shortcuts or remove SpaceClarity. Setup checks file permissions and compares SHA-256 digests for the program, twelve bundled resources and the uninstaller. It generates a fresh copy of the uninstaller in a temporary folder for comparison. Setup copies the results to the clipboard only when you choose **Copy details**.
 
@@ -33,6 +33,102 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 ## Version numbering
 
 SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for the release history.
+
+## What changed in 0.19.2
+
+**Scan.** If the page is less than 583 pixels high, it uses smaller drawings and rows. That is enough for six rows even in the smallest window.
+
+## What changed in 0.19.1
+
+**Window.** SpaceClarity asks Windows on which screen a new window would open, and how much of that screen the taskbar leaves free. At 100%, the window normally has 1120 × 760 pixels inside its frame, and at least 880 × 620. If you open it again from the notification area, it’s where it was, unless its screen has changed since.
+
+## What changed in 0.19.0
+
+**Cleanup.** Each row of **Confirm Cleanup** gives its path all the room that the action on the right leaves. Point at a path that is still too long to read all of it.
+
+## What changed in 0.18.9
+
+**Installs.** `AppData\Local\Programs` is read like the Program Files folders: each folder in it is an app of its own, with its own share of the limit on entries. Files directly in it are listed under **Programs**. Comparisons that were saved before stay as they are.
+
+## What changed in 0.18.8
+
+**What Changed?** For each drive, `history.axn2` holds the names of the folders that were directly on it at the last scan in Disk Atlas. A folder that wasn’t among them starts at 0 B at the time of that scan. One that isn’t there any more ends at 0 B. A folder that couldn’t be read at the time counts as neither new nor deleted. The first scan with this version makes the list, so new folders are found from the second one on.
+
+## What changed in 0.18.7
+
+**What Came Back?** A scan notes which locations it could read without finding anything to clean, and which ones no longer exist. If something was found or cleaned there before, the history gets a reading of 0 B, once for as long as the location stays empty. A location that couldn’t be checked stays on **Pending**. To see whether a place still exists, SpaceClarity looks it up folder by folder, without opening it, following links or asking a network drive.
+
+## What changed in 0.18.6
+
+**Progress bars.** While a search doesn’t know yet how many files there are, a part of the bar moves along it, as before.
+
+## What changed in 0.18.5
+
+**Space Rewind.** The hint appears whenever the chosen range has fewer than two readings.
+
+## What changed in 0.18.4
+
+**Apps.** This applies to the folders `Comms`, `ConnectedDevicesPlatform`, `CrashDumps`, `D3DSCache`, `ElevatedDiagnostics`, `IsolatedStorage`, `Microsoft Help`, `Microsoft_Corporation`, `PlaceholderTileLogoFolder`, `Publishers` and `VirtualStore`. A scan never offers any of them as a leftover either.
+
+## What changed in 0.18.3
+
+**Reports.** The type of the document is checked before its contents. The settings, the drive history and the installation history are in the same folder as the reports, so they are easy to pick by mistake.
+
+## What changed in 0.18.2
+
+**Make Room.** A click on the box and a click on the rest of the row do the same thing, and the box follows the plan after either of them, also when you ask for another plan.
+
+## What changed in 0.18.1
+
+**Locations.** Windows accepts both kinds of slashes, so cleanup always worked on the right folders. Steam registers its own folder in small letters and with forward slashes. SpaceClarity asks the drive how its name is written, unless a link is in the way. The paths in reports and histories from earlier versions are converted when they are read. The files of the reports don’t change. The history is saved in the new form together with the next reading.
+
+## What changed in 0.18.0
+
+**Treemap.** The outline is white with a thin dark line around it, so it stands out from blocks of every colour and from the gaps between folders, in light and dark mode.
+
+## What changed in 0.17.9
+
+**Dialogs.** All six dialogs that cover the window use the same shade over the page behind them. While **Saved Reports** or **Location** is open, the buttons at the top can’t be used.
+
+## What changed in 0.17.8
+
+**Dark mode.** In dark mode, Slint draws the handle of a scroll bar in white with an opacity of 8 percent. SpaceClarity draws it again in the same place, in the colour of outlines. The folder symbol has a second drawing for dark mode. The Recycle Bin list, the installer in **Installs**, the search results in Disk Atlas and the treemap use it.
+
+## What changed in 0.17.7
+
+**Layout.** If one of the folders in **Installs** or **Live Activity** has an arrow, every row leaves room for one, and so does the heading of the column.
+
+## What changed in 0.17.6
+
+**Numbers.** One function writes every number that the app shows, in every language, in a text copy of a report and on the result card. Numbers that identify something, such as process IDs and Windows error codes, have no commas. Neither have the numbers in saved `.axn2` files.
+
+## What changed in 0.17.5
+
+**Scan.** The checklist has a row for each of the twelve categories, whether or not this PC has a location for it. Windows.old is counted in **Windows Leftovers**, and **Unverified App Folders** takes the place of **Leftover App Folders** if the list of installed apps was incomplete. If an administrator window can’t use your account’s own access, the categories in your own folders say **Partial**, and so does the heading.
+
+## What changed in 0.17.4
+
+**Languages.** The message at the top of the window stayed in the language in which it had come up. It now changes with the language, unless it has a path, a number or a text from Windows in it.
+
+## What changed in 0.17.3
+
+**Layout.** Every page was drawn in all six languages and in windows from 880 × 620 pixels, the smallest size, to 1900 × 1000, and every text that didn’t fit was listed. The hint in the search of Disk Atlas and the notes in **Installs** now get smaller letters if they are too long, as other labels do. In the smallest windows, the list of files in Disk Atlas is a little wider, so **Smallest Size** and **Largest Size** fit in every language.
+
+## What changed in 0.17.2
+
+**Compress.** A folder chosen with **Choose Folder…** takes the place of the folders inside it and around it, whether the search found them or you chose them earlier. No file is on the list twice, so **Estimated Savings** is right however many folders you select.
+
+## What changed in 0.17.1
+
+**Compress.** A search belongs to the drive it was started for. If the plan changes to another drive, the search stops at once and the list is empty. If you choose a folder on a drive that wasn’t connected when Make Room was opened, the list of drives is read again. Until now, nothing happened.
+
+## What changed in 0.17.0
+
+**Compress.** Every game that Steam has a manifest for is an entry of its own, and a folder with such games in it is never one. Folders with the names that launchers use (`Epic Games`, `GOG Games`, `XboxGames`, `Riot Games`, `EA Games`, `Ubisoft Games` and `Games`) can be inside each other.
+
+## What changed in 0.16.9
+
+**Drawings.** Slint’s software renderer takes single pixels from a picture that doesn’t have the size in which it is shown. The rings, the AXON Next logo and the preview of the result card are now calculated for the exact number of pixels on the screen. Check marks and symbols are drawn from their SVG shapes in the size needed, so the copies that were made of them at build time are gone.
 
 ## What changed in 0.16.8
 
@@ -487,7 +583,7 @@ Select **Insights** to switch between the nine tools. To see them with fictional
 
 ## Review a cleanup
 
-1. On [Home](docs/01-home.png), choose **Scan My PC**. [Looking Around Your PC…](docs/02-scanning.png) shows the current location and a running total. The checklist stays visible for at least five seconds. The saved report covers cleanup locations only. Choose **Cancel Scan** to stop early.
+1. On [Home](docs/01-home.png), choose **Scan My PC**. [Looking Around Your PC…](docs/02-scanning.png) shows the current location and a running total. The checklist has the same twelve categories on every PC and stays visible for at least five seconds. The saved report covers cleanup locations only. Choose **Cancel Scan** to stop early.
 2. When the heading changes to [Scan Complete](docs/02b-scan-complete.png), the checklist stays in place and the button changes to **View Results**. If **Report Saved** appears, choose **Close** or press **Escape**. Read the category sizes, total found, locations checked and entries examined at your own pace. The message “No files were removed.” confirms that the scan left your files alone. Choose **View Results** to open **Safe to Clean**.
 3. Review [categories and sizes](docs/03-results.png). Under **App Caches**, leave Steam and Epic web caches unchecked to keep their cookies and saved sessions. [Expand a downloads category](docs/04-review.png) to select individual files. Expand the [Recycle Bin](docs/03b-recycle-bin.png) and check only the items you want to remove. Expand [Windows Leftovers](docs/03c-windows-leftovers.png) to review locations selected for permanent deletion. Inspect [Leftover App Folders](docs/04d-appdata.png) before manually selecting any you no longer need. Check **Unverified App Folders** carefully. The installed application list was incomplete, so an application may still need them.
 4. Choose **Review Cleanup**. Read the [confirmation list](docs/04b-confirm.png), including the actions for permanent deletion, recycling and opening another application. Choose **Cancel** to revise the selection or **Clean Selected Items** to proceed.
@@ -856,7 +952,7 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.16.8-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
+Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.19.2-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
 
 ## Verification
 

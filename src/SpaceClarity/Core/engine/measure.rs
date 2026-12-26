@@ -98,8 +98,10 @@ impl Walk<'_> {
 
 /// What was measured at one location.
 pub(super) enum Measured {
-    /// Nothing here can be offered.
+    /// Nothing here can be offered, or it could not be read.
     Nothing,
+    /// Read, and there is nothing to clean in it.
+    Empty,
     /// Windows or Steam removes it as a whole. Its files were only counted.
     System { bytes: u64, files: u64 },
     Files(Files),
@@ -247,7 +249,7 @@ impl<'a> Locations<'a> {
     }
 }
 
-fn link(meta: &fs::Metadata) -> bool {
+pub(super) fn link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -297,8 +299,11 @@ impl Location {
             entries.extend(part.entries);
             dirs.extend(part.dirs);
         }
-        if entries.is_empty() || revalidate_read_directories(&self.parents).is_err() {
+        if revalidate_read_directories(&self.parents).is_err() {
             return Measured::Nothing;
+        }
+        if entries.is_empty() {
+            return Measured::Empty;
         }
         Measured::Files(Files {
             root: root.clone(),
@@ -552,7 +557,7 @@ pub(super) fn finding(
     cancelled: bool,
 ) -> Option<Finding> {
     let files = match measured {
-        Measured::Nothing => return None,
+        Measured::Nothing | Measured::Empty => return None,
         Measured::Bin(listing) => return bin_row(rule, listing, cancelled),
         Measured::System { bytes, files } => {
             return (bytes != 0 && bytes >= rule.min_bytes).then(|| Finding {
@@ -701,6 +706,51 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    #[test]
+    fn an_empty_place_is_told_from_one_that_cannot_be_read() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        for folder in ["cleared/left behind", "filled", "own"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("filled/file"), b"12345").unwrap();
+        let protected = ProtectedDirectories {
+            installation: directory_identity(&root.join("own")).unwrap(),
+            data: directory_identity(&root.join("own")).unwrap(),
+        };
+        let rules: Vec<_> = ["cleared", "filled", "own", "missing"]
+            .map(|name| rule(root.join(name), Action::Cache))
+            .into();
+        let stop = AtomicBool::new(false);
+        let locations = Locations::new(&rules, Some(&protected), &stop, None, false);
+        locations.read(0..rules.len(), false, |next| {
+            assert!(matches!(next().unwrap(), Measured::Empty));
+            assert!(matches!(next().unwrap(), Measured::Files(_)));
+            assert!(matches!(next().unwrap(), Measured::Nothing));
+            assert!(matches!(next().unwrap(), Measured::Nothing));
+        });
+    }
+
+    #[test]
+    fn a_place_that_is_gone_is_known_by_its_name() {
+        if crate::Core::platform::inconclusive_without_standard_session() {
+            return;
+        }
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        fs::create_dir(root.join("folder")).unwrap();
+        fs::write(root.join("file"), b"12345").unwrap();
+        let places = ["folder", "file", "missing", "missing/folder/file"].map(|p| root.join(p));
+        let asked = [places.to_vec(), vec!["relative".into()]].concat();
+        assert_eq!(gone(asked), places[2..]);
+        // Nobody follows a link to find out.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("folder"), root.join("link")).unwrap();
+            assert!(gone(vec![root.join("link/missing")]).is_empty());
+        }
     }
 
     #[test]

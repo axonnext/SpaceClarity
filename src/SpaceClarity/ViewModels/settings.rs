@@ -3,7 +3,7 @@ use crate::Core::localise::diagnostic;
 use crate::MainWindow::tray::Tray;
 use crate::{
     Core::{
-        format_bytes,
+        format_bytes, number,
         localise::{self, set_language, t},
         platform::{self, startup},
         storage::{self, Settings},
@@ -445,7 +445,7 @@ impl Preferences {
                         failures.push_str(&format!(
                             "\n\n{} {}",
                             t("Additional files skipped"),
-                            report.skipped - report.failures.len()
+                            number((report.skipped - report.failures.len()) as u128)
                         ));
                     }
                     w.global::<SettingsData>()
@@ -453,9 +453,9 @@ impl Preferences {
                     format!(
                         "{} {}   {} {}",
                         t("Files protected"),
-                        report.changed,
+                        number(report.changed as u128),
                         t("Files skipped"),
-                        report.skipped
+                        number(report.skipped as u128)
                     )
                 }
                 Ok(Err(error)) => diagnostic(error),

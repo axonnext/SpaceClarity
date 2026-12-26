@@ -264,6 +264,28 @@ pub struct ReportItem {
     pub files: u64,
 }
 
+/// A saved location, with the separators of Windows between its folders.
+/// Reports and histories from 0.18.0 and earlier have some forward slashes,
+/// which can't be part of a name on Windows.
+pub(crate) fn native_location(path: &mut String) {
+    if on_a_drive(path) && path.contains('/') {
+        *path = path.replace('/', r"\");
+    }
+}
+
+impl ReportItem {
+    /// The ID ends with the location, so that the same one is found again in
+    /// a report from another version.
+    fn native(&mut self) {
+        native_location(&mut self.path);
+        if let Some((group, place)) = self.id.split_once('/') {
+            let mut place = place.to_owned();
+            native_location(&mut place);
+            self.id = format!("{group}/{place}");
+        }
+    }
+}
+
 /// Saved reports contain observations. No field authorises any filesystem operation.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Report {
@@ -445,6 +467,8 @@ pub(crate) fn report_options(bytes: usize) -> serde_axon::Options {
     options
 }
 
+const NOT_A_REPORT: &str = "Choose an AXON Next scan report saved by SpaceClarity.";
+
 pub(crate) fn decode_doc<T: DeserializeOwned>(
     text: &str,
     kind: &str,
@@ -474,6 +498,12 @@ pub(crate) fn decode_doc<T: DeserializeOwned>(
     opts.limits.max_depth = 16;
     let value = serde_axon::from_str_value_with(text, opts).map_err(invalid)?;
     if kind == REPORT_TYPE {
+        // The settings and the history are in the same folder.
+        if !matches!(&value, serde_axon::Value::Node(node) if node.attributes.iter()
+            .any(|(name, value)| name == "document_type" && value.as_str() == Some(REPORT_TYPE)))
+        {
+            return Err(invalid(NOT_A_REPORT));
+        }
         pretty::check_created(&value)?;
     }
     let Document::AxonDoc {
@@ -1179,13 +1209,16 @@ pub(crate) fn has_report_header(text: &str) -> bool {
 
 pub(crate) fn decode_report(text: &str) -> io::Result<Report> {
     check_report_size(text.len())?;
-    if has_report_header(text)
+    let mut report: Report = if has_report_header(text)
         && let Ok(report) = pretty::read(text)
     {
-        return Ok(report);
-    }
-    // A valid AXON document can use other whitespace or field ordering.
-    decode_doc(text, REPORT_TYPE, REPORT_LIMIT)
+        report
+    } else {
+        // A valid AXON document can use other whitespace or field ordering.
+        decode_doc(text, REPORT_TYPE, REPORT_LIMIT)?
+    };
+    report.findings.iter_mut().for_each(ReportItem::native);
+    Ok(report)
 }
 
 // Local formatting for measurements used by the history and activity screens.
@@ -1589,16 +1622,17 @@ pub struct Change {
     pub delta: i128,
 }
 
+/// Whether this is a full path on a drive with a letter.
+fn on_a_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+}
+
 /// Compare saved observations without accessing the file system. Keep folder
 /// case and literal dot-dot components distinct, including on Unix hosts.
 pub(crate) fn map_key(path: &str) -> String {
     let local = path.strip_prefix(r"\\?\").unwrap_or(path);
     let bytes = local.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'/' | b'\\')
-    {
+    if on_a_drive(local) {
         let mut key = String::with_capacity(local.len());
         key.push(char::from(bytes[0].to_ascii_uppercase()));
         key.push_str(":/");
@@ -1658,9 +1692,10 @@ pub(crate) fn comparison_uncertainty(a: &SpaceMap, b: &SpaceMap) -> Uncertainty 
 }
 
 /// Folder totals describe the same subtree at two times, so ancestor and descendant
-/// deltas overlap. Category-only scans use the rule ID and path as the stable identity.
+/// deltas overlap. Category-only scans use the rule ID and path as the stable identity,
+/// in small or capital letters, and show the newer path.
 pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
-    let mut totals: BTreeMap<(String, String), i128> = BTreeMap::new();
+    let mut totals: BTreeMap<(String, String), (String, i128)> = BTreeMap::new();
     match (&older.space_map, &newer.space_map) {
         (Some(a), Some(b)) if comparable_maps(a, b) => {
             // Missing data on a partial walk is not proof that a folder was
@@ -1718,20 +1753,23 @@ pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
             for (sign, report) in [(-1i128, older), (1i128, newer)] {
                 for item in &report.findings {
                     let display = if item.path.is_empty() {
-                        item.label.clone()
+                        &item.label
                     } else {
-                        item.path.clone()
+                        &item.path
                     };
-                    *totals.entry((item.id.clone(), display)).or_default() +=
-                        sign * i128::from(item.bytes);
+                    let row = totals
+                        .entry((item.id.clone(), display.to_lowercase()))
+                        .or_default();
+                    row.0.clone_from(display);
+                    row.1 += sign * i128::from(item.bytes);
                 }
             }
         }
     }
     let mut result: Vec<_> = totals
-        .into_iter()
+        .into_values()
         .filter(|(_, delta)| *delta != 0)
-        .map(|((_, path), delta)| Change { path, delta })
+        .map(|(path, delta)| Change { path, delta })
         .collect();
     result.sort_unstable_by(|a, b| b.delta.abs().cmp(&a.delta.abs()).then(a.path.cmp(&b.path)));
     result
@@ -2044,6 +2082,18 @@ mod tests {
                 .contains(r#"theme: "light""#)
         );
         assert!(original.validate().is_err());
+    }
+
+    #[test]
+    fn the_settings_are_not_taken_for_a_damaged_report() {
+        let settings = encode(&Settings::default(), SETTINGS_TYPE, SETTINGS_LIMIT).unwrap();
+        for text in [settings.as_str(), "axondoc{data:{schema:1}}"] {
+            assert_eq!(decode_report(text).unwrap_err().to_string(), NOT_A_REPORT);
+        }
+        // A report without a date is still refused for that.
+        let undated = r#"axondoc{document_type:"spaceclarity/scan-report" data:{schema:1}}"#;
+        let reason = decode_report(undated).unwrap_err().to_string();
+        assert!(reason.contains("date and time"), "{reason}");
     }
 
     #[test]
@@ -2971,6 +3021,53 @@ mod tests {
             .map(|c| c.path)
             .collect();
         assert_eq!(shown, [r"C:\Users\Ann\Docs", r"C:\Users\Ann\Music"]);
+    }
+
+    #[test]
+    fn a_location_is_the_same_in_reports_from_every_version() {
+        let row = |id: &str, path: &str, bytes| ReportItem {
+            id: id.into(),
+            path: path.into(),
+            bytes,
+            ..ReportItem::default()
+        };
+        // As 0.18.0 and earlier saved them.
+        let mut earlier = Report::new(&[], None);
+        earlier.findings = vec![
+            row(
+                r"Browsers/c:\users\alex\appdata\local\google/chrome/user data\default\cache",
+                r"C:\Users\Alex\AppData\Local\Google/Chrome/User Data\Default\Cache",
+                70,
+            ),
+            row(
+                r"Steam games/c:/games/steam\steamapps\common\old quest",
+                r"c:/games/steam\steamapps\common\Old Quest",
+                500,
+            ),
+            row("Temporary//home/alex/tmp", "/home/alex/tmp", 1),
+        ];
+        let earlier = decode_report(&encode_report(&earlier).unwrap()).unwrap();
+        let chrome = r"C:\Users\Alex\AppData\Local\Google\Chrome\User Data\Default\Cache";
+        let game = r"C:\Games\Steam\steamapps\common\Old Quest";
+        let shown: Vec<_> = earlier.findings.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            shown,
+            [chrome, r"c:\games\steam\steamapps\common\Old Quest", "/home/alex/tmp"]
+        );
+        let mut now = Report::new(&[], None);
+        now.findings = vec![
+            row(&format!("Browsers/{}", chrome.to_lowercase()), chrome, 95),
+            row(&format!("Steam games/{}", game.to_lowercase()), game, 400),
+            row("Temporary//home/alex/tmp", "/home/alex/tmp", 1),
+        ];
+        let change = |path: &str, delta| Change {
+            path: path.into(),
+            delta,
+        };
+        assert_eq!(
+            compare(&earlier, &now),
+            [change(game, -100), change(chrome, 25)]
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::Core::{
     activity::{
         self, InstallReport, LocationChange, Monitor, Observation, Snapshot, TrackEvent, Tracker,
     },
-    format_bytes,
+    format_bytes, number,
     localise::{count, t},
     storage::local_date,
 };
@@ -378,7 +378,7 @@ impl ActivityState {
             ),
             metric(
                 "Files changed",
-                count.to_string(),
+                number(count),
                 t("Added, edited or removed"),
             ),
             metric(
@@ -387,7 +387,7 @@ impl ActivityState {
                 t("System drive"),
             ),
         ]));
-        d.set_folders(model(folder_rows(&report.locations, false)));
+        show_folders(d, folder_rows(&report.locations, false));
         d.set_footer(
             t(if partial {
                 "Only comparable files are included. Other apps may have changed these folders."
@@ -427,7 +427,7 @@ impl ActivityState {
         let Some(snapshot) = &self.snapshot else {
             // Clear the Slint models too, so a cleared session releases its readings.
             d.set_processes(Default::default());
-            d.set_folders(Default::default());
+            show_folders(d, Vec::new());
             d.set_metrics(Default::default());
             d.set_interval(Default::default());
             d.set_folder_interval(Default::default());
@@ -492,7 +492,7 @@ impl ActivityState {
                 if snapshot.folder_sampled.is_none() {
                     "—".into()
                 } else {
-                    changed.to_string()
+                    number(changed as u128)
                 },
                 folder_timestamp(snapshot),
             ),
@@ -517,13 +517,13 @@ impl ActivityState {
                 })
                 .collect(),
         ));
-        d.set_folders(model(folder_rows(&snapshot.locations, true)));
+        show_folders(d, folder_rows(&snapshot.locations, true));
         let mut notes = vec![];
         if snapshot.unreadable_processes > 0 {
             notes.push(format!(
                 "{}  {}  ·  {}",
                 t("Unavailable processes"),
-                snapshot.unreadable_processes,
+                number(snapshot.unreadable_processes as u128),
                 t("Latest reading")
             ));
         } else if snapshot.process_batched {
@@ -549,6 +549,10 @@ impl ActivityState {
     }
 }
 
+fn show_folders(d: &ActivityData, rows: Vec<ActivityRow>) {
+    d.set_arrows(rows.iter().any(|row| row.partial));
+    d.set_folders(model(rows));
+}
 fn model(rows: Vec<ActivityRow>) -> ModelRc<ActivityRow> {
     ModelRc::new(VecModel::from(rows))
 }
@@ -601,13 +605,15 @@ fn folder_rows(locations: &[LocationChange], compact: bool) -> Vec<ActivityRow> 
         .iter()
         .map(|v| {
             let partial = !v.complete || v.uncertain > 0;
-            let counts = format!("{}  /  {}  /  {}", v.added, v.modified, v.removed);
+            let [added, edited, removed] =
+                [v.added, v.modified, v.removed].map(|files| number(files.into()));
+            let counts = format!("{added}  /  {edited}  /  {removed}");
             let detail = if partial {
                 if v.uncertain > 0 {
                     format!(
                         "{}  {}   ·   {}",
                         t("Known paths excluded"),
-                        v.uncertain,
+                        number(v.uncertain.into()),
                         t("View details")
                     )
                 } else {
@@ -1078,9 +1084,9 @@ impl ActivityState {
                 "{}    ·    {}  {}    ·    {}  {}",
                 t("Unavailable processes"),
                 t("Latest reading"),
-                s.unreadable_processes,
+                number(s.unreadable_processes as u128),
                 t("Previous reading"),
-                previous
+                number(previous as u128)
             );
             view.folders(&s.observations, &s.locations, false, false);
             if s.free.is_none() {

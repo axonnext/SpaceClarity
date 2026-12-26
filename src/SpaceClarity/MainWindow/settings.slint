@@ -1,5 +1,4 @@
-import { ListView, ScrollView } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText, ComboBox, SpinBox } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, ComboBox, SpinBox, ScrollView, ListView } from "../Controls/common.slint";
 
 export global SettingsData {
     in-out property <bool> demo;
@@ -312,10 +311,15 @@ component LanguageProgress inherits Rectangle {
     border-width: 1px;
     border-color: focus-ring.has-focus ? Ui.teal : transparent;
     background: hit.has-hover ? Ui.soft : transparent;
+    // Beside a long button there is only room for smaller letters.
+    measure := Text {
+        visible: false; width: root.width - 22px; wrap: word-wrap;
+        font-size: 12px; text: SettingsData.language-progress;
+    }
     LabelText {
         x: 3px; y: 0px; width: parent.width - 22px; height: 100%;
-        font-size: 12px; color: Ui.teal; wrap: word-wrap;
-        text: SettingsData.language-progress;
+        font-size: measure.preferred-height > root.height ? 10.5px : 12px;
+        color: Ui.teal; wrap: word-wrap; text: SettingsData.language-progress;
     }
     LabelText {
         x: parent.width - 18px; width: 18px; height: 100%;

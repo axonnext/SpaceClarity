@@ -2,9 +2,10 @@
 //! findings can reach the cleanup worker, never a path or action from the UI.
 mod bin;
 use super::{CleanupData, CleanupRow, ConfirmRow, MainWindow};
+use crate::Controls::symbol;
 use crate::Core::localise::diagnostic;
 use crate::Core::{
-    catalog::Action, engine::Finding, format_bytes, localise::t, platform, spacemap::safe_display,
+    catalog::Action, engine::Finding, format_bytes, localise::t, number, platform, spacemap::safe_display,
 };
 use slint::{ComponentHandle, Image, Model, VecModel};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
@@ -169,7 +170,13 @@ fn display_path(f: &Finding) -> String {
 
 fn detail(f: &Finding) -> slint::SharedString {
     if f.rule.action == Action::RecycleBin {
-        format!("{} {} · {}", t("Items selected"), f.files, t("All drives")).into()
+        format!(
+            "{} {} · {}",
+            t("Items selected"),
+            number(f.files.into()),
+            t("All drives")
+        )
+        .into()
     } else if f.rule.group == "Unverified app folders" && f.rule.action == Action::Leftover {
         format!(
             "{} · {} · {}",
@@ -384,7 +391,7 @@ impl CleanupState {
                 } else if g.ids.iter().any(|&id| clears_launcher_profile(&self.findings[id])) {
                     t("Clearing Steam or Epic browser data may sign you out.").into()
                 } else if g.readonly_count > 0 {
-                    format!("{} · {}", t("Read-only cache files"), g.readonly_count).into()
+                    format!("{} · {}", t("Read-only cache files"), number(g.readonly_count.into())).into()
                 } else {
                     t(note).into()
                 },
@@ -453,8 +460,8 @@ impl CleanupState {
         format!(
             "{} {}/{} · {}",
             t("Items selected"),
-            n,
-            f.files,
+            number(n as u128),
+            number(f.files.into()),
             t("Only checked items will be permanently deleted.")
         )
         .into()
@@ -649,7 +656,7 @@ impl CleanupState {
             selection
                 .iter()
                 .find(|f| f.rule.action == Action::RecycleBin)
-                .map(|f| f.files.to_string().into())
+                .map(|f| number(f.files.into()).into())
                 .unwrap_or_default(),
         );
         let readonly = self
@@ -658,7 +665,7 @@ impl CleanupState {
         data.set_readonly_count(if readonly == 0 {
             Default::default()
         } else {
-            readonly.to_string().into()
+            number(readonly.into()).into()
         });
         data.set_review(
             if let Some(selected) = selection
@@ -794,17 +801,6 @@ pub(super) fn bind(
             ));
         }
     });
-}
-
-// The build script draws these fixed glyphs into an atlas. A report can
-// choose a known category, but cannot contribute markup or an image path.
-fn symbol(index: usize) -> Image {
-    const ATLAS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols.rgba"));
-    const LEN: usize = 48 * 48 * 4;
-    let pixels = &ATLAS[index * LEN..][..LEN];
-    Image::from_rgba8_premultiplied(
-        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(pixels, 48, 48),
-    )
 }
 
 fn category_icon(name: &str) -> Image {

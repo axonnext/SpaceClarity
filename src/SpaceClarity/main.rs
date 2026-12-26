@@ -263,6 +263,7 @@ fn only_a_complete_cleanup_scan_becomes_a_report() {
     let scan = |status| engine::Scan {
         findings: findings.clone(),
         status,
+        empty: vec![],
     };
     assert_eq!(
         scanned(scan(engine::ScanStatus::Complete)).unwrap().len(),
@@ -271,7 +272,8 @@ fn only_a_complete_cleanup_scan_becomes_a_report() {
     assert!(
         scanned(engine::Scan {
             findings: vec![],
-            status: engine::ScanStatus::Complete
+            status: engine::ScanStatus::Complete,
+            empty: vec![],
         })
         .unwrap()
         .is_empty()

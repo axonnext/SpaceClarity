@@ -533,6 +533,8 @@ pub enum ScanStatus {
 pub struct Scan {
     pub findings: Vec<Finding>,
     pub status: ScanStatus,
+    /// Locations that were read and have nothing to clean.
+    pub empty: Vec<PathBuf>,
 }
 
 /// An empty bin has no row. A listing that failed or changed keeps the row,
@@ -589,11 +591,15 @@ fn scan_mode(
         return Scan {
             findings: Vec::new(),
             status: scan_status(stopped(cancel), false, false, 0, 0),
+            empty: Vec::new(),
         };
     };
     // Without a viewer, removable locations are left out when the
     // SpaceClarity folder can't be verified.
     restricted |= protected.is_none() && rules.iter().any(|r| r.action.removes_files());
+    if restricted && let Some(p) = progress {
+        p.restrict();
+    }
     let total = rules.len();
     if total == 0
         && let Some(clock) = &pace
@@ -608,6 +614,7 @@ fn scan_mode(
         include_readonly_caches,
     );
     let mut rows = Vec::new();
+    let mut empty = Vec::new();
     let mut known = HashSet::new();
     let (mut checked, mut unavailable) = (0, 0);
     // Several locations are read at once. They are shown and put together one
@@ -627,6 +634,9 @@ fn scan_mode(
                 return false;
             };
             checked += 1;
+            if matches!(measured, measure::Measured::Empty) {
+                empty.push(rule.path.clone());
+            }
             measure::finding(
                 rule.clone(),
                 measured,
@@ -684,7 +694,29 @@ fn scan_mode(
             checked,
             unavailable,
         ),
+        empty,
     }
+}
+
+/// Which of these places are not there any more. The path is looked up one
+/// folder at a time, never through a link and never on a network drive.
+pub fn gone(places: Vec<PathBuf>) -> Vec<PathBuf> {
+    let missing = |place: &PathBuf| {
+        if !catalog::local_volume(place) {
+            return false;
+        }
+        let mut folders: Vec<_> = place.ancestors().collect();
+        folders.reverse();
+        for folder in folders {
+            match fs::symlink_metadata(folder) {
+                Ok(meta) if !measure::link(&meta) => (),
+                Ok(_) => return false,
+                Err(e) => return e.kind() == io::ErrorKind::NotFound,
+            }
+        }
+        false
+    };
+    catalog::with_user_access(|| places.into_iter().filter(missing).collect()).unwrap_or_default()
 }
 
 pub fn scan(cancel: &AtomicBool) -> Scan {
@@ -907,7 +939,7 @@ fn clean_files(
                     rule.display_label(),
                     t("{} file(s) moved to the Recycle Bin.").replacen(
                         "{}",
-                        &row.files.to_string(),
+                        &crate::Core::number(row.files.into()),
                         1
                     )
                 ));
@@ -1023,7 +1055,7 @@ fn clean_files(
         out.messages.push(format!(
             "{}: {}",
             rule.display_label(),
-            t("{} file(s) moved to the Recycle Bin.").replacen("{}", &recycled.to_string(), 1)
+            t("{} file(s) moved to the Recycle Bin.").replacen("{}", &crate::Core::number(recycled.into()), 1)
         ));
     }
     let location = remove::Location {

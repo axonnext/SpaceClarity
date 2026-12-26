@@ -35,9 +35,15 @@ fn scaled(width: u32) -> Image {
         let part = |colour: u8| ((u16::from(colour) * u16::from(alpha) + 127) / 255) as u8;
         pixel.0 = [part(red), part(green), part(blue), alpha];
     }
+    resized(&whole, width)
+}
+
+/// A picture in another width, with smooth edges. Its colours have to be
+/// multiplied by how solid they are.
+pub(crate) fn resized(whole: &RgbaImage, width: u32) -> Image {
     let height = (width * whole.height()).div_ceil(whole.width());
     let filter = imageops::FilterType::Lanczos3;
-    let mut small: RgbaImage = imageops::resize(&whole, width, height, filter);
+    let mut small: RgbaImage = imageops::resize(whole, width, height, filter);
     for pixel in small.pixels_mut() {
         let [red, green, blue, alpha] = pixel.0;
         pixel.0 = [red.min(alpha), green.min(alpha), blue.min(alpha), alpha];

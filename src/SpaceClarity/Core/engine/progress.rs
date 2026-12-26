@@ -63,6 +63,9 @@ pub struct Status {
     /// The units are bytes, not items.
     pub sized: bool,
     pub saving: bool,
+    /// The account's own folders couldn't be looked for. A category without
+    /// any locations may have some.
+    pub restricted: bool,
     pub readonly_leftovers: bool,
     pub excluded_drives: std::collections::BTreeSet<char>,
     /// A setup failure is distinct from a completed scan with no locations.
@@ -72,6 +75,11 @@ pub struct Status {
 impl Status {
     pub fn unavailable(&self) -> u64 {
         self.groups.iter().map(|g| g.unavailable).sum()
+    }
+
+    /// Whether something couldn't be checked.
+    pub fn partial(&self) -> bool {
+        self.restricted || self.unavailable() != 0
     }
 }
 
@@ -155,6 +163,14 @@ impl Progress {
         if let Some(active) = state.active {
             state.groups[active].unavailable += 1;
         }
+    }
+
+    /// Call this after `prepare`.
+    pub(crate) fn restrict(&self) {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restricted = true;
     }
 
     pub(super) fn exclude_readonly_leftover(&self) {

@@ -1,13 +1,15 @@
-import { ScrollView } from "std-widgets.slint";
 import { AnimatedBar, ProgressRing } from "../Controls/progress.slint";
-import { Ui, Btn, Card, LabelText, FittedText } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText, ScrollView } from "../Controls/common.slint";
 
 export struct ProgressRow {
     title: string, amount: string, active: bool, done: bool,
 }
 
 export global ProgressData {
-    in-out property <image> ring;
+    // Where the arc starts, how much of the circle it covers, light or dark, and how many pixels wide.
+    pure callback ring(float, float, bool, float) -> image;
+    in-out property <float> turn;
+    in-out property <image> drawing;
     in-out property <image> tick;
     in-out property <bool> cleaning;
     // 0 for a cleanup, 1 for compressing and 2 for undoing that.
@@ -62,7 +64,8 @@ component ProgressEntry inherits Rectangle {
 }
 
 export component ProgressPage inherits Rectangle {
-    private property <bool> compact: root.height < 500px;
+    // In the larger size, the six rows of a scan need all of 583px.
+    private property <bool> compact: root.height < (ProgressData.cleaning ? 500px : 583px);
     private property <length> row-size: root.compact ? 29px : 35px;
     private property <length> ring-size: root.compact ? 72px : 106px;
     private property <length> heading-height: root.compact ? 42px : 56px;
@@ -80,7 +83,8 @@ export component ProgressPage inherits Rectangle {
         y: max(0px, (root.height - self.height) * 0.43);
         ProgressRing {
             y: 0px; width: root.ring-size;
-            source: ProgressData.ring;
+            ring: ProgressData.ring(ProgressData.turn, ProgressData.known ? ProgressData.fraction : 0.28, Ui.dark, self.width / 1phx);
+            drawing: ProgressData.drawing;
             accessible-label: ProgressData.complete ? ProgressData.completion-title : ProgressData.activity;
             known: ProgressData.known;
             fraction: ProgressData.fraction;

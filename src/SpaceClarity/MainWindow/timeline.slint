@@ -1,5 +1,4 @@
-import { ListView } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText, FittedText, ComboBox, TextEdit } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText, ComboBox, TextEdit, ListView } from "../Controls/common.slint";
 
 export struct TimelinePoint { level: float, loss: bool, reading: int, caption: string }
 export struct TimelineRow {
@@ -84,10 +83,10 @@ component ChangeChart inherits Rectangle {
     if root.height >= 68px : HorizontalLayout {
         x: 0; y: root.inset - 29px; height: 17px; spacing: 6px;
         alignment: start;
-        Rectangle { width: 9px; height: 9px; border-radius: 2px; background: #75e3ca; }
+        Rectangle { width: 9px; Rectangle { height: 9px; border-radius: 2px; background: #75e3ca; } }
         LabelText { text: Ui.tr("Gained"); color: #d2e8e4; font-size: 11px; }
         Rectangle { width: 7px; }
-        Rectangle { width: 9px; height: 9px; border-radius: 2px; background: #ffc478; }
+        Rectangle { width: 9px; Rectangle { height: 9px; border-radius: 2px; background: #ffc478; } }
         LabelText { text: Ui.tr("Lost"); color: #d2e8e4; font-size: 11px; }
     }
     for col in [0,1,2,3,4,5,6,7,8,9,10,11,12] : Rectangle {

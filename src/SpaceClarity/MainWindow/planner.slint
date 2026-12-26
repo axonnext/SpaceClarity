@@ -1,5 +1,4 @@
-import { ListView, ScrollView, CheckBox } from "std-widgets.slint";
-import { Ui, Btn, Card, FittedText, LabelText, Switch, ComboBox, SpinBox } from "../Controls/common.slint";
+import { Ui, Btn, Card, FittedText, LabelText, Mark, MarkRow, Switch, ComboBox, SpinBox, ScrollView, ListView } from "../Controls/common.slint";
 import { CompactControls, CompactData, CompactList } from "compact.slint";
 import { CostControls, CostResults } from "costs.slint";
 
@@ -19,8 +18,8 @@ export global PlannerData {
     in-out property <[PlanCandidate]> candidates;
     in-out property <[PlanDrive]> drives;
     in-out property <bool> scanned;
-    in-out property <bool> protected;
-    in-out property <bool> use-plan;
+    in property <bool> protected;
+    in property <bool> use-plan;
     in-out property <bool> can-review;
     in-out property <bool> warning;
     in-out property <int> source;
@@ -145,12 +144,12 @@ component Controls inherits Card {
                 current-index <=> PlannerData.category;
                 selected(_) => { PlannerData.change("category", self.current-index); }
             }
-            if root.cleaning : CheckBox {
-                x: 2px; y: 309px; height: 30px; width: parent.width - 4px;
+            if root.cleaning : MarkRow {
+                y: 309px; width: parent.width;
                 text: Ui.tr("Keep this category");
-                checked <=> PlannerData.protected;
+                checked: PlannerData.protected;
                 enabled: PlannerData.categories.length > 0;
-                toggled => { PlannerData.change("protect", self.checked ? 1 : 0); }
+                toggle => { PlannerData.change("protect", PlannerData.protected ? 0 : 1); }
             }
             if root.cleaning : Btn {
                 y: 352px; width: parent.width; compact: true;
@@ -208,11 +207,11 @@ component Controls inherits Card {
                 current-index <=> PlannerData.destination;
                 selected(_) => { PlannerData.change("destination", self.current-index); }
             }
-            if root.simulation : CheckBox {
-                x: 2px; y: 262px; height: 32px; width: parent.width - 4px;
+            if root.simulation : MarkRow {
+                y: 262px; width: parent.width;
                 text: Ui.tr("Include planned cleanup"); enabled: PlannerData.can-review;
-                checked <=> PlannerData.use-plan;
-                toggled => { PlannerData.change("include", self.checked ? 1 : 0); }
+                checked: PlannerData.use-plan;
+                toggle => { PlannerData.change("include", PlannerData.use-plan ? 0 : 1); }
             }
             if root.simulation : LabelText {
                 y: 296px; height: 30px; text: PlannerData.summary;
@@ -270,11 +269,11 @@ component GoalResults inherits Card {
         for row in PlannerData.candidates : Rectangle {
             width: choices.visible-width - 12px; height: 51px;
             background: row.picked ? (Ui.dark ? Ui.soft : #f1f9f6) : Ui.surface; border-radius: 7px;
-            CheckBox {
-                x: 9px; width: 24px; height: 28px;
-                accessible-label: row.label; enabled: row.enabled;
+            Mark {
+                x: 3px; width: 38px; height: parent.height;
+                label: row.label; enabled: row.enabled;
                 checked: row.picked;
-                toggled => { PlannerData.change("pick", row.id); }
+                toggle => { PlannerData.change("pick", row.id); }
             }
             LabelText {
                 x: 42px; y: 4px; height: 22px; width: parent.width - 151px;
@@ -291,7 +290,7 @@ component GoalResults inherits Card {
                 color: row.enabled ? Ui.ink : Ui.muted;
             }
             TouchArea {
-                x: 36px; width: parent.width - 36px; enabled: row.enabled;
+                x: 41px; width: parent.width - self.x; enabled: row.enabled;
                 mouse-cursor: pointer;
                 clicked => { PlannerData.change("pick", row.id); }
             }

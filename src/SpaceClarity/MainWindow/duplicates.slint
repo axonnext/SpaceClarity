@@ -1,5 +1,5 @@
-import { ListView, ProgressIndicator, ScrollView } from "std-widgets.slint";
-import { Btn, Card, FittedText, LabelText, Mark, MarkRow, Ui, ComboBox } from "../Controls/common.slint";
+import { WorkBar } from "../Controls/progress.slint";
+import { Btn, Card, FittedText, LabelText, Mark, MarkRow, Ui, ComboBox, ScrollView, ListView } from "../Controls/common.slint";
 
 export struct DuplicateRow {
     heading: bool, group: int, copy: int,
@@ -105,9 +105,9 @@ component Options inherits Card {
                     x: 0px; y: 2px; width: parent.width; height: 18px;
                     text: DuplicateData.activity; color: Ui.teal; font-size: 13px; overflow: elide;
                 }
-                ProgressIndicator {
-                    x: 0px; y: 26px; width: parent.width; height: 4px;
-                    indeterminate: !DuplicateData.known; progress: DuplicateData.share;
+                WorkBar {
+                    x: 0px; y: 26px; width: parent.width;
+                    known: DuplicateData.known; fraction: DuplicateData.share;
                 }
             }
             Rectangle { height: 1px; background: Ui.line; }
@@ -270,7 +270,7 @@ export component DuplicatesConfirm inherits FocusScope {
         if event.text == Key.Escape { DuplicateData.dismiss(); return accept; }
         return reject;
     }
-    Rectangle { background: Ui.dark ? #02090db3 : #0f2a2f66; }
+    Rectangle { background: Ui.shade; }
     TouchArea { clicked => { DuplicateData.dismiss(); } }
     Card {
         width: min(750px, root.width - 48px);

@@ -207,13 +207,34 @@ pub(crate) fn inventory_string(key: &Key, name: &str) -> Result<Option<String>, 
     String::from_utf16(&value[..len]).map(Some).map_err(|_| ())
 }
 
-pub(super) fn steam_root(loc: &Locations) -> Option<PathBuf> {
-    let configured = open(HKEY_CURRENT_USER, "Software\\Valve\\Steam", 0)
+/// The folder as its name is written on the drive. Steam registers its own
+/// in small letters.
+fn as_written(path: PathBuf) -> PathBuf {
+    // Without a link or junction anywhere in the path, looking the name up
+    // can't lead anywhere else.
+    let Some(_guards) = hold(&path) else {
+        return path;
+    };
+    let written = path.canonicalize().ok().and_then(|found| {
+        let name = found.to_str()?.strip_prefix(r"\\?\")?;
+        same_path(Path::new(name), &path).then(|| PathBuf::from(name))
+    });
+    written.unwrap_or(path)
+}
+
+/// The folder that Steam registered for this account.
+pub(crate) fn steam_folder() -> Option<PathBuf> {
+    let key = open(HKEY_CURRENT_USER, r"Software\Valve\Steam", 0)
         .ok()
-        .flatten()
-        .and_then(|k| string(&k, "SteamPath"))
-        .map(|p| crate::Core::platform::long_path(Path::new(&p)));
-    configured
+        .flatten()?;
+    let path = string(&key, "SteamPath")?;
+    Some(as_written(crate::Core::platform::long_path(Path::new(
+        &path,
+    ))))
+}
+
+pub(super) fn steam_root(loc: &Locations) -> Option<PathBuf> {
+    steam_folder()
         .into_iter()
         .chain(loc.programs.iter().map(|p| p.join("Steam")))
         .find(|p| hold(&p.join("steamapps")).is_some())
@@ -497,6 +518,25 @@ mod tests {
     }
 
     // Use read-only system keys. Tests never modify an uninstall record.
+    #[test]
+    fn a_folder_registered_in_small_letters_is_shown_as_it_is_written() {
+        let temp = crate::Core::platform::long_path(&std::env::temp_dir());
+        let folder = temp.join(format!("SpaceClarity Library {}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let shown = as_written(folder.clone());
+        for registered in [
+            folder.to_str().unwrap().to_lowercase(),
+            folder.to_str().unwrap().replace('\\', "/"),
+        ] {
+            let path = crate::Core::platform::long_path(Path::new(&registered));
+            assert_eq!(as_written(path).as_os_str(), shown.as_os_str());
+        }
+        assert_eq!(shown.file_name(), folder.file_name());
+        fs::remove_dir(&folder).unwrap();
+        // A folder that isn't there any more keeps its registered name.
+        assert_eq!(as_written(folder.clone()).as_os_str(), folder.as_os_str());
+    }
+
     #[test]
     fn native_registry_enumeration_retries_the_same_index_and_distinguishes_end() {
         let root = open(

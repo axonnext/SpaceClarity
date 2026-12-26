@@ -43,6 +43,13 @@ pub use spaces::{drive_spaces, known_drive_spaces, late_drive_space};
 // The registration policy is also tested against an in-memory backend.
 pub(crate) mod startup;
 
+/// The same path, with this system's own separators between its folders.
+/// Windows takes `C:\Users/Alex` too, and locations joined from
+/// `Google/Chrome`, registered by Steam or typed in a command can have both.
+pub(crate) fn native(path: &std::path::Path) -> std::path::PathBuf {
+    path.components().collect()
+}
+
 /// How the computer is powered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {

@@ -100,6 +100,43 @@ fn compares_observed_file_metadata_and_groups_by_application() {
 }
 
 #[test]
+fn apps_installed_for_one_account_are_listed_one_by_one() {
+    let dir = Fixture::new();
+    let programs = dir.0.join("Programs");
+    let write = |path: &str, bytes: &[u8]| {
+        let path = programs.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    let stop = AtomicBool::new(false);
+    let read = || inventory::read(&dir.roots(), &stop, true).unwrap();
+    let shown = |old: &inventory::Inventory, new: &inventory::Inventory| {
+        let (rows, partial) = inventory::changes(old, new);
+        assert!(!partial);
+        rows.into_iter()
+            .map(|row| (row.label.clone(), row.path.clone(), row.delta()))
+            .collect::<Vec<_>>()
+    };
+    let row = |name: &str, delta| {
+        let path = programs.join(name).to_string_lossy().into_owned();
+        (name.to_owned(), path, delta)
+    };
+    // The first of them also makes the shared folder.
+    let none = read();
+    write("Editor/app.exe", b"12345");
+    let first = read();
+    assert_eq!(shown(&none, &first), [row("Editor", 5)]);
+    write("Player/Data/song", b"1234");
+    write("Editor/app.exe", b"12345678");
+    let second = read();
+    assert_eq!(shown(&first, &second), [row("Player", 4), row("Editor", 3)]);
+    // Files beside the apps belong to none of them.
+    write("notes.txt", b"12");
+    let path = programs.to_string_lossy().into_owned();
+    assert_eq!(shown(&second, &read()), [("Programs".to_owned(), path, 2)]);
+}
+
+#[test]
 fn replacements_with_the_same_size_are_modifications_even_with_unchanged_time() {
     let dir = Fixture::new();
     let path = dir.0.join("program");

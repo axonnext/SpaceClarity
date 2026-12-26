@@ -248,7 +248,8 @@ fn check() {
     assert!(!w.get_busy() && w.get_scanned() && app.job.is_none());
     assert_eq!(w.get_page(), PROGRESS);
     assert_eq!(progress.get_fraction(), 1.);
-    assert!(progress.get_rows().row_count() > 0);
+    // Six categories on either side.
+    assert_eq!(progress.get_rows().row_count(), 12);
     assert!(progress.get_rows().iter().all(|r| r.done && !r.active));
     let total: u64 = crate::Core::demo::findings().iter().map(|r| r.bytes).sum();
     assert_eq!(progress.get_amount().as_str(), format_bytes(total));
@@ -291,6 +292,15 @@ fn check() {
             w.window().dispatch_event(event);
         }
     };
+    let press = |key: slint::platform::Key| {
+        let text = slint::SharedString::from(key);
+        for event in [
+            WindowEvent::KeyPressed { text: text.clone() },
+            WindowEvent::KeyReleased { text },
+        ] {
+            w.window().dispatch_event(event);
+        }
+    };
     // Switch through all tools in the same simulated session. Browsing reports,
     // monitoring and scenario planning must never trigger a cleanup.
     for section in REWIND..=DUPLICATES {
@@ -328,6 +338,25 @@ fn check() {
             plan.invoke_change("suggest".into(), 0);
             assert!(plan.get_can_review());
             assert!(plan.get_candidates().row_count() > 0);
+            // The box shows what is planned, whether it was clicked itself
+            // or the rest of its row.
+            let first = || {
+                let picture = shots::snapshot(&w).unwrap();
+                let rows = picture.as_slice().chunks_exact(picture.width() as usize);
+                let look: Vec<_> = rows
+                    .skip(322)
+                    .take(26)
+                    .map(|r| r[386..420].to_vec())
+                    .collect();
+                (plan.get_candidates().row_data(0).unwrap().picked, look)
+            };
+            let planned = first();
+            assert!(planned.0);
+            click(403., 335.);
+            let left_out = first();
+            assert!(!left_out.0 && left_out.1 != planned.1);
+            click(600., 335.);
+            assert!(first() == planned);
         }
         if section == SIMULATE {
             let plan = w.global::<PlannerData>();
@@ -376,6 +405,19 @@ fn check() {
             assert!(!f.get_show_issues());
             assert_eq!(f.get_query().as_str(), "Steam");
             f.invoke_filter("".into());
+            f.invoke_choose(0);
+            // Escape closes the location, also after Tab. Nothing behind it
+            // can be reached.
+            click(800., 355.);
+            assert!(f.get_path().contains("Northwind"));
+            click(568., 34.);
+            assert!(f.get_path().is_empty() && w.get_page() == INSIGHTS);
+            click(800., 355.);
+            render();
+            press(slint::platform::Key::Tab);
+            press(slint::platform::Key::Escape);
+            dispatch(&mut app);
+            assert!(f.get_path().is_empty());
         }
         if section == MONITOR {
             let a = w.global::<ActivityData>();
@@ -388,6 +430,7 @@ fn check() {
                 dispatch(&mut app);
             }
             assert!(a.get_monitoring() && a.get_partial());
+            assert!(a.get_arrows() && !a.get_folders().row_data(0).unwrap().partial);
             click(1080., 760.);
             assert!(a.get_show_issues());
             assert_eq!(a.get_issues().row_count(), 3);
@@ -504,6 +547,7 @@ fn check() {
     w.invoke_tool(INSTALL);
     dispatch(&mut app);
     assert!(a.get_has_data() && a.get_context().contains("Studio"));
+    assert!(a.get_arrows() && !a.get_folders().row_data(0).unwrap().partial);
     assert_eq!(a.get_history_count(), 1);
     assert!(!a.get_tracking() && a.get_installer_path().is_empty());
     assert!(
@@ -568,6 +612,44 @@ fn check() {
     click(401., 421.);
     assert!(!copy(3).picked);
     assert_eq!(d.get_selected(), "2 files   ·   13.0 GiB");
+    // In dark mode, the handle of a scroll bar is drawn over Slint's own, in a
+    // colour that can be seen. It can still be pulled, and goes with the list.
+    let handle = || {
+        let picture = shots::snapshot(&w).unwrap();
+        let column = picture.as_slice().iter().skip(1141);
+        let column = column.step_by(picture.width() as usize).enumerate();
+        let seen: Vec<_> = column
+            .filter(|(y, p)| (260..720).contains(y) && (p.r, p.g, p.b) == (90, 118, 117))
+            .map(|(y, _)| y)
+            .collect();
+        (seen.first().copied().unwrap_or(0), seen.len())
+    };
+    let pull = |from: f32, to: f32| {
+        let at = |y| slint::LogicalPosition::new(1141., y);
+        for event in [
+            WindowEvent::PointerMoved { position: at(from) },
+            WindowEvent::PointerPressed {
+                position: at(from),
+                button,
+            },
+            WindowEvent::PointerMoved { position: at(to) },
+            WindowEvent::PointerReleased {
+                position: at(to),
+                button,
+            },
+        ] {
+            w.window().dispatch_event(event);
+        }
+        handle()
+    };
+    assert_eq!(handle(), (0, 0));
+    w.global::<Ui>().invoke_apply_theme(1);
+    let (top, length) = handle();
+    assert!(top.abs_diff(275) < 3 && length > 200, "{top} {length}");
+    let (lower, same) = pull(300., 360.);
+    assert!(lower.abs_diff(top + 60) < 4 && same.abs_diff(length) < 4);
+    assert!(pull(360., 300.).0.abs_diff(top) < 4);
+    w.global::<Ui>().invoke_apply_theme(0);
     // Without a review, nothing can be accepted.
     d.invoke_accept();
     assert!(rx.try_recv().is_err());
@@ -699,6 +781,14 @@ fn check() {
     c.invoke_cancel();
     settle(&mut app);
     assert!(!c.get_searched() && c.get_warning() == "Search cancelled.");
+    // Another drive stops the search, and shows nothing of it.
+    c.invoke_find();
+    plan.invoke_change("drive".into(), 1);
+    assert!(c.get_busy() && c.get_stopping());
+    settle(&mut app);
+    assert!(!c.get_searched() && c.get_places().row_count() == 0);
+    assert!(c.get_warning().is_empty());
+    plan.invoke_change("drive".into(), 0);
     c.invoke_find();
     settle(&mut app);
     assert!(c.get_searched() && c.get_warning().is_empty());
@@ -784,6 +874,25 @@ fn check() {
     let added = c.get_places().iter().find(|p| p.name == "Raw").unwrap();
     assert!(!added.enabled && !added.packed);
     render();
+    // A folder on another drive leaves nothing of this one on the list, also
+    // when the search is stopped. The drive can be new since the page opened.
+    app.planner.borrow_mut().lose_drive(0);
+    assert_eq!(plan.get_sources().row_count(), 2);
+    app.planner
+        .borrow_mut()
+        .compact
+        .choose(r"C:\Users\Demo\Documents\Survey maps");
+    dispatch(&mut app);
+    assert_eq!((plan.get_source(), plan.get_sources().row_count()), (0, 2));
+    assert!(c.get_busy() && c.get_places().row_count() == 0);
+    c.invoke_cancel();
+    settle(&mut app);
+    assert!(!c.get_searched() && c.get_warning() == "Search cancelled.");
+    app.planner.borrow_mut().compact.choose(r"X:\Nowhere");
+    dispatch(&mut app);
+    assert!(!c.get_busy());
+    assert_eq!(w.get_notice(), "Free space is unavailable for this drive.");
+    w.set_notice("".into());
     plan.invoke_change("drive".into(), 0);
     plan.invoke_change("mode".into(), 0);
 
@@ -909,7 +1018,7 @@ fn check() {
     assert!(outcome.get_has_skips() && outcome.get_skip_rows().row_count() > 0);
     assert_eq!(
         outcome.get_skipped().as_str(),
-        outcome.get_skip_rows().row_count().to_string()
+        crate::Core::number(outcome.get_skip_rows().row_count() as u128)
     );
     w.set_notice(Default::default());
     click(755., 256.);
@@ -1436,7 +1545,7 @@ fn check() {
     let area = w.window().size();
     let below = (
         area.width as f32 / 2. - 350.,
-        area.height as f32 / 2. + 200.,
+        area.height as f32 / 2. + 168.,
     );
     click(below.0, below.1);
     assert_eq!(marked(), [true, false, true]);
@@ -1459,8 +1568,19 @@ fn check() {
     r.set_confirm_marked(false);
     click(below.0, below.1);
     assert_eq!(marked(), [true, false, true]);
+    // Escape closes the list, wherever Tab has led.
+    for tabs in 0..14 {
+        r.set_show_history(true);
+        render();
+        render();
+        for _ in 0..tabs {
+            press(slint::platform::Key::Tab);
+        }
+        press(slint::platform::Key::Escape);
+        dispatch(&mut app);
+        assert!(!r.get_show_history(), "after {tabs} times Tab");
+    }
     // A list that is opened again starts without a selection.
-    r.set_show_history(false);
     r.invoke_show_saved();
     assert_eq!(marked(), [false; 3]);
     r.set_show_history(false);
@@ -1751,7 +1871,7 @@ fn check() {
     };
     click(1125., 200.);
     assert!(map.get_searching());
-    settled(&app, "36420 files");
+    settled(&app, "36,420 files");
     render();
     for letter in ["c", "a", "c", "h", "e"] {
         w.window().dispatch_event(WindowEvent::KeyPressed {
@@ -1817,10 +1937,10 @@ fn check() {
         .unwrap()
         .largest;
     let small = files.iter().filter(|file| file.bytes <= 1 << 20).count();
-    settled(&app, &format!("{small} files"));
+    settled(&app, &crate::Core::localise::file_count(small as u64));
     map.set_search_most(0);
     map.invoke_search();
-    settled(&app, "36420 files");
+    settled(&app, "36,420 files");
     assert!(map.get_owned());
     click(1060., 244.);
     for letter in ["t", "r", "u", "s", "t"] {
@@ -1835,7 +1955,10 @@ fn check() {
     let windows = files
         .iter()
         .filter(|file| file.path.starts_with(r"C:\Windows"));
-    settled(&app, &format!("{} files", windows.count()));
+    settled(
+        &app,
+        &crate::Core::localise::file_count(windows.count() as u64),
+    );
     assert!(
         map.get_files()
             .iter()

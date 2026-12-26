@@ -260,41 +260,73 @@ pub(super) fn read(roots: &Roots, stop: &AtomicBool, install: bool) -> io::Resul
     Ok(result)
 }
 
-fn list(root: &Path, budget: &mut Budget<'_>, install: bool) -> io::Result<Listing> {
-    let guards = hold_read_directories(root)?;
-    let mut frame = Frame::open(root, None)?;
-    let mut dirs = Vec::new();
+/// Add the folders directly in `folder` to `dirs`, and its own files as a
+/// group. The frame keeps the folder in place.
+fn entries(
+    folder: &Path,
+    index: Option<u64>,
+    budget: &mut Budget<'_>,
+    listing: &mut Listing,
+    dirs: &mut Vec<(PathBuf, Option<u64>)>,
+) -> io::Result<Frame> {
+    let mut frame = Frame::open(folder, index)?;
     let mut direct = Group::default();
-    let mut listing = Listing::default();
     loop {
         check(budget.stop)?;
         if let Some(reason) = budget
             .limit()
             .or_else(|| (dirs.len() >= 1024).then_some(ROOT_FOLDERS))
         {
-            budget.details.record(root, root, reason, None, 0);
-            listing.incomplete = true;
+            budget.details.record(folder, folder, reason, None, 0);
+            direct.partial = true;
             break;
         }
         let Some(entry) = frame.next_inventory(|p, reason, code| {
-            budget.details.record(root, p, reason, code, 0);
+            budget.details.record(folder, p, reason, code, 0);
         })?
         else {
             break;
         };
         budget.remaining -= 1;
         match entry {
-            Entry::Directory(path, index) if budget.count(root, &path) => dirs.push((path, index)),
-            Entry::File(path, size, id, written) if budget.count(root, &path) => {
+            Entry::Directory(path, index) if budget.count(folder, &path) => {
+                dirs.push((path, index));
+            }
+            Entry::File(path, size, id, written) if budget.count(folder, &path) => {
                 direct.files.insert(path, Stamp { size, id, written });
             }
-            _ => listing.incomplete = true,
+            _ => direct.partial = true,
         }
     }
     frame.guard.revalidate()?;
-    direct.partial = listing.incomplete;
+    listing.incomplete |= direct.partial;
     if !direct.files.is_empty() {
-        listing.groups.insert(root.to_owned(), direct);
+        listing.groups.insert(folder.to_owned(), direct);
+    }
+    Ok(frame)
+}
+
+fn list(root: &Path, budget: &mut Budget<'_>, install: bool) -> io::Result<Listing> {
+    let guards = hold_read_directories(root)?;
+    let mut listing = Listing::default();
+    let mut dirs = Vec::new();
+    let _root = entries(root, None, budget, &mut listing, &mut dirs)?;
+    // Apps installed for one account share a folder. Each of them is an
+    // application of its own, like those in Program Files.
+    let shared = dirs.iter().position(|(path, _)| {
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Programs"))
+    });
+    let mut _programs = None;
+    if let Some((path, index)) = shared.map(|place| dirs.remove(place)) {
+        match entries(&path, index, budget, &mut listing, &mut dirs) {
+            Ok(frame) => _programs = Some(frame),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+            Err(e) => {
+                budget.details.error(root, &path, &e);
+                listing.incomplete = true;
+            }
+        }
     }
     // Reserve work for later applications. One very large cache must not
     // consume the entire allowance for a root.

@@ -148,14 +148,21 @@ impl PlannerState {
     pub(super) fn tick(&mut self, w: &MainWindow) {
         let (chosen, changed) = self.compact.tick(w);
         // A folder on another drive makes room there.
-        if let Some(drive) = chosen
-            && let Some(index) = self.disks.iter().position(|disk| disk.letter == drive)
-        {
-            if index != self.plan_drive {
-                self.plan_drive = index;
-                self.rebuild(true);
+        if let Some(drive) = chosen {
+            let place = |disks: &[Drive]| disks.iter().position(|disk| disk.letter == drive);
+            // The drive can be newer than the list.
+            if place(&self.disks).is_none() {
+                self.refresh(w, self.section);
             }
-            self.compact.find(w, drive);
+            if let Some(index) = place(&self.disks) {
+                if index != self.plan_drive {
+                    self.plan_drive = index;
+                    self.rebuild(true);
+                }
+                self.compact.find(w, drive);
+            } else {
+                w.set_notice(t("Free space is unavailable for this drive.").into());
+            }
         }
         if changed {
             self.draw(w);
@@ -170,6 +177,13 @@ impl PlannerState {
         {
             self.draw_costs(w);
         }
+    }
+
+    /// As if this drive hadn't been there when the page was opened.
+    #[cfg(test)]
+    pub(super) fn lose_drive(&mut self, index: usize) {
+        self.disks.remove(index);
+        self.plan_drive = 0;
     }
 
     pub(super) fn set_demo_space(&mut self, space: [(u64, u64); 2]) {

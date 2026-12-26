@@ -1,5 +1,4 @@
-import { ListView, ScrollView } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText, FittedText, TabRow, LineEdit } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText, TabRow, LineEdit, ScrollView, ListView } from "../Controls/common.slint";
 
 export struct ActivityRow {
     title: string, detail: string, value: string, before: string, after: string,
@@ -39,6 +38,8 @@ export global ActivityData {
     in-out property <int> history-count;
     in-out property <[ActivityRow]> metrics;
     in-out property <[ActivityRow]> folders;
+    // One of the folders has an arrow. Its place is kept free in every row.
+    in-out property <bool> arrows;
     in-out property <[ActivityRow]> processes;
     in-out property <string> installer-path;
     in-out property <bool> demo-installer;
@@ -119,6 +120,7 @@ component Metric inherits Card {
 
 component ActivityList inherits Card {
     in property <bool> processes;
+    private property <bool> arrows: !root.processes && ActivityData.arrows;
     in property <[ActivityRow]> entries;
     in property <string> title;
     in property <string> stamp;
@@ -141,7 +143,7 @@ component ActivityList inherits Card {
                 font-weight: 600; text: item.title;
             }
             LabelText {
-                x: parent.width - 132px; width: item.partial ? 100px : 116px; y: 5px; height: 22px;
+                x: parent.width - 132px; width: root.arrows ? 100px : 116px; y: 5px; height: 22px;
                 horizontal-alignment: right; font-weight: 650;
                 text: item.value; color: item.partial ? Ui.amber : Ui.teal;
             }
@@ -172,6 +174,7 @@ component ActivityList inherits Card {
 
 component Comparison inherits Card {
     private property <bool> can-browse: ActivityData.history-count > 1;
+    private property <length> change-edge: ActivityData.arrows ? 45px : 16px;
     LabelText {
         x: 16px; width: root.can-browse ? parent.width - 244px : parent.width - 32px;
         y: 8px; height: 30px; font-size: 15px; font-weight: 650;
@@ -185,7 +188,7 @@ component Comparison inherits Card {
             clicked => { ActivityData.history(-1); }
         }
         LabelText {
-            text: (ActivityData.history-index + 1) + " / " + ActivityData.history-count;
+            text: Ui.number(ActivityData.history-index + 1) + " / " + Ui.number(ActivityData.history-count);
             color: Ui.muted; font-size: 12px; horizontal-alignment: center;
         }
         Btn {
@@ -203,7 +206,7 @@ component Comparison inherits Card {
             LabelText { x: parent.width * 0.33; width: 12%; font-size: 12px; color: Ui.muted; text: Ui.tr("Size before"); horizontal-alignment: right; }
             LabelText { x: parent.width * 0.46; width: 12%; font-size: 12px; color: Ui.muted; text: Ui.tr("Size after"); horizontal-alignment: right; }
             FittedText { x: parent.width * 0.59; width: 24%; font-size: 12px; ink: Ui.muted; text: Ui.tr("Added / edited / removed"); horizontal-alignment: center; }
-            LabelText { x: parent.width * 0.83; width: parent.width * 0.17 - 16px; font-size: 12px; color: Ui.muted; text: Ui.tr("Change"); horizontal-alignment: right; }
+            LabelText { x: parent.width * 0.83; width: parent.width * 0.17 - root.change-edge; font-size: 12px; color: Ui.muted; text: Ui.tr("Change"); horizontal-alignment: right; }
         }
     }
     locations := ListView {
@@ -213,15 +216,19 @@ component Comparison inherits Card {
             width: locations.visible-width; height: 48px;
             background: mod(i, 2) == 0 ? Ui.surface : (Ui.dark ? Ui.stripe : #f9fbfa);
             LabelText { x: 15px; width: parent.width * 0.33 - 20px; y: 3px; height: 22px; font-weight: 600; text: item.title; }
-            LabelText {
+            if !item.partial : LabelText {
                 x: 15px; width: parent.width * 0.33 - 20px; y: 24px; height: 19px;
-                color: item.partial ? Ui.amber : Ui.muted; text: item.detail; font-size: 12px;
+                color: Ui.muted; text: item.detail; font-size: 12px;
+            }
+            if item.partial : FittedText {
+                x: 15px; width: parent.width * 0.33 - 20px; y: 24px; height: 19px;
+                ink: Ui.amber; text: item.detail; font-size: 12px;
             }
             LabelText { x: parent.width * 0.33; width: 12%; text: item.before; horizontal-alignment: right; font-size: 13px; }
             LabelText { x: parent.width * 0.46; width: 12%; text: item.after; horizontal-alignment: right; font-size: 13px; }
             LabelText { x: parent.width * 0.59; width: 24%; text: item.counts; horizontal-alignment: center; color: Ui.muted; font-size: 13px; }
             LabelText {
-                x: parent.width * 0.83; width: parent.width * 0.17 - (item.partial ? 45px : 16px); horizontal-alignment: right;
+                x: parent.width * 0.83; width: parent.width * 0.17 - root.change-edge; horizontal-alignment: right;
                 color: item.partial ? Ui.amber : Ui.teal; font-weight: 650; text: item.value;
             }
             if item.partial : InspectFolder {
@@ -247,7 +254,7 @@ component Guide inherits Card {
         x: 19px; y: 18px; width: 34px; height: 34px; border-radius: 17px; background: root.current ? Ui.accent : Ui.soft;
         LabelText { text: root.number; font-size: 15px; font-weight: 700; color: root.current ? white : Ui.teal; }
     }
-    LabelText {
+    FittedText {
         x: 19px; width: parent.width - 38px; y: 60px; height: 28px;
         font-size: 17px; font-weight: 700; text: root.title;
     }
@@ -263,7 +270,7 @@ component InstallerBar inherits Card {
     height: 58px;
     Image {
         x: 15px; width: 22px; height: 22px;
-        source: @image-url("../Controls/map-folder.svg");
+        source: Ui.dark ? @image-url("../Controls/map-folder-dark.svg") : @image-url("../Controls/map-folder.svg");
     }
     if !root.selected : LabelText {
         x: 49px; height: 50px; width: choose.x - 62px;
@@ -439,7 +446,7 @@ component MeasurementDetails inherits Rectangle {
     }
     showing := LabelText {
         x: root.width - self.width; width: min(self.preferred-width, root.width * 0.3); y: 41px; height: 32px;
-        text: Ui.tr("Showing") + "  " + ActivityData.issues.length;
+        text: Ui.tr("Showing") + "  " + Ui.number(ActivityData.issues.length);
         font-size: 13px; font-weight: 600; color: Ui.teal;
     }
     if !root.tracker && root.scope != 3 : Card {

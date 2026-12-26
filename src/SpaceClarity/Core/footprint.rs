@@ -1,6 +1,6 @@
 //! Read-only attribution. No paths or classifications here can become cleanup actions.
 use crate::Core::{
-    catalog::{local_volume, steam},
+    catalog::{local_volume, shared_app_data, steam},
     spacemap::{
         self, DirGuard, Entry, Frame,
         walk::{self, Begin, Folder, Opened, Parts, Survey},
@@ -223,6 +223,7 @@ impl<'a> Plan<'a> {
     }
 
     fn insert(&mut self, path: PathBuf, name: &str, kind: Kind, source: Source) {
+        let path = crate::Core::platform::native(&path);
         if !title(name) || !acceptable(&path) {
             let reason = if !title(name) {
                 "The app name was missing or invalid."
@@ -359,6 +360,10 @@ impl<'a> Plan<'a> {
                 "mozilla firefox" => "Mozilla Firefox",
                 "common files" | "common" | "package cache" | "microsoft" | "google"
                 | "mozilla" => {
+                    kind = Shared;
+                    SHARED
+                }
+                _ if shared_app_data(leaf) => {
                     kind = Shared;
                     SHARED
                 }
@@ -666,7 +671,7 @@ fn installed(
 
 #[cfg(windows)]
 fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
-    use crate::Core::catalog::system::{folder, open, string};
+    use crate::Core::catalog::system::{folder, steam_folder};
     use windows_sys::Win32::{System::Registry::*, UI::Shell::*};
     let local = folder(&FOLDERID_LocalAppData);
     let programs = [
@@ -690,9 +695,7 @@ fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
         installed(plan, hive, UNINSTALL, view, &registry, &containers)?;
     }
     let mut steam = BTreeMap::new();
-    if let Ok(Some(k)) = open(HKEY_CURRENT_USER, r"Software\Valve\Steam", 0)
-        && let Some(path) =
-            string(&k, "SteamPath").map(|p| crate::Core::platform::long_path(Path::new(&p)))
+    if let Some(path) = steam_folder()
         && acceptable(&path)
     {
         steam.insert(key(&path), path);
@@ -1323,6 +1326,25 @@ mod tests {
         let data = measure(&plan, 100).unwrap();
         assert_eq!(data.skipped, 0);
         assert_eq!(data.apps[0].name, "RealApp");
+    }
+
+    #[test]
+    fn folders_that_windows_keeps_for_every_app_are_not_apps() {
+        let fixture = Fixture::new();
+        fixture.write("CrashDumps/game.exe.1.dmp", b"12345");
+        fixture.write("D3DSCache/a/cache.val", b"123");
+        fixture.write("RealApp/data", b"1");
+        let stop = AtomicBool::new(false);
+        let mut plan = Plan::new(&stop);
+        plan.folders(&fixture.0, User).unwrap();
+        let data = measure(&plan, 100).unwrap();
+        let apps: Vec<_> = data
+            .apps
+            .iter()
+            .map(|a| (a.name.as_str(), a.bytes))
+            .collect();
+        assert_eq!(apps, [(SHARED, 8), ("RealApp", 1)]);
+        assert!(data.apps[0].parts.iter().all(|part| part.kind == Shared));
     }
 
     #[cfg(windows)]

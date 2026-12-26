@@ -66,10 +66,11 @@ export component AboutPage inherits Rectangle {
         Credit {
             x: 424px; y: 156px; width: 292px; height: 168px;
             text: Ui.tr("AXON Next settings and reports");
-            // The wordmark includes the name and transparent top and bottom margins.
+            // The wordmark includes the name and transparent top and bottom
+            // margins. Each of its pixels is one on the screen.
             Image {
-                y: 13px; width: 282px; height: 94px; image-fit: contain;
-                source: root.axon-next(self.width / 1phx);
+                y: 13px; width: self.source.width * 1phx; height: self.source.height * 1phx;
+                source: root.axon-next(282px / 1phx);
                 accessible-label: "AXON Next";
             }
         }

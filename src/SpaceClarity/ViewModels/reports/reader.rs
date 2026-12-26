@@ -1,6 +1,6 @@
 //! A continuous, read-only document. Each section stores only a heading and
 //! a range. Even the full folder list is formatted one visible row at a time.
-use super::{Document, Report, ReportRow, Tab, map_info, storage::Change, t, table};
+use super::{Document, Report, ReportRow, Tab, map_info, number, storage::Change, t, table};
 use crate::Core::spacemap::safe_display;
 use slint::{Model, ModelExt, ModelRc, SharedString};
 #[cfg(test)]
@@ -99,7 +99,7 @@ pub(in crate::ViewModels) fn scan(
                 section: true,
                 label: t(title).into(),
                 path: safe_display(&detail).into(),
-                files: table::number(len as u128).into(),
+                files: number(len as u128).into(),
                 ..Default::default()
             },
             contents,
@@ -278,7 +278,7 @@ mod tests {
             t(&candidate.label),
             t(&candidate.group),
             crate::Core::format_bytes(candidate.bytes),
-            format!("{}  {}", t("Files"), table::number(candidate.files.into())),
+            format!("{}  {}", t("Files"), number(candidate.files.into())),
         ];
         let model = scan(Arc::new(report), Arc::default(), "", true);
         let (body, page, pages) = plain_page(&model, 0);

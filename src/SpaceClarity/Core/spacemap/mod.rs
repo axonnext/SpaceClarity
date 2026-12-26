@@ -382,8 +382,8 @@ impl SpaceMap {
         format!(
             "{}  {} / {}",
             crate::Core::localise::t("File names recorded"),
-            self.largest.len(),
-            self.files,
+            crate::Core::number(self.largest.len() as u128),
+            crate::Core::number(self.files.into()),
         )
     }
 
@@ -463,6 +463,11 @@ impl SpaceMap {
             }
         }
         MapGaps(keys)
+    }
+
+    /// What could not be read, or the folder that has something unknown in it.
+    pub(crate) fn unread(&self) -> impl Iterator<Item = &str> {
+        self.unreadable.iter().map(|row| row.path.as_str())
     }
 
     pub(crate) fn saved_notes(&self) -> Vec<MapNote> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { TimelinePage } from "timeline.slint";
 import { PlannerPage } from "planner.slint";
-import { FootprintPage } from "footprint.slint";
+import { FootprintPage, FootprintLocation, FootprintData } from "footprint.slint";
 import { ActivityPage, ActivityData } from "activity.slint";
 import { DuplicatesPage, DuplicatesConfirm, DuplicateData } from "duplicates.slint";
 import { CompactConfirm, CompactData } from "compact.slint";
@@ -12,19 +12,18 @@ export { ActivityData, ActivityRow, ActivityIssue } from "activity.slint";
 export { TimelineData, TimelineRow, TimelinePoint } from "timeline.slint";
 export { PlannerData, PlanCandidate, PlanDrive } from "planner.slint";
 export { FootprintData, FootprintApp, FootprintPart, FootprintIssue } from "footprint.slint";
-import { ScrollView } from "std-widgets.slint";
 import { ProgressPage } from "progress.slint";
 import { DonePage } from "done.slint";
 export { ProgressData, ProgressRow } from "progress.slint";
 export { DoneData, SkipRow } from "done.slint";
 import "../../../assets/spaceclarity-display.ttf";
 import "../../../assets/interface.otf";
-import { Ui, Btn, Card, LabelText, TabRow, AppLogo } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, TabRow, AppLogo, ScrollView } from "../Controls/common.slint";
 import { HomePage } from "home.slint";
 import { CleanupPage, CleanupConfirm, CleanupData } from "cleanup.slint";
 import { MapPage, MapData } from "map.slint";
 import { SettingsPage, SettingsData } from "settings.slint";
-import { ReportsPage, ReportsData } from "reports.slint";
+import { ReportsPage, ReportDialog, ReportsData } from "reports.slint";
 import { AboutPage } from "about.slint";
 export { Ui } from "../Controls/common.slint";
 export { Drives, Capacity } from "home.slint";
@@ -67,7 +66,7 @@ component ReportSaved inherits FocusScope {
         }
         return accept;
     }
-    Rectangle { background: #0f2a2f66; }
+    Rectangle { background: Ui.shade; }
     TouchArea {
         clicked => { close-button.focus(); }
         scroll-event(event) => { return accept; }
@@ -77,7 +76,7 @@ component ReportSaved inherits FocusScope {
         Rectangle {
             x: 24px; y: 22px; width: 42px; height: 42px;
             background: Ui.soft; border-radius: 21px;
-            Image { width: 24px; height: 24px; source: @image-url("../Controls/done-check.svg"); }
+            Image { width: 24px; height: 24px; source: @image-url("../Controls/done-check.svg"); colorize: Ui.teal; }
         }
         LabelText {
             x: 80px; y: 21px; height: 44px; width: parent.width - 104px;
@@ -116,6 +115,8 @@ export component MainWindow inherits Window {
     icon: @image-url("../../../assets/logo.png");
     preferred-width: 1120px; preferred-height: 760px;
     min-width: 880px; min-height: 620px; background: Ui.bg;
+    out property <length> usual-width: self.preferred-width;
+    out property <length> usual-height: self.preferred-height;
     default-font-size: 14px;
     in-out property <int> page;
     in-out property <bool> demo;
@@ -125,7 +126,10 @@ export component MainWindow inherits Window {
     in-out property <string> notice;
     in-out property <string> saved-report-path;
     in-out property <string> saved-report-detail;
-    out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !CleanupData.confirming && !DuplicateData.confirming && !CompactData.confirming;
+    private property <bool> report-dialog: root.page == 3 && (ReportsData.show-history || ReportsData.show-details);
+    private property <bool> location-dialog: root.page == 8 && root.section == 5 && FootprintData.path != "";
+    private property <bool> dialog: CleanupData.confirming || DuplicateData.confirming || CompactData.confirming || root.report-dialog || root.location-dialog;
+    out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !root.dialog;
     changed saved-report-path => { if root.saved-report-path == "" { keys.focus(); } }
     in-out property <string> safe;
     in-out property <string> review;
@@ -144,7 +148,7 @@ export component MainWindow inherits Window {
     callback open-help();
     callback open-licence();
     pure callback axon-next(float) -> image;
-    private property <bool> nav-enabled: !busy && !MapData.busy && !CleanupData.confirming && !DuplicateData.confirming && !CompactData.confirming;
+    private property <bool> nav-enabled: !busy && !MapData.busy && !root.dialog;
     forward-focus: keys;
     Rectangle {
         width: 100%; height: 100%;
@@ -279,6 +283,8 @@ export component MainWindow inherits Window {
         if CleanupData.confirming : CleanupConfirm {}
         if DuplicateData.confirming : DuplicatesConfirm {}
         if CompactData.confirming : CompactConfirm {}
+        if root.report-dialog : ReportDialog {}
+        if root.location-dialog : FootprintLocation {}
         if root.save-popup-visible : ReportSaved {
             width: root.width; height: root.height;
             path: root.saved-report-path; detail: root.saved-report-detail;

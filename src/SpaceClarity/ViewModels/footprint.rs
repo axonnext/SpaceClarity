@@ -4,6 +4,7 @@ use crate::Core::{
     footprint::{self, Inventory, Kind},
     format_bytes,
     localise::t,
+    number,
 };
 use slint::{Color, ComponentHandle, VecModel};
 use std::{
@@ -166,9 +167,10 @@ impl FootprintState {
                 warnings.push(t("Scan limit reached"));
             }
             if data.skipped != 0 {
-                ui.set_issue_total(data.skipped.to_string().into());
+                let skipped = number(data.skipped as u128);
+                ui.set_issue_total(skipped.as_str().into());
                 ui.set_partial_issues(data.issues.len() < data.skipped);
-                warnings.push(format!("{}  {}", t("Skipped entries"), data.skipped));
+                warnings.push(format!("{}  {skipped}", t("Skipped entries")));
             }
         }
         ui.set_warning(warnings.join("   ·   ").into());

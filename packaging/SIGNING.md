@@ -52,7 +52,7 @@ A fresh hosted Windows runner checks the signed installer against the expected p
 On Windows, open the downloaded setup file’s **Properties → Digital Signatures**, select its signature, and open **Details**. Check the signature status and timestamp. Compare the signer’s certificate fingerprint with the value provided by the publisher through an independent channel. In PowerShell 7, these commands display the signature status, signer and SHA-256 fingerprint.
 
 ```powershell
-$sig = Get-AuthenticodeSignature -LiteralPath '.\SpaceClarity-0.16.8-Windows-x64-Setup.exe'
+$sig = Get-AuthenticodeSignature -LiteralPath '.\SpaceClarity-0.19.2-Windows-x64-Setup.exe'
 $sig | Select-Object Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Expected a valid timestamped signature.' }
 $sig.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256)

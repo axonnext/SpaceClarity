@@ -1,5 +1,4 @@
-import { ScrollView, ListView } from "std-widgets.slint";
-import { Ui, Btn, Card, LabelText } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, ScrollView, ListView } from "../Controls/common.slint";
 
 export struct SkipRow {
     label: string, name: string, reason: string, advice: string,
@@ -35,6 +34,8 @@ export global DoneData {
     in-out property <bool> show-preview;
     in-out property <bool> can-share;
     in-out property <image> result-card;
+    // The card, this many pixels wide.
+    pure callback scaled(image, float) -> image;
     callback preview();
     callback regrowth();
     callback copy-card();
@@ -243,8 +244,8 @@ component Preview inherits Card {
         font-size: 19px; font-weight: 700; overflow: clip; text: Ui.tr("Result card");
     }
     Image {
-        y: 49px; width: root.paper-width; height: self.width * 620 / 1200;
-        source: DoneData.result-card; image-fit: contain;
+        y: 49px; width: self.source.width * 1phx; height: self.source.height * 1phx;
+        source: DoneData.scaled(DoneData.result-card, root.paper-width / 1phx);
         accessible-label: Ui.tr("Result card") + "   " + DoneData.amount;
     }
     HorizontalLayout {
@@ -316,7 +317,7 @@ component SkipInspector inherits Card {
     }
     if DoneData.skip-rows.length > 0 : LabelText {
         x: parent.width - 172px; y: 16px; height: 33px; width: 149px;
-        text: (root.current + 1) + " / " + DoneData.skip-rows.length;
+        text: Ui.number(root.current + 1) + " / " + Ui.number(DoneData.skip-rows.length);
         color: Ui.muted; horizontal-alignment: right;
     }
     Rectangle { y: 61px; width: parent.width - 44px; height: 1px; background: Ui.line; }

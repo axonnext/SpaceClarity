@@ -3,13 +3,18 @@ use super::{DoneData, MainWindow, SkipRow};
 #[cfg(windows)]
 use crate::Core::localise::diagnostic;
 use crate::{
-    Controls::card::{self, Receipt},
+    Controls::{
+        card::{self, Receipt},
+        wordmark::resized,
+    },
     Core::{
         engine::{Change, SkippedItem},
         format_bytes,
         localise::t,
+        number,
     },
 };
+use image::RgbaImage;
 use slint::{
     ComponentHandle, Image, Model, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer,
     SharedString,
@@ -97,7 +102,7 @@ impl DoneState {
                 .into(),
         );
         ui.set_repacked_amount(format_bytes(repacked.bytes).into());
-        ui.set_repacked_files(repacked.files.to_string().into());
+        ui.set_repacked_files(number(repacked.files.into()).into());
         ui.set_recycled_amount(format_bytes(r.recycled_bytes).into());
         let (before, fraction) = reading(r.before);
         ui.set_before(before);
@@ -105,7 +110,7 @@ impl DoneState {
         let (after, fraction) = reading(r.after);
         ui.set_after(after);
         ui.set_after_fraction(fraction);
-        ui.set_removed(r.permanent_files.to_string().into());
+        ui.set_removed(number(r.permanent_files.into()).into());
         ui.set_recycled(
             format!(
                 "{}  ·  {}",
@@ -114,9 +119,9 @@ impl DoneState {
             )
             .into(),
         );
-        ui.set_handoffs(r.handoffs.to_string().into());
-        ui.set_actions(r.system_actions.to_string().into());
-        ui.set_skipped(r.skipped.to_string().into());
+        ui.set_handoffs(number(r.handoffs.into()).into());
+        ui.set_actions(number(r.system_actions.into()).into());
+        ui.set_skipped(number(r.skipped as u128).into());
         ui.set_skip_rows(ModelRc::new(SkipRows(self.skips.clone())));
         // Cleanup writes each message in full, with names exactly as found.
         // Nothing here may look a name up as interface text.
@@ -161,8 +166,23 @@ fn copy_card(receipt: &Receipt) -> Result<(), arboard::Error> {
     })
 }
 
+/// The card, this many pixels wide. The renderer takes single pixels from a
+/// picture that is larger than its place, which makes small text hard to read.
+fn scaled(card: Image, width: f32) -> Image {
+    let pixels = card.to_rgba8();
+    let whole = pixels.and_then(|pixels| {
+        let bytes = pixels.as_bytes().to_vec();
+        RgbaImage::from_raw(pixels.width(), pixels.height(), bytes)
+    });
+    match whole {
+        Some(whole) if !whole.is_empty() => resized(&whole, width.clamp(1., 4096.).round() as u32),
+        _ => card,
+    }
+}
+
 pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<DoneState>>) {
     let ui = w.global::<DoneData>();
+    ui.on_scaled(scaled);
     let (s, weak) = (state.clone(), w.as_weak());
     ui.on_preview(move || {
         if let Some(w) = weak.upgrade() {

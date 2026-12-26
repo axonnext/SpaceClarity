@@ -9,7 +9,7 @@ use crate::Core::{
     },
     format_bytes,
     localise::{diagnostic, file_count, t},
-    platform,
+    number, platform,
     spacemap::safe_display,
     storage,
 };
@@ -272,7 +272,7 @@ impl Model for Rows {
             } else {
                 "{} copies"
             });
-            let copies = copies.replacen("{}", &group.twins.len().to_string(), 1);
+            let copies = copies.replacen("{}", &number(group.twins.len() as u128), 1);
             let each = t("{} each").replacen("{}", &format_bytes(group.bytes), 1);
             return Some(DuplicateRow {
                 heading: true,
@@ -637,7 +637,11 @@ impl DuplicateState {
         };
         let found = &rows.found;
         if found.missed > 0 {
-            warnings.push(format!("{}  {}", t("Not compared"), found.missed));
+            warnings.push(format!(
+                "{}  {}",
+                t("Not compared"),
+                number(found.missed.into())
+            ));
         }
         ui.set_warning(warnings.join("   ·   ").into());
         ui.set_summary(
@@ -650,7 +654,7 @@ impl DuplicateState {
                 "{}   ·   {}  {}",
                 place.name(),
                 t("Files checked"),
-                found.files
+                number(found.files.into())
             )
             .into(),
         );

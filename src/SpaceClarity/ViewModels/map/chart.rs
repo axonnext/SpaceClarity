@@ -118,12 +118,14 @@ pub(super) fn segment_at(rows: ModelRc<MapFolder>, x: f32, y: f32) -> i32 {
     -1
 }
 
-// Keep the image independent of DPI and avoid covering small sectors with
-// fixed-width separators. Slint draws the labels at the actual display scale.
-pub(super) fn render(rows: &[MapFolder]) -> Image {
-    const SIDE: u32 = 544;
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(SIDE, SIDE);
-    let radius = SIDE as f32 * 0.5;
+/// The ring, this many pixels wide. The renderer doesn't smooth a picture that
+/// it has to scale, so the ring is drawn in the size in which it's shown.
+pub(super) fn ring(rows: ModelRc<MapFolder>, side: f32) -> Image {
+    let side = side.clamp(1., 2048.).round() as u32;
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(side, side);
+    let radius = side as f32 * 0.5;
+    // Small sectors keep most of their width.
+    let widest_gap = side as f32 / 247.;
     let mut end = 0.;
     let arcs: Vec<_> = rows
         .iter()
@@ -134,8 +136,8 @@ pub(super) fn render(rows: &[MapFolder]) -> Image {
         })
         .collect();
     let paint = |i: usize, px: &mut Rgba8Pixel| {
-        let x = (i as u32 % SIDE) as f32 + 0.5 - radius;
-        let y = (i as u32 / SIDE) as f32 + 0.5 - radius;
+        let x = (i as u32 % side) as f32 + 0.5 - radius;
+        let y = (i as u32 / side) as f32 + 0.5 - radius;
         let r = (x * x + y * y).sqrt();
         let mut coverage = (radius - r).min(r - radius * HOLE) + 0.5;
         if coverage <= 0. {
@@ -151,7 +153,7 @@ pub(super) fn render(rows: &[MapFolder]) -> Image {
             let (start, end, tint) = arcs[i];
             if arcs.len() > 1 {
                 let distance = (a - start).min(end - a) * TAU * r;
-                let gap = ((end - start) * TAU * r * 0.12).min(2.2);
+                let gap = ((end - start) * TAU * r * 0.12).min(widest_gap);
                 coverage = coverage.min(distance - gap + 0.5);
             }
             tint
@@ -164,7 +166,7 @@ pub(super) fn render(rows: &[MapFolder]) -> Image {
         );
     };
     // Opening a folder waits for this, so the threads share it in bands.
-    let band = (SIDE * 34) as usize;
+    let band = (side * side.div_ceil(16)) as usize;
     threads::parts(pixels.make_mut_slice(), band, |first, band| {
         for (i, px) in band.iter_mut().enumerate() {
             paint(first + i, px);
@@ -233,6 +235,29 @@ mod tests {
         assert_eq!(segment_at(rows.clone(), 0.8, 0.), 0);
         assert_eq!(segment_at(rows.clone(), 0., 0.8), 1);
         assert_eq!(segment_at(rows, -0.6, -0.6), 2);
+    }
+
+    #[test]
+    fn the_ring_is_drawn_in_the_size_in_which_it_is_shown() {
+        let halves = ModelRc::new(VecModel::from(slices(&view(100, &[50, 50]))));
+        for side in [150, 272, 341, 408, 544, 816] {
+            let image = ring(halves.clone(), side as f32);
+            assert_eq!((image.size().width, image.size().height), (side, side));
+            let pixels = image.to_rgba8().unwrap();
+            let drawn = |x: f32| {
+                let column = (x * side as f32) as u32;
+                let pixel = pixels.as_slice()[(side / 2 * side + column) as usize];
+                (pixel.a > 0).then(|| Color::from_rgb_u8(pixel.r, pixel.g, pixel.b))
+            };
+            // The first half is on the right, and there is nothing in the middle.
+            assert_eq!(drawn(0.915), Some(colour(0)));
+            assert_eq!(drawn(0.085), Some(colour(1)));
+            assert_eq!(drawn(0.5), None);
+            assert!(pixels.as_slice().iter().any(|p| (64..192).contains(&p.a)));
+        }
+        assert_eq!(ring(halves, 0.).size().width, 1);
+        let empty = ring(Default::default(), 100.).to_rgba8().unwrap();
+        assert_eq!(empty.as_slice()[50 * 100 + 8].r, 230);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::Core::{
     costs::Files,
     format_bytes,
     localise::{compare, count, file_count, t},
-    platform,
+    number, platform,
     spacemap::{
         self, BigFile, MapNote, SpaceMap,
         kinds::{FileTypes, Kind, kind_of},
@@ -295,7 +295,6 @@ impl MapState {
         ui.set_files(Default::default());
         ui.set_folders(Default::default());
         ui.set_slices(Default::default());
-        ui.set_ring(Default::default());
         ui.set_selected_file(0);
         ui.set_at_root(true);
         ui.set_has_usage(false);
@@ -814,7 +813,6 @@ impl MapState {
         );
         ui.set_total(Default::default());
         let slices = chart::slices(&list);
-        ui.set_ring(chart::render(&slices));
         ui.set_slices(ModelRc::new(VecModel::from(slices)));
         ui.set_folders(ModelRc::new(list));
     }
@@ -1084,7 +1082,6 @@ impl MapState {
         let view = FolderList::new(report.clone(), &self.index, self.current);
         self.show_totals(w, map, &view);
         let slices = chart::slices(&view);
-        ui.set_ring(chart::render(&slices));
         ui.set_slices(ModelRc::new(VecModel::from(slices)));
         let view = Rc::new(view);
         ui.set_folders(view.clone().into());
@@ -1222,7 +1219,8 @@ impl MapState {
             self.direct = Some(list.clone());
             self.list_files(w, list);
             if map.truncated || count as u64 != view.direct_files || count == 0 {
-                ui.set_file_status(format!("{} {}", t("File names recorded"), count).into());
+                let count = number(count as u128);
+                ui.set_file_status(format!("{} {count}", t("File names recorded")).into());
             }
             self.mark(w);
             return;
@@ -1279,7 +1277,8 @@ impl MapState {
             );
         }
         ui.set_file_status(if skipped > 0 {
-            format!("{}  {}", t("Entries outside this list"), skipped).into()
+            let skipped = number(skipped.into());
+            format!("{}  {skipped}", t("Entries outside this list")).into()
         } else if files.is_empty() {
             t("No files in this folder.").into()
         } else {
@@ -1436,10 +1435,11 @@ fn note_count(map: &SpaceMap, shown: usize) -> String {
     count_text(total, shown)
 }
 fn count_text(total: u64, shown: usize) -> String {
+    let paths = number(shown as u128);
     if total > shown as u64 {
-        format!("{}  {shown} / {total}", t("Paths shown"))
+        format!("{}  {paths} / {}", t("Paths shown"), number(total.into()))
     } else {
-        format!("{}  {shown}", t("Paths shown"))
+        format!("{}  {paths}", t("Paths shown"))
     }
 }
 
@@ -1449,7 +1449,7 @@ fn coverage_rows(map: &SpaceMap) -> Vec<MapDetail> {
     let mut push = |key, n: u64| {
         rows.push(MapDetail {
             title: t(key).into(),
-            value: n.to_string().into(),
+            value: number(n.into()).into(),
             category: if n == 0 {
                 -1
             } else {
@@ -1500,13 +1500,17 @@ fn map_warning(map: &SpaceMap) -> String {
     let mut parts = Vec::new();
     let known = classified(map).min(map.skipped);
     if known != 0 {
-        parts.push(format!("{}  {known}", t("Unreadable entries")));
+        parts.push(format!(
+            "{}  {}",
+            t("Unreadable entries"),
+            number(known.into())
+        ));
     }
     if map.skipped > known {
         parts.push(format!(
             "{}  {}",
             t("Entries without details"),
-            map.skipped - known
+            number((map.skipped - known).into())
         ));
     }
     if map.truncated {
@@ -2163,6 +2167,7 @@ pub(super) fn bind(
     let ui = w.global::<MapData>();
     let (s, weak) = (state.clone(), w.as_weak());
     ui.on_segment_at(chart::segment_at);
+    ui.on_ring(chart::ring);
     let (filter_state, filter_window) = (state.clone(), w.as_weak());
     ui.on_filter_notes(move |filter| {
         if let Some(w) = filter_window.upgrade()

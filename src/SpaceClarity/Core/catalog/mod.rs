@@ -509,6 +509,11 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     folded(a) == folded(b)
 }
 
+/// Whether two paths name the same folder, or one that is inside the other.
+pub(crate) fn overlap(a: &Path, b: &Path) -> bool {
+    underneath(a, b) || underneath(b, a)
+}
+
 /// Desktop, Documents, Downloads, Music, Pictures and Videos, on local drives.
 pub(crate) fn personal_folders() -> Vec<PathBuf> {
     #[cfg(windows)]
@@ -567,20 +572,24 @@ const GAME_FOLDERS: [&str; 7] = [
     "Games",
 ];
 
-/// Games and programs that are installed on a drive, by name and folder.
-/// Windows' own programs are left out.
-pub(crate) fn installed_folders(drive: char, stop: &AtomicBool) -> Vec<(String, PathBuf)> {
+/// A game or program, by its name and folder.
+type Installed = (String, PathBuf);
+
+/// Games and programs that are installed on a drive. Windows' own programs are
+/// left out.
+pub(crate) fn installed_folders(drive: char, stop: &AtomicBool) -> Vec<Installed> {
     let on_drive = |path: &Path| {
         crate::Core::planner::letter(path).is_some_and(|letter| letter == drive)
     };
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut games: Vec<Installed> = Vec::new();
+    let mut folders = Vec::new();
     let top = [(PathBuf::from(format!(r"{drive}:\")), true)];
     #[cfg(not(windows))]
     let others: Vec<(PathBuf, bool)> = Vec::new();
     #[cfg(windows)]
     let others: Vec<_> = system::locations().map_or_else(Vec::new, |places| {
         if let Some(root) = system::steam_root(&places) {
-            found.extend(steam::installed(&root, stop));
+            games = steam::installed(&root, stop);
         }
         let own = places.local.join("Programs");
         places
@@ -592,57 +601,80 @@ pub(crate) fn installed_folders(drive: char, stop: &AtomicBool) -> Vec<(String, 
     });
     for (base, top) in top.into_iter().chain(others) {
         if on_drive(&base) {
-            children(&base, top, stop, &mut found);
+            children(&base, top, stop, &mut folders);
         }
     }
-    found.retain(|(_, path)| on_drive(path) && trusted(path));
+    for found in [&mut games, &mut folders] {
+        found.retain(|(_, path)| on_drive(path) && trusted(path));
+    }
+    separate(games, folders)
+}
+
+/// Every game that Steam has a manifest for, and the folders beside them. No
+/// folder on this list is inside another one, where it would count twice.
+fn separate(games: Vec<Installed>, folders: Vec<Installed>) -> Vec<Installed> {
+    let place = |(name, path): Installed| (folded(&path), name, path);
+    let inside = |a: &[String], b: &[String]| a.len() > b.len() && a.starts_with(b);
+    let games: Vec<_> = games.into_iter().map(place).collect();
+    // A folder with such games in it is a library, and no program.
+    let library = |folder: &[String]| games.iter().any(|(game, ..)| inside(game, folder));
+    let folders: Vec<_> = folders
+        .into_iter()
+        .map(place)
+        .filter(|(folder, ..)| !library(folder))
+        .collect();
     // The name from a game's manifest comes before that of its folder.
     let mut seen = HashSet::new();
-    found.retain(|(_, path)| seen.insert(folded(path)));
-    // A folder inside another one on the list is compressed with it.
-    let all: Vec<_> = found.iter().map(|(_, path)| path.clone()).collect();
-    found.retain(|(_, path)| {
-        !all.iter()
-            .any(|other| underneath(path, other) && !same_path(path, other))
-    });
-    found
+    let mut all: Vec<_> = games.into_iter().chain(folders).collect();
+    all.retain(|(folder, ..)| seen.insert(folder.clone()));
+    all.iter()
+        .filter(|(folder, ..)| !all.iter().any(|(other, ..)| inside(folder, other)))
+        .map(|(_, name, path)| (name.clone(), path.clone()))
+        .collect()
+}
+
+/// The folders in `base` that aren't links, by name.
+fn folders_in(base: &Path) -> impl Iterator<Item = Installed> {
+    let entries = fs::read_dir(base).ok().into_iter().flatten().flatten();
+    entries.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let path = entry.path();
+        fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+            .then_some((name, path))
+    })
+}
+
+fn known(name: &str, names: &[&str]) -> bool {
+    names.iter().any(|known| name.eq_ignore_ascii_case(known))
 }
 
 /// Add the folders of programs in `base`. At the top of a drive, only the
 /// folders where launchers keep their games count.
-fn children(base: &Path, top: bool, stop: &AtomicBool, found: &mut Vec<(String, PathBuf)>) {
+fn children(base: &Path, top: bool, stop: &AtomicBool, found: &mut Vec<Installed>) {
+    const WINDOWS_OR_STEAM: [&str; 4] =
+        ["Common Files", "Internet Explorer", "ModifiableWindowsApps", "Steam"];
     if cancelled(stop) || !trusted(base) {
         return;
     }
-    let Ok(entries) = fs::read_dir(base) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let path = entry.path();
-        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
-            continue;
-        }
-        let is = |known: &str| name.eq_ignore_ascii_case(known);
-        if GAME_FOLDERS.iter().any(|known| is(known)) {
-            // A folder of games never contains another one.
-            if let Ok(games) = fs::read_dir(&path) {
-                found.extend(games.flatten().filter_map(|game| {
-                    let name = game.file_name().into_string().ok()?;
-                    let path = game.path();
-                    fs::symlink_metadata(&path)
-                        .is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
-                        .then_some((name, path))
-                }));
-            }
+    for (name, path) in folders_in(base) {
+        if known(&name, &GAME_FOLDERS) {
+            games_in(&path, found);
         } else if !top
             && !name.to_ascii_lowercase().starts_with("windows")
-            && !["Common Files", "Internet Explorer", "ModifiableWindowsApps", "Steam"]
-                .iter()
-                .any(|known| is(known))
+            && !known(&name, &WINDOWS_OR_STEAM)
         {
+            found.push((name, path));
+        }
+    }
+}
+
+/// Add the games in a folder of games. It can have those of launchers in it.
+fn games_in(base: &Path, found: &mut Vec<Installed>) {
+    for (name, path) in folders_in(base) {
+        if known(&name, &GAME_FOLDERS) {
+            games_in(&path, found);
+        } else {
             found.push((name, path));
         }
     }
@@ -738,6 +770,8 @@ impl Catalogue<'_> {
         min_age_days: u64,
         min_bytes: u64,
     ) {
+        // The lists of known caches join several folders at once.
+        let path = crate::Core::platform::native(&path);
         // Shell folders can be relocated anywhere. Exclude both a personal folder and any
         // apparent cache tree containing it, including a redirected Documents or Downloads.
         let protected = self
@@ -1449,6 +1483,24 @@ fn norm(name: &str) -> String {
         .collect()
 }
 
+/// Whether Windows keeps this folder in AppData for every app.
+pub(crate) fn shared_app_data(name: &str) -> bool {
+    const SHARED: [&str; 11] = [
+        "Comms",
+        "ConnectedDevicesPlatform",
+        "CrashDumps",
+        "D3DSCache",
+        "ElevatedDiagnostics",
+        "IsolatedStorage",
+        "Microsoft Help",
+        "Microsoft_Corporation",
+        "PlaceholderTileLogoFolder",
+        "Publishers",
+        "VirtualStore",
+    ];
+    known(name, &SHARED)
+}
+
 fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
     const NEVER: &[&str] = &[
         "Microsoft",
@@ -1456,17 +1508,7 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
         "Packages",
         "Temp",
         "Programs",
-        "Publishers",
-        "Comms",
-        "ConnectedDevicesPlatform",
-        "D3DSCache",
-        "CrashDumps",
-        "IsolatedStorage",
-        "VirtualStore",
-        "PlaceholderTileLogoFolder",
         "Package Cache",
-        "Microsoft Help",
-        "Microsoft_Corporation",
         "MicrosoftEdge",
         "History",
         "Application Data",
@@ -1514,14 +1556,14 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
         "Framecalm",
         "SquirrelTemp",
         "Downloaded Installations",
-        "ElevatedDiagnostics",
         "MicrosoftEdgeUpdate",
         "OneDrive",
     ];
     let n = norm(name);
     name.starts_with(['.', '{'])
         || n.chars().count() < 4
-        || NEVER.iter().any(|v| name.eq_ignore_ascii_case(v))
+        || shared_app_data(name)
+        || known(name, NEVER)
         || installed
             .iter()
             .any(|i| i.contains(&n) || (i.len() >= 4 && n.contains(i)))
@@ -1723,6 +1765,55 @@ mod catalogue_fixtures {
             stop,
             now: SystemTime::now(),
         }
+    }
+
+    #[test]
+    fn games_are_listed_one_by_one_in_whatever_folder_they_are() {
+        let (fixture, _) = fixture();
+        for folder in [
+            "Games/Chess/Data",
+            "Games/Epic Games/Racing",
+            "Games/Library/steamapps/common/Pinball",
+            "Games/Library/steamapps/common/Unknown",
+            "Editor/Games",
+            "Windows Mail",
+        ] {
+            fs::create_dir_all(fixture.0.join(folder)).unwrap();
+        }
+        let steam = || {
+            let path = fixture.0.join("Games/Library/steamapps/common/Pinball");
+            vec![("Pinball Deluxe".to_owned(), path)]
+        };
+        let names = |top, games| {
+            let mut found = Vec::new();
+            children(&fixture.0, top, &AtomicBool::new(false), &mut found);
+            let found = separate(games, found);
+            let mut names: Vec<_> = found.into_iter().map(|(name, _)| name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(true, steam()), ["Chess", "Pinball Deluxe", "Racing"]);
+        // Without a manifest, a library is as good as any other folder.
+        assert_eq!(names(true, Vec::new()), ["Chess", "Library", "Racing"]);
+        assert_eq!(
+            names(false, steam()),
+            ["Chess", "Editor", "Pinball Deluxe", "Racing"]
+        );
+    }
+
+    #[test]
+    fn a_folder_is_on_the_list_once_and_not_inside_another_one() {
+        let list = |paths: &[&str]| -> Vec<Installed> {
+            let name = |path: &str| path.rsplit('/').next().unwrap().to_owned();
+            paths.iter().map(|path| (name(path), path.into())).collect()
+        };
+        let games = vec![("Manifest".to_owned(), PathBuf::from("/a/library/one"))];
+        let folders = list(&["/a/library", "/a/library/one", "/b/two", "/b/two/three", "/b/tw"]);
+        let names: Vec<_> = separate(games, folders)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["Manifest", "two", "tw"]);
     }
 
     #[cfg(windows)]
@@ -2059,6 +2150,13 @@ mod catalogue_fixtures {
                     .unwrap_or_else(|| panic!("Missing {label}: {path:?}"));
                 assert_eq!(row.group, group);
                 assert_eq!(row.label, label);
+                // Shown and saved with one kind of separator.
+                #[cfg(windows)]
+                {
+                    let shown = row.path.to_string_lossy();
+                    assert!(!shown.contains('/'), "{shown}");
+                    assert_eq!(row.id, format!("{group}/{}", shown.to_lowercase()));
+                }
                 // Interface text, and never the last part of its own path. Older
                 // histories rely on that to recognise a name found on disk.
                 assert!(!row.literal_label() && !literal_group(&row.group));

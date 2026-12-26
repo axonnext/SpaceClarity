@@ -192,6 +192,92 @@ fn map_readings_exclude_nested_rows_and_skip_truncated_snapshots() {
 }
 
 #[test]
+fn folders_made_or_deleted_between_two_maps_are_changes() {
+    let gib = 1_u64 << 30;
+    let folder = |path: &str, bytes| crate::Core::spacemap::Folder {
+        path: path.into(),
+        bytes,
+        ..Default::default()
+    };
+    let map = |folders: &[(&str, u64)], unread: &[&str]| crate::Core::spacemap::SpaceMap {
+        root: r"C:\".into(),
+        skipped: unread.len() as u64,
+        folders: folders
+            .iter()
+            .map(|&(path, bytes)| folder(path, bytes))
+            .collect(),
+        unreadable: (unread.iter())
+            .map(|path| crate::Core::spacemap::sample_gap(path))
+            .collect(),
+        ..Default::default()
+    };
+    // Each map is an hour after the one before.
+    let run = |maps: &[crate::Core::spacemap::SpaceMap]| {
+        let mut h = empty();
+        let start = now();
+        for (hour, map) in maps.iter().enumerate() {
+            h.record_map(map);
+            let at = start - (maps.len() - hour) as u64 * 3600;
+            for r in h.data.readings.iter_mut().filter(|r| r.at >= start) {
+                r.at = at;
+            }
+            for l in h.data.listings.iter_mut().filter(|l| l.at >= start) {
+                l.at = at;
+            }
+            h.data.readings.sort_by_key(|r| r.at);
+        }
+        let changes: Vec<_> = (h.changes(start - DAY, now()).into_iter())
+            .map(|change| (change.path, change.delta / i128::from(gib)))
+            .collect();
+        (changes, h)
+    };
+    let row = |path: &str, delta: i128| (path.to_owned(), delta);
+    let games = r"C:\Games";
+    let first = map(
+        &[(r"C:\Old", 3 * gib), (r"C:\Old\Data", gib), (games, gib)],
+        &[],
+    );
+    let second = map(
+        &[(r"C:\New", 5 * gib), (r"C:\New\Data", gib), (games, gib)],
+        &[],
+    );
+    let (changes, h) = run(&[first.clone(), second.clone()]);
+    assert_eq!(changes, [row(r"C:\New", 5), row(r"C:\Old", -3)]);
+    // The history keeps it, and only the latest list of each drive.
+    let text = storage::encode(&h.data, KIND, LIMIT).unwrap();
+    let again = Journal::validated(storage::decode_doc(&text, KIND, LIMIT).unwrap()).unwrap();
+    assert_eq!(again.listings.len(), 1);
+    assert_eq!(again.listings[0].names, ["games", "new"]);
+    // Made again later, and unchanged after that.
+    let (changes, _) = run(&[first.clone(), second.clone(), first.clone(), first.clone()]);
+    assert!(changes.is_empty());
+    let (changes, _) = run(&[second.clone(), first.clone(), first.clone()]);
+    assert_eq!(changes, [row(r"C:\New", -5), row(r"C:\Old", 3)]);
+    // A folder that could not be read isn't new once it can be, and isn't
+    // gone while it can't.
+    let locked = map(&[(games, gib)], &[r"C:\New", r"C:\old"]);
+    assert!(run(&[locked.clone(), second.clone()]).0.is_empty());
+    assert!(run(&[first.clone(), locked]).0.is_empty());
+    let inside = map(&[(r"C:\New", 0), (games, gib)], &[r"C:\New\Data"]);
+    assert!(run(&[inside, second.clone()]).0.is_empty());
+    // Nothing is certain if the list of the drive itself has a gap.
+    let gap = map(&[(games, gib)], &[r"C:\"]);
+    assert!(run(&[gap.clone(), second.clone()]).0.is_empty());
+    assert!(run(&[first.clone(), gap]).0.is_empty());
+    // An earlier version left no list. What is gone is known all the same.
+    let mut h = empty();
+    let at = now();
+    h.data.readings = vec![read(at - DAY, r"C:\Old", 3 * gib, true)];
+    h.record_map(&second);
+    let changes = h.changes(at - 2 * DAY, now() + 1);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].path.as_str(), changes[0].delta),
+        (r"C:\Old", -3 * i128::from(gib))
+    );
+}
+
+#[test]
 fn folders_with_unreadable_entries_are_left_out_of_map_readings() {
     let mut map = crate::Core::demo::map();
     map.skipped = 1;
@@ -394,7 +480,7 @@ fn found_names_stay_marked_through_history_and_older_entries_are_recognised() {
             ..Default::default()
         });
     }
-    h.record_scan(&report, None);
+    h.record_scan(&report, &[], None);
     let marked: Vec<_> = h
         .data
         .readings
@@ -450,6 +536,88 @@ fn found_names_stay_marked_through_history_and_older_entries_are_recognised() {
 }
 
 #[test]
+fn a_cleanup_by_an_earlier_version_is_compared_with_a_scan_by_this_one() {
+    let mut h = empty();
+    let (before, path) = (
+        r"C:\Users\Alex\AppData\Local\Google/Chrome/User Data\Default\Cache",
+        r"C:\Users\Alex\AppData\Local\Google\Chrome\User Data\Default\Cache",
+    );
+    let at = now();
+    h.data.readings.push(read(at - 3 * DAY, before, 100, false));
+    h.data.receipts.push(Recovery {
+        at: at - 2 * DAY,
+        path: before.into(),
+        label: "Google Chrome".into(),
+        cleared: 100,
+        remaining: 0,
+        literal: false,
+    });
+    let saved = storage::encode(&h.data, KIND, LIMIT).unwrap();
+    h.data = Journal::validated(storage::decode_doc(&saved, KIND, LIMIT).unwrap()).unwrap();
+    let mut report = Report::new(&[], None);
+    report.findings.push(crate::Core::storage::ReportItem {
+        path: path.into(),
+        bytes: 30,
+        ..Default::default()
+    });
+    h.record_scan(&report, &[], None);
+    let regrowth = h.regrowth();
+    assert_eq!(regrowth.len(), 1);
+    assert_eq!(
+        (regrowth[0].path.as_str(), regrowth[0].returned),
+        (path, 30)
+    );
+    let changes = h.changes(at - 4 * DAY, now() + 1);
+    assert!(changes.iter().all(|change| change.path == path));
+    assert_eq!(changes.len(), 1);
+}
+
+#[test]
+fn a_cleared_place_that_stays_empty_is_measured_by_the_next_scan() {
+    let mut h = empty();
+    let at = now();
+    let (cache, dump) = (r"C:\Cache", r"C:\Windows\MEMORY.DMP");
+    let folder = r"C:\Old\Game";
+    h.data.readings = vec![
+        read(at - 3 * DAY, cache, 100, false),
+        read(at - 3 * DAY, folder, 70, false),
+        // Sizes from Disk Atlas say nothing about what can be cleaned.
+        read(at - 3 * DAY, r"C:\Mapped", 70, true),
+        read(at - 3 * DAY, r"C:\Never cleared", 0, false),
+    ];
+    for path in [cache, dump] {
+        h.data.receipts.push(Recovery {
+            at: at - 2 * DAY,
+            path: path.into(),
+            label: "Cache".into(),
+            cleared: 100,
+            remaining: 0,
+            literal: false,
+        });
+    }
+    assert!(h.regrowth().iter().all(|r| r.measured == 0));
+    assert_eq!(h.places(), [cache, folder, dump].map(PathBuf::from));
+    // Not in the list of a scan, and not known to be empty either.
+    let report = Report::new(&[], None);
+    h.record_scan(&report, &[], None);
+    assert!(h.regrowth().iter().all(|r| r.measured == 0));
+    let empty = [cache, dump, folder, r"C:\Mapped", r"C:\Never cleared"].map(PathBuf::from);
+    h.record_scan(&report, &empty, None);
+    let rows = h.regrowth();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.measured >= at && r.returned == 0));
+    let changes: Vec<_> = (h.changes(at - 4 * DAY, now() + 1).into_iter())
+        .map(|change| (change.path, change.delta))
+        .collect();
+    assert_eq!(changes, [(cache.into(), -100), (folder.into(), -70)]);
+    // One reading is enough for as long as it stays empty.
+    let count = h.data.readings.len();
+    h.record_scan(&report, &empty, None);
+    assert_eq!(h.data.readings.len(), count);
+    assert!(h.places().is_empty());
+}
+
+#[test]
 fn regrowth_priority_uses_the_same_case_matching_as_the_history_view() {
     let mut h = empty();
     h.data.receipts.push(Recovery {
@@ -473,7 +641,7 @@ fn regrowth_priority_uses_the_same_case_matching_as_the_history_view() {
         bytes: 1,
         ..Default::default()
     });
-    h.record_scan(&report, None);
+    h.record_scan(&report, &[], None);
     assert_eq!(h.regrowth()[0].returned, 1);
 }
 

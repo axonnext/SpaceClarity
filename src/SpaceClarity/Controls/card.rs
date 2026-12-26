@@ -2,6 +2,7 @@
 use crate::Core::{
     engine::{Change, Repacked},
     localise::t,
+    number,
 };
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use image::{Rgba, RgbaImage};
@@ -273,8 +274,14 @@ pub fn render_receipt(receipt: &Receipt) -> RgbaImage {
         190,
         550,
     );
-    display(40.0, INK).draw(&mut img, &receipt.permanent_files.to_string(), 54, 318, 260);
-    body(25.0, MUTED).draw(&mut img, &t("Permanently removed items"), 55, 368, 540);
+    display(40.0, INK).draw(
+        &mut img,
+        &number(receipt.permanent_files.into()),
+        53,
+        318,
+        260,
+    );
+    body(25.0, MUTED).draw(&mut img, &t("Permanently removed items"), 53, 368, 540);
 
     rounded(&mut img, 637, 143, 511, 256, 20, EDGE);
     rounded(&mut img, 638, 144, 509, 254, 19, WHITE);
@@ -288,12 +295,12 @@ pub fn render_receipt(receipt: &Receipt) -> RgbaImage {
             "Moved to the Recycle Bin",
             crate::Core::format_bytes(receipt.recycled_bytes),
         ),
-        ("Handed off", receipt.handoffs.to_string()),
+        ("Handed off", number(receipt.handoffs.into())),
         (
             "Completed system actions",
-            receipt.system_actions.to_string(),
+            number(receipt.system_actions.into()),
         ),
-        ("Skipped", receipt.skipped.to_string()),
+        ("Skipped", number(receipt.skipped as u128)),
     ];
     for (index, (title, amount)) in facts.iter().enumerate() {
         let x = 53 + 279 * index as u32;
@@ -302,7 +309,7 @@ pub fn render_receipt(receipt: &Receipt) -> RgbaImage {
         if index == 0 {
             body(22.0, MUTED).draw(
                 &mut img,
-                &format!("{}  {}", t("Files"), receipt.recycled_files),
+                &format!("{}  {}", t("Files"), number(receipt.recycled_files.into())),
                 x,
                 556,
                 249,

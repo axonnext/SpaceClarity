@@ -1,25 +1,13 @@
 use super::{Report, ReportRow, Tab, t};
 use crate::Core::{
     catalog::{display_label, literal_group},
-    format_bytes,
+    format_bytes, number,
     spacemap::safe_display,
     storage::Change,
     threads,
 };
 use slint::{ModelExt, ModelRc, VecModel};
 use std::sync::Arc;
-
-pub(super) fn number(value: u128) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i != 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
 
 pub(super) fn total_bytes(value: u128) -> String {
     match u64::try_from(value) {

@@ -2,6 +2,7 @@
 pub(crate) mod background;
 #[cfg(windows)]
 pub(crate) mod instance;
+pub(crate) mod placement;
 pub(crate) mod prompts;
 pub(crate) mod tray;
 
@@ -18,7 +19,7 @@ pub(crate) fn run_event_loop(
     mut update: impl FnMut(&bindings::MainWindow) + 'static,
 ) -> Result<(), String> {
     if !hidden {
-        window.show().map_err(|e| e.to_string())?;
+        placement::show(window).map_err(|e| e.to_string())?;
     }
     let timer = Timer::default();
     let weak = window.as_weak();
