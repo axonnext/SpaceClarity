@@ -312,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_arranges_the_boxes_in_its_own_way() {
+        for (drive, folder) in [
+            ("C:", r"C:\"),
+            ("D:", r"D:\"),
+            ("C:", r"C:\Users\Demo\Downloads"),
+            ("C:", r"C:\Users\Demo\Videos"),
+        ] {
+            let mut found = boxes(&atlas(drive), folder);
+            assert!(found.groups.len() > 2);
+            let [rows, squares, hilbert, moore] = Layout::ALL.map(|layout| {
+                found.arrange(WINDOW, layout);
+                found.places.clone()
+            });
+            assert!(squares != hilbert && squares != moore, "{folder}");
+            assert!(hilbert != moore && hilbert != rows, "{folder}");
+        }
+    }
+
+    #[test]
     fn a_box_is_as_large_as_its_share() {
         let mut found = boxes(&atlas("C:"), r"C:\");
         for layout in Layout::ALL {

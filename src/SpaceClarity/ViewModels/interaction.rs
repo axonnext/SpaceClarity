@@ -3085,17 +3085,29 @@ fn categories(app: &App, w: &MainWindow) {
     assert_eq!(blocks.get_picture().size().width, 0);
     let all = boxes();
     assert_eq!(all.len(), 8);
-    assert_eq!((all[0].title.as_str(), all[0].heading.as_str()), ("Apps", "APPS"));
-    assert!(all.iter().all(|found| found.width > 30. && found.height > 15.));
+    assert_eq!(
+        (all[0].title.as_str(), all[0].heading.as_str()),
+        ("Apps", "APPS")
+    );
+    assert!(
+        all.iter()
+            .all(|found| found.width > 30. && found.height > 15.)
+    );
     assert_eq!(chosen(), None);
     // The files on the right have the colours of the boxes.
     let video = all.iter().find(|found| found.title == "Videos").unwrap();
     let first = map.get_files().row_data(0).unwrap();
-    assert_eq!((first.title.as_str(), first.tint), ("Lake footage.mkv", video.tint));
+    assert_eq!(
+        (first.title.as_str(), first.tint),
+        ("Lake footage.mkv", video.tint)
+    );
     // A click lists what is in a box, and another one brings all files back.
     let games = all.iter().find(|found| found.title == "Games").unwrap();
     let at = (games.x + games.width / 2., games.y + games.height / 2.);
-    let (number, biggest) = (blocks.invoke_box_at(0, at.0, at.1), map.get_files().row_count());
+    let (number, biggest) = (
+        blocks.invoke_box_at(0, at.0, at.1),
+        map.get_files().row_count(),
+    );
     assert_eq!(all[number as usize].title, "Games");
     click(42. + at.0, 286. + at.1);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -3104,8 +3116,16 @@ fn categories(app: &App, w: &MainWindow) {
         std::thread::sleep(std::time::Duration::from_millis(2));
         app.map.borrow_mut().tick(w, &app.history);
     }
-    assert_eq!((chosen().as_deref(), map.get_file_heading().as_str()), (Some("Games"), "Games"));
-    assert!(map.get_files().iter().take(50).all(|file| file.tint == games.tint));
+    assert_eq!(
+        (chosen().as_deref(), map.get_file_heading().as_str()),
+        (Some("Games"), "Games")
+    );
+    assert!(
+        map.get_files()
+            .iter()
+            .take(50)
+            .all(|file| file.tint == games.tint)
+    );
     click(42. + at.0, 286. + at.1);
     assert!(chosen().is_none() && !map.get_direct());
     assert_eq!(map.get_files().row_count(), biggest);
@@ -3120,6 +3140,13 @@ fn categories(app: &App, w: &MainWindow) {
     blocks.invoke_change("treemap-layout".into(), 1);
     assert_eq!(layouts(settings()), ("rows".into(), "squarified".into()));
     assert_eq!(boxes()[0].width, all[0].width);
+    // Hilbert's curve begins at the lower left, and squarified boxes at the top.
+    click(590., 264.);
+    click(570., 439.);
+    click(12., 790.);
+    assert_eq!(layouts(settings()).1, "hilbert");
+    assert!(boxes()[0].y > 100. && all[0].y == 0.);
+    blocks.invoke_change("treemap-layout".into(), 1);
     // A folder has boxes for what is in it, and its own total.
     map.invoke_show_view(0);
     assert!(boxes().is_empty());

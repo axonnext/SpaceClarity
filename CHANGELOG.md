@@ -4,6 +4,10 @@
 
 These notes cover development from 0.14 to 0.50. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
 
+## 0.50.7
+
+**Treemap.** With only a few blocks, as in **Categories**, **Hilbert** looked exactly like **Squarified**. Its curve now starts at the lower left and goes up, across and back down, so the two always differ. With two blocks, **Moore** was the same as **Squarified** too. It now puts one above the other.
+
 ## 0.50.6
 
 **Treemap** has a second view. Choose **Categories** under **View** to see one large box each for games, videos, photos, music, documents, apps, Windows itself and everything else, with its size and its share of the drive. Select a box to list its files. SpaceClarity remembers which of the two views you chose.

@@ -40,9 +40,9 @@ axondoc{
 
 Save as UTF-8 without a byte order mark. Check that the filename ends with `.axn2` rather than `.axn2.txt`. Exit the app from the tray, close report windows and start the app again. Choose **Settings → Application → Language → Nederlands**. The Home button should now read **Mijn pc scannen**. Untranslated labels still appear in English.
 
-The practice file supplies 7 of the 1,381 required entries in SpaceClarity 0.50.6. That leaves 1,374 entries. The percentage still reads 0% because the app rounds down.
+The practice file supplies 7 of the 1,381 required entries in SpaceClarity 0.50.7. That leaves 1,374 entries. The percentage still reads 0% because the app rounds down.
 
-## Updating a translation for 0.50.6
+## Updating a translation for 0.50.7
 
 The eleven bundled dictionaries now contain 1,381 entries each, 81 more than in 0.50.0 and 236 more than in 0.19.2. Compare your file with [en.axn2](../Languages/en.axn2) and open **Translation Details** to find missing keys.
 

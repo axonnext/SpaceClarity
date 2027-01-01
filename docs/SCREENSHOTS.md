@@ -216,6 +216,6 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.50.6 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.50.6, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.50.7 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.50.7, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
