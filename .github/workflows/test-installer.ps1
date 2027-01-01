@@ -239,7 +239,8 @@ Assert-AllShortcuts
 
 $assets = @('demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html',
     'Languages/en.axn2', 'Languages/fr-CA.axn2', 'Languages/ru.axn2', 'Languages/vi.axn2',
-    'Languages/pt-BR.axn2', 'Languages/zh-CN.axn2', 'Languages/SpaceClarity-Translation-Guide.html')
+    'Languages/pt-BR.axn2', 'Languages/zh-CN.axn2', 'Languages/de.axn2', 'Languages/es.axn2',
+    'Languages/ja.axn2', 'Languages/ko.axn2', 'Languages/tr.axn2', 'Languages/SpaceClarity-Translation-Guide.html')
 foreach ($name in @('spaceclarity.exe') + $assets) {
     $source = Join-Path $payload $name
     $installed = Join-Path $appDir $name

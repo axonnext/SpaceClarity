@@ -14,7 +14,7 @@ $sevenZip = if ($IsWindows) {
     (Get-Command 7z -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
 $rootFiles = @('demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
-$languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
+$languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'de.axn2', 'es.axn2', 'ja.axn2', 'ko.axn2', 'tr.axn2', 'SpaceClarity-Translation-Guide.html')
 $languages = @($languageFiles | ForEach-Object { Join-Path 'Languages' $_ })
 $files = @('spaceclarity.exe') + $rootFiles + $languages
 # Extract only literal names from the staging area, without running Setup,
