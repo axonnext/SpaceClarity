@@ -10,6 +10,8 @@
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
 [![licence GPL-3.0-only](https://img.shields.io/badge/licence-GPL--3.0--only-blue)](LICENSE)
 
+This is SpaceClarity for Windows. [SpaceClarity for Linux](https://github.com/axonnext/SCLinux) has its own repository.
+
 </div>
 
 Last week you had plenty of room on your drive. Today there’s barely enough space for an update. You open File Explorer and find that your largest folder is still the one holding years of photographs. It was just as large last week. So where did the space go?
@@ -24,7 +26,7 @@ Sometimes the best answer is to leave the files alone. If you need room for a ga
 
 SpaceClarity is a free, open-source disk space analyser and cleanup utility for 64-bit Windows 10 and 11. Its desktop interface is built with [Slint](https://slint.dev/). Settings, scan reports and editable translations use [AXON Next](https://github.com/axonnext/AXONNext).
 
-Windows builds use an NSIS installer. See [Install on Windows](#install-on-windows) for downloads and setup. Linux development builds support the demo and report viewer. Live scanning and cleanup currently require Windows.
+Windows builds use an NSIS installer. See [Install on Windows](#install-on-windows) for downloads and setup.
 
 ## Where the space went
 
