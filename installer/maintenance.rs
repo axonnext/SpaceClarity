@@ -7,8 +7,8 @@ use std::io::{self, Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
 // In ResourceFiles order, with the executable first. NSIS generates the
-// uninstaller at run time, so only the first 13 digests come from the build.
-const FILES: [&str; 14] = [
+// uninstaller at run time, so only the first 18 digests come from the build.
+const FILES: [&str; 19] = [
     "spaceclarity.exe",
     "demo-sample_report.axn2",
     "ThirdParty.txt",
@@ -21,6 +21,11 @@ const FILES: [&str; 14] = [
     "Languages/vi.axn2",
     "Languages/pt-BR.axn2",
     "Languages/zh-CN.axn2",
+    "Languages/de.axn2",
+    "Languages/es.axn2",
+    "Languages/ja.axn2",
+    "Languages/ko.axn2",
+    "Languages/tr.axn2",
     "Languages/SpaceClarity-Translation-Guide.html",
     "uninstall.exe",
 ];
@@ -256,6 +261,11 @@ fn reference_digests(source: &Path, manifest: &str) -> Result<Vec<Digest>> {
     }
     expected.push(sha256(&reference)?);
     Ok(expected)
+}
+
+/// Whether a report says that every file is there and as it should be.
+pub fn complete(report: &str) -> bool {
+    report.ends_with("|0|0|0|")
 }
 
 /// Check bytes and the installed file policy against the same pinned handle.
@@ -657,20 +667,22 @@ mod tests {
         fs::create_dir(f.dest.join("Data")).unwrap();
         let data = f.dest.join("Data/personal.axn2");
         fs::write(&data, b"test report").unwrap();
-        assert_eq!(f.install().unwrap(), "14|0");
-        assert_eq!(f.install().unwrap(), "1|13");
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.install().unwrap(), "19|0");
+        assert_eq!(f.install().unwrap(), "1|18");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
+        assert!(complete(&f.verify().unwrap()));
         fs::remove_file(entry(&f.dest, 0)).unwrap();
         fs::write(entry(&f.dest, 6), b"edited").unwrap();
+        assert!(!complete(&f.verify().unwrap()));
         fs::write(entry(&f.dest, UNINSTALLER), []).unwrap();
         assert_eq!(
             f.verify().unwrap(),
-            "11|1|2|0|spaceclarity.exe, Languages/en.axn2, uninstall.exe"
+            "16|1|2|0|spaceclarity.exe, Languages/en.axn2, uninstall.exe"
         );
         assert!(!entry(&f.dest, 0).exists());
         assert_eq!(fs::read(entry(&f.dest, 6)).unwrap(), b"edited");
-        assert_eq!(f.install().unwrap(), "3|11");
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.install().unwrap(), "3|16");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
         assert_eq!(fs::read(extra).unwrap(), b"test dictionary");
         assert_eq!(fs::read(data).unwrap(), b"test report");
         assert!(!f.dest.join(TRANSACTION).exists());
@@ -684,10 +696,10 @@ mod tests {
         let mut bytes = fs::read(&path).unwrap();
         bytes[0] ^= 1;
         fs::write(&path, &bytes).unwrap();
-        assert_eq!(f.verify().unwrap(), "13|0|1|0|uninstall.exe");
+        assert_eq!(f.verify().unwrap(), "18|0|1|0|uninstall.exe");
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert_eq!(f.install().unwrap(), "1|13");
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.install().unwrap(), "1|18");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
         fs::remove_file(entry(&f.src, UNINSTALLER)).unwrap();
         assert!(f.verify().is_err());
         assert!(f.install().is_err());
@@ -701,7 +713,7 @@ mod tests {
         let result = audit(&f.dest, &f.src, &f.hashes, |_, path| {
             !path.ends_with("ThirdParty.txt")
         });
-        assert_eq!(result.unwrap(), "13|0|1|0|ThirdParty.txt");
+        assert_eq!(result.unwrap(), "18|0|1|0|ThirdParty.txt");
     }
 
     #[test]
@@ -719,8 +731,8 @@ mod tests {
         assert!(refused.is_err());
         assert_eq!(fs::read(entry(&f.dest, 0)).unwrap(), b"previous");
         assert!(!f.dest.join(TRANSACTION).exists());
-        assert_eq!(f.install().unwrap(), "2|12");
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.install().unwrap(), "2|17");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
     }
 
     #[test]
@@ -729,7 +741,7 @@ mod tests {
         f.install().unwrap();
         fs::write(entry(&f.src, 8), b"wrong").unwrap();
         assert!(f.install().is_err());
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
         assert!(!f.dest.join(TRANSACTION).exists());
     }
 
@@ -754,7 +766,7 @@ mod tests {
             }
         }
         assert!(!f.dest.join(TRANSACTION).exists());
-        assert_eq!(f.install().unwrap(), "14|0");
+        assert_eq!(f.install().unwrap(), "19|0");
     }
 
     // Wherever a Setup stops, the next one finds a complete version again and
@@ -788,7 +800,7 @@ mod tests {
                 assert_eq!(f.verify().unwrap(), before);
                 recover(&f.dest).unwrap();
                 assert_eq!(leftover(&f.dest).unwrap(), None);
-                if f.verify().unwrap() == "14|0|0|0|" {
+                if f.verify().unwrap() == "19|0|0|0|" {
                     assert!(confirmed);
                     finished += 1;
                 } else {
@@ -798,7 +810,7 @@ mod tests {
                     kept += 1;
                 }
                 f.install().unwrap();
-                assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+                assert_eq!(f.verify().unwrap(), "19|0|0|0|");
             }
             assert!(kept > FILES.len());
             assert_eq!(finished > FILES.len(), confirmed);
@@ -843,10 +855,10 @@ mod tests {
         fs::create_dir_all(work.join("new/Languages")).unwrap();
         fs::write(entry(&work.join("new"), 0), b"part").unwrap();
         assert_eq!(leftover(&f.dest).unwrap(), Some(false));
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
         recover(&f.dest).unwrap();
         assert!(!work.exists());
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
     }
 
     // A program that is still running can be moved but not deleted.
@@ -863,8 +875,8 @@ mod tests {
             fs::remove_file(&busy)?;
             fs::create_dir(&busy)
         });
-        assert_eq!(report.unwrap(), "14|0");
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
+        assert_eq!(report.unwrap(), "19|0");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
         assert!(busy.exists() && !entry(&old, 3).exists());
         fs::remove_dir(&busy).unwrap();
         fs::write(&busy, b"old").unwrap();
@@ -872,8 +884,8 @@ mod tests {
         // The old copy never comes back.
         recover(&f.dest).unwrap();
         assert!(!f.dest.join(TRANSACTION).exists());
-        assert_eq!(f.verify().unwrap(), "14|0|0|0|");
-        assert_eq!(f.install().unwrap(), "1|13");
+        assert_eq!(f.verify().unwrap(), "19|0|0|0|");
+        assert_eq!(f.install().unwrap(), "1|18");
     }
 
     #[test]
@@ -906,7 +918,7 @@ mod tests {
             assert_eq!(fs::read(&note).unwrap(), b"keep");
             assert_eq!(fs::read(entry(&work.join("old"), 0)).unwrap(), b"old");
             fs::remove_file(note).unwrap();
-            assert_eq!(f.verify().unwrap()[..5], *"0|14|");
+            assert_eq!(f.verify().unwrap()[..5], *"0|19|");
             discard(&f.dest).unwrap();
             assert!(!work.exists() && !entry(&f.dest, 0).exists());
             discard(&f.dest).unwrap();
@@ -924,7 +936,7 @@ mod tests {
         assert_eq!(fs::read(&other).unwrap(), b"keep");
         assert_eq!(fs::read(entry(&f.dest, 0)).unwrap(), b"before");
         assert!(!entry(&f.dest, 1).exists());
-        assert!(f.verify().unwrap().starts_with("0|12|1|1|"));
+        assert!(f.verify().unwrap().starts_with("0|17|1|1|"));
         assert!(!f.dest.join(TRANSACTION).exists());
     }
 
@@ -938,9 +950,9 @@ mod tests {
         let source = link.join("incoming");
         assert!(pin_tree(&source, false).is_err());
         let report = transact(&f.dest, &source, &f.hashes, || Ok(()));
-        assert_eq!(report.unwrap(), "14|0");
+        assert_eq!(report.unwrap(), "19|0");
         let report = audit(&f.dest, &source, &f.hashes, |_, _| true);
-        assert_eq!(report.unwrap(), "14|0|0|0|");
+        assert_eq!(report.unwrap(), "19|0|0|0|");
         // Setup's own folder still can't be anything but a folder.
         fs::remove_dir_all(source.join("Languages")).unwrap();
         std::os::unix::fs::symlink(&f.dest, f.src.join("Languages")).unwrap();

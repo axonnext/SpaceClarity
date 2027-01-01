@@ -1,6 +1,6 @@
-# SpaceClarity 0.19.2 reference and development history
+# SpaceClarity 0.50.4 reference and development history
 
-[Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Reports](#read-and-compare-reports) · [Storage](#storage-and-privacy) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
+[Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Projects](#project-build-files-and-developer-caches) · [Reports](#read-reports) · [Storage](#storage-and-privacy) · [System](#right-click-menu-and-startup-items) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
 This reference describes the Windows installation. For a downloaded copy of the source, start with the [Windows build instructions](README.md#build-from-source). Earlier version notes describe the behaviour at the time of each change.
 
@@ -12,9 +12,9 @@ Choose **Settings → Open Help** to open the [illustrated guide](SpaceClarity-H
 
 A native 64-bit helper checks the installation folder’s ownership, permissions and path during installation, repair and removal. A reused folder must also protect the files it passes rights on to, and standard users must be able to open it and read and run its files. After copying, Setup gives every installed file its own protected permissions: only Administrators and Windows can change it, and every user can read and run it. An update first checks anything it would keep, such as an extra dictionary. Setup displays the reason for a rejected folder in the setup language. A folder that still holds SpaceClarity’s own files after Windows stopped listing it in **Settings → Apps** is reinstalled in place: Setup replaces those files, protects them and registers SpaceClarity again. Anything else in it apart from `Data` and `Languages` still stops Setup. If an update is interrupted, for example by a power cut, run Setup again: it puts the earlier files back and then installs its own version. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries and only administrators can change them. Only one SpaceClarity Setup or uninstaller runs on a PC at a time, in any session. Each reads the registered installation again just before it changes a file, and stops without changing anything if another program installed, updated or removed SpaceClarity while its window was open. The uninstaller also checks again that SpaceClarity isn’t running.
 
-Run `SpaceClarity-0.19.2-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
+Run `SpaceClarity-0.50.4-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
 
-Run the installer again for the installed version to repair the program and Help, check the installed files, restore shortcuts or remove SpaceClarity. Setup checks file permissions and compares SHA-256 digests for the program, twelve bundled resources and the uninstaller. It generates a fresh copy of the uninstaller in a temporary folder for comparison. Setup copies the results to the clipboard only when you choose **Copy details**.
+Run the installer again for the installed version to repair the program and Help, check the installed files, restore shortcuts or remove SpaceClarity. Setup checks file permissions and compares SHA-256 digests for the program, seventeen bundled resources and the uninstaller. It generates a fresh copy of the uninstaller in a temporary folder for comparison. Setup copies the results to the clipboard only when you choose **Copy details**.
 
 For an unattended check, run the matching installer with `/S /VERIFY`. Exit code 0 means the files passed, 4 means Setup found differences and 1 indicates a failed check or an incompatible installation. Use `/S /RESTORELINKS` to restore shortcuts only after the files pass verification. Running the matching installer with `/S` alone performs a repair.
 
@@ -33,6 +33,129 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 ## Version numbering
 
 SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for the release history.
+
+## What changed in 0.50.4
+
+**Tabs.** This is the same in Insights, System, Disk Atlas, Drive Health, Make Room, Simulator and Reports, and in the list of entries that Live Activity couldn’t read. Each tab is as wide as its name needs, and what is left of the row is divided among them.
+
+## What changed in 0.50.3
+
+**Compare** takes over from **Choose Baseline** in Reports. [How it works](#compare-two-scans).
+
+**Partial scans.** What its own files take up is the size of a folder without the sizes of the folders in it. SpaceClarity compares that for each folder. A folder that only one scan could read therefore no longer hides the changes in all the folders above it.
+
+**Small windows.** The letters in a menu get a little smaller if the names of all the tools or pages don’t fit otherwise.
+
+**Languages.** The bundled languages have 1,375 entries each. That is 75 more than in 0.50.0. The new ones are in `compare` and `system`. `common.changes`, `installs.baseline`, `rewind.choose_baseline` and `rewind.clear_baseline` were removed.
+
+## What changed in 0.50.2
+
+**Right-Click Menu.** [Which entries it lists and what a switch does](#right-click-menu).
+
+## What changed in 0.50.1
+
+**Startup Items.** [Which items it lists and what a switch does](#startup-items). On the [command line](#reports-and-other-switches), `--startup-items` opens SpaceClarity with this list.
+
+## What changed in 0.50.0
+
+**Languages.** The bundled languages have 1,300 entries each. That is 63 more than in 0.21.7. The new ones are in `apps`, `categories`, `disk_atlas`, `duplicates`, `health` and `settings`. `apps.launch_failed` and `settings.rescan_for_projects` were removed. Setup itself still speaks six languages. In the others, it uses English.
+
+**Fonts.** Japanese uses Yu Gothic UI, Korean Malgun Gothic and Simplified Chinese Microsoft YaHei UI. The three write many of the same characters differently, so one font for all of them wouldn’t do. The result card brings its own small fonts, which are parts of Noto Sans CJK.
+
+**Drive Health.** NVMe drives have one table for these numbers. SATA drives have numbered attributes, and SpaceClarity uses only those that mean the same with every maker. A hard disk that is asleep isn’t woken up for this. Many USB cases don’t pass the numbers on. The page then says **Not Reported**.
+
+**Setup.** The installer has 19 files to check, five more than before. Their digests are passed in two parts, because NSIS cuts off texts at 1,024 characters.
+
+**More about the new features.** [Projects](#which-generated-files-qualify), [AI models](#ai-models), [browsers and apps](#which-browsers-and-apps-does-spaceclarity-know), [Your Rules](#your-rules), [Excluded Folders](#excluded-folders), [Disk Atlas](#disk-atlas-and-reports), [identical folders](#identical-folders), [Drive Health](#drive-health) and [uninstalling](#uninstall-apps-and-review-their-leftovers).
+
+## What changed in 0.21.7
+
+**Space Rewind.** Its right edge is that of the line below it.
+
+## What changed in 0.21.6
+
+**Drive Health.** Only `en.axn2` has changed. The other two names are **Prune Docker Build Cache** and **No Additional Folders**.
+
+## What changed in 0.21.5
+
+**Languages.** The bundled languages have 1,237 entries each. That is five more than in 0.20.1. The new ones are in `categories`, `settings` and `duplicates`. Some texts in `categories`, `settings` and `apps` have changed.
+
+## What changed in 0.21.4
+
+**Cleanup.** The notes are still beside the paths on the page with the results.
+
+## What changed in 0.21.3
+
+**Space Rewind.** If at least one folder in the list can be opened, all rows leave room for the arrow.
+
+## What changed in 0.21.2
+
+**Cleanup History.** Entries with zeros from earlier versions stay in the list. If there are no saved reports, the button of the list is now at the edge of the page.
+
+## What changed in 0.21.1
+
+**Drive Health.** The field keeps what you’ve typed while new readings arrive. It changes when you save the rating or choose another drive.
+
+## What changed in 0.21.0
+
+**Apps.** The app is found in Windows’ list of installed apps by its name or its program folder. Its uninstaller runs with your own account, never with the rights of an administrator window, and asks for an administrator itself. If a command has no quotes around a path with spaces, SpaceClarity takes the last file that fits instead of the first, so a stray `C:\Program.exe` is never started. Folders in AppData are matched by the same names as on the Apps page, so capital letters, spaces and version numbers don’t matter. Leftovers are listed on several threads. [Uninstall an app and review its leftovers](#uninstall-apps-and-review-their-leftovers)
+
+## What changed in 0.20.9
+
+**Developer Caches.** Deno keeps its cache directly in `%LOCALAPPDATA%\deno`. Only `deps`, `gen`, `npm`, `remote`, `dl`, `wasm` and `jsr` are listed. What programs have stored with Deno stays.
+
+## What changed in 0.20.8
+
+**Your Rules.** The Recycle Bin is used in these six folders whether or not recycling is turned on in Settings. **Review Cleanup** shows it for each rule. On the command line, such files are marked with **Recycle Bin**, and if there are no others, the word to confirm is `RECYCLE`. A folder is blocked for what it is, not for its name alone, but the data folders of browsers and names that start with a dot still are. [Which places are blocked?](#your-rules)
+
+## What changed in 0.20.7
+
+**AI Models.** A model from Hugging Face or ModelScope has a folder of its own, which goes as a whole. The models of Whisper, GPT4All and ComfyUI are single files in a folder with others, so an entry covers exactly one file. Models of LM Studio whose names contain “lora” or “adapter” are listed too. Only the models of Ollama share files and can’t be selected. [Where SpaceClarity looks](#ai-models)
+
+## What changed in 0.20.6
+
+**Duplicates.** An administrator window works with the access of your own account, so that it never changes a file you couldn’t change yourself. Making the link is the one step that now falls back to the administrator rights of the window. The files are still read, compared and replaced with your own access. SpaceClarity finds out whether Windows allows symbolic links by making one in the temporary folder and removing it at once.
+
+## What changed in 0.20.5
+
+**Scan.** A folder that isn’t there has nothing to clean. If one can’t be read, only **Project Build Files** or **Your Rules** says **Partial**, and a note names Settings. The report, the history and the command line go on with everything else. The search for projects adapts its number of threads like every other one and stops after four million files and folders. On a solid-state drive, 400 projects with 370,000 files take about half a second.
+
+## What changed in 0.20.4
+
+**Project Build Files.** An entry is named after the tool and the project, for example **Rust — SpaceClarity**, and its path ends with the profile, such as `target\debug`. The `__pycache__` folders of a Python project are one entry. If anything in a build has changed in the last seven days, all of it stays off the list.
+
+## What changed in 0.20.3
+
+**Project Build Files.** Since version 1.100, Cargo keeps the files of each crate in `build\<crate>\<hash>` with the folders `fingerprint`, `out` and `run`. Both layouts are recognised, and a profile’s folder counts if it has a `.cargo-lock` file or a `.fingerprint` folder, whatever the profile is called. CMake projects are also searched in `out\build` and in every folder that starts with `cmake-build-`, and .NET projects below a platform such as `obj\x64`.
+
+## What changed in 0.20.2
+
+**Project Build Files.** For Rust, a cleanup covers everything in `.fingerprint`, `build`, `deps`, `examples` and `incremental`. The records that tell Cargo which parts are finished go first, so it starts over even if another file had to stay. The programs beside these folders stay. `node_modules` is only offered if all of it can go, and every `package.json` in it goes first, because npm and Yarn take a package for installed as long as that file is there. The caches of NuGet, Yarn and Playwright follow the same order. If one of these first files can’t be removed, the rest of the build stays too. [What is removed from a Rust project?](#what-is-removed-from-a-rust-project)
+
+## What changed in 0.20.1
+
+**Cleanup** now shows eight categories in each column. AI Models and Your Rules join Project Build Files and Developer Caches. All four start unchecked and stay out of weekly checks and suggested cleanup plans.
+
+1. **Project Build Files** recognises generated files from Rust, Node.js, Python, .NET, CMake, Maven, Gradle, Flutter, Unity and Unreal Engine. The scan now includes local projects under `Documents\GitHub`, more Rust `target` output and installed Node.js dependencies in `node_modules` for projects with a lockfile. The seven-day minimum still applies.
+2. **Developer Caches** brings npm, pip, Yarn, NuGet and Visual Studio Code together with compiler, editor and package caches. New locations include Maven, pnpm, Bun, Deno, uv, vcpkg, NuGet packages, Playwright, Cypress, Puppeteer, Selenium and Docker Desktop. Docker handles its own eligible build cache.
+3. **AI Models** lists local model weights for review. Shared Ollama and Hugging Face stores are shown for inspection. The scan never sends a file to a model provider.
+4. **Your Rules** in Settings lets you save a local folder, filename pattern, minimum size and minimum age. Review the matches on the Cleanup page.
+5. **Cleanup History** in Reports lists the last 500 cleanup results. It keeps recycled files and skipped items separate from the space freed.
+6. **Drive Health** in Insights compares write counters for today and the last 7 and 30 days. An SSD endurance estimate appears when enough information is available.
+7. **What Changed?** in Rewind opens recorded subfolders so you can follow a change through a drive.
+8. **Uninstall** in Apps starts the Windows removal process. After removal, review eligible caches, logs and settings separately before moving them to the Recycle Bin.
+9. **Command-line cleanup** offers a preview and explicit confirmation. Open Help for the commands and available categories.
+10. **Symbolic links** in Duplicates can replace matching copies across local drives. Review the destination before replacing each copy. Moving or disconnecting the target breaks the link.
+
+All six language files now contain 1,232 entries, up by 71 since 0.20.0. Reports, settings and histories continue to use AXON Next. Earlier scan reports remain readable.
+
+## What changed in 0.20.0
+
+**Scan My PC** now shows 14 categories in two columns of seven. [Project Build Files and Developer Caches](#project-build-files-and-developer-caches) give you separate control over generated files in individual projects and caches shared by development tools. Both start unchecked.
+
+**Project Folders** in Settings lets you add up to 16 local folders. The next full scan and live command-line reports use the saved list. Weekly checks skip both new categories.
+
+**Languages** now have 1,161 entries each, with 16 additions in `categories`, `common` and `settings`. Existing translation keys are unchanged.
 
 ## What changed in 0.19.2
 
@@ -174,7 +297,7 @@ SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for
 
 ## What changed in 0.16.0
 
-**Duplicates.** [Insights → Duplicates](INSIGHTS.md#2-duplicates) finds files with the same contents. It compares files of the same size, first by 32 KiB at their beginnings and ends and then by a 128-bit checksum of everything in them, or of four samples of 1 MiB if samples are enough for files over 64 MiB. That only decides what the list shows. Before a copy moves to the Recycle Bin or becomes a hard link, SpaceClarity opens it and the copy that stays, keeps other programs from changing either and compares every byte. A new hard link first gets a temporary name in the same folder and then takes the place of the copy in one step, so there is a complete file under that name at any time. The file that stays keeps its dates.
+**Duplicates.** [Insights → Duplicates](INSIGHTS.md#4-duplicates) finds files with the same contents. It compares files of the same size, first by 32 KiB at their beginnings and ends and then by a 128-bit checksum of everything in them, or of four samples of 1 MiB if samples are enough for files over 64 MiB. That only decides what the list shows. Before a copy moves to the Recycle Bin or becomes a hard link, SpaceClarity opens it and the copy that stays, keeps other programs from changing either and compares every byte. A new hard link first gets a temporary name in the same folder and then takes the place of the copy in one step, so there is a complete file under that name at any time. The file that stays keeps its dates.
 
 **Disk Atlas.** The map has three views, a search and colours that follow the file type. See [Disk Atlas and Reports](#disk-atlas-and-reports). When SpaceClarity runs as administrator, it reads the table of files (the MFT) of a local NTFS drive directly and compares a sample of folders with what Windows lists in them. If the two don’t match, or anything in the table is damaged or unknown, it opens the folders one by one as before. It never writes to the drive this way. The result is the same map: a hard-linked file counts once per name, links aren’t followed and online-only files count with their size. The progress bar follows the part of the table that has been read, or how much of the used space the files found so far take up.
 
@@ -373,7 +496,7 @@ SpaceClarity covers the ten cleanup categories in Roomy’s list and offers driv
 
 ## What changed in 0.10.0
 
-* **Read a saved report.** Go to **Reports → Open Report** and choose a file. [Plain Text](docs/sample-report.png) opens automatically. Scroll, select and copy text without seeing the markup or creating a separate file. The [report guide](#read-and-compare-reports) covers long documents, tables and comparisons.
+* **Read a saved report.** Go to **Reports → Open Report** and choose a file. [Plain Text](docs/sample-report.png) opens automatically. Scroll, select and copy text without seeing the markup or creating a separate file. The [report guide](#read-reports) covers long documents, tables and comparisons.
 * **Read a map as text.** In **Disk Atlas**, choose **View as Text** to read the current snapshot. Choose **Back to Map** to return to the chart. Completed live maps still save automatically.
 * **Browser caches.** SpaceClarity recognises named Chromium profiles such as `Profile Work` when they contain a regular `Preferences` file. It checks the file’s presence without reading its contents and excludes names that suggest a backup or archive.
 * **Steam games.** SpaceClarity uses Steam’s recorded installation size for the 1 GiB threshold. A game can appear even if SpaceClarity could measure fewer bytes on disk. A missing or invalid play date appears as “No play date recorded”. That alone cannot tell you when you last played. You decide whether to ask Steam to uninstall the game.
@@ -400,7 +523,7 @@ SpaceClarity now uses the circular five-colour magnifying glass throughout the a
 
 ## Features added in 0.7.0
 
-* **Read an AXON Next document.** Version 0.7.0 introduced the formatted Document view for reports, settings and history alongside searchable tables and comparisons. Version 0.10.0 opens [Plain Text](#read-and-compare-reports) first.
+* **Read an AXON Next document.** Version 0.7.0 introduced the formatted Document view for reports, settings and history alongside searchable tables and comparisons. Version 0.10.0 opens [Plain Text](#read-reports) first.
 * **Save a text copy.** Version 0.7.0 added dated `.txt` copies of reports and maps. In 0.10.0, use **Save Text Copy** in **Reports**. The [command line](#command-line) also accepts a new text filename of your choice.
 * **Start at sign-in.** In **Settings**, enable **Start with Windows** to open SpaceClarity in the tray when you sign in. This is optional and starts off.
 * **Review older AppData folders.** Expand [Leftover App Folders](docs/04d-appdata.png) and check the last change date, location and contents. The scanner also shows file ages for downloads. In 0.9.0 the **Unverified App Folders** category also supports manual selection.
@@ -427,7 +550,7 @@ When the signed-in desktop account matches the verified administrator session, S
 
 ## Earlier changes in 0.6.0
 
-On **Disk Atlas**, select a drive or choose **Rescan**. SpaceClarity reads directory entries across the drive and lists the files it can measure in descending size order. You can explore Windows.old, Program Files, ProgramData, user folders and the Recycle Bin wherever Windows allows access. Select an ISO, virtual disk or recognised system file to see what it may contain. No item on this screen can be deleted.
+On **Disk Atlas**, select a drive or choose **Rescan**. SpaceClarity reads directory entries across the drive and lists the files it can measure in descending size order. You can explore Windows.old, Program Files, ProgramData, user folders and the Recycle Bin wherever Windows allows access. Select an ISO, virtual disk or recognised system file to see what it may contain. In 0.6.0, no item on this screen could be deleted. Since 0.50.0, you can move [files and folders](#disk-atlas-and-reports) to the Recycle Bin.
 
 * [System Files](docs/05f-system-files.png) lists the paging file, swap file and hibernation file when present at the drive root. These files can also appear in Biggest Files. Their bytes count only once. Files in This Folder lists the remaining direct files.
 * [Drive Usage](docs/05g-drive-usage.png) compares space used on the local drive with the logical sizes of the files that the map measured. **Unmapped Space** appears when Windows reports more used space. Select it to see the difference and use **View Entries** for any recorded access failures. A difference cannot identify a particular locked file or tell you how much space cleanup would recover. The opposite difference can occur with hard links, online-only files and compression. A disk quota can also affect the figures.
@@ -465,7 +588,7 @@ For a busy folder, close the app using it and choose **Rescan**. If Windows deni
 * **Links and junctions.** SpaceClarity records the link itself. Following its target could count the same folder twice, cross into another drive or lead back to an ancestor.
 * **Offline files.** When Windows supplies a file’s length in the directory listing, SpaceClarity can count that logical size without downloading the file. An online-only file can occupy much less space on the drive. Disk Atlas checks locally available Cloud Files folders by handle. It leaves folders marked offline, unpinned or requiring recall unopened during drive enumeration.
 
-Live details include all recorded paths for unreadable entries, links and other coverage notes. New map reports retain the counts, unreadable paths and reasons. Other coverage notes are available in the live session. Rescanning shows the drive as it is now and cannot reconstruct a previous state.
+Live details include all recorded paths for unreadable entries, links and other coverage notes. New map reports retain the counts, unreadable paths and reasons, and the folders that Settings left out. Other coverage notes are available in the live session. Rescanning shows the drive as it is now and cannot reconstruct a previous state.
 
 ## Report Saved
 
@@ -526,8 +649,10 @@ Select a bar to see the free space at that moment and the signed change. A white
 * [Search](docs/05i-search.png) opens with the magnifier beside **Biggest Files** and looks through the whole map. A name finds everything that contains it. With `*` or `?`, the whole name has to match, and with a `\` or `/`, the whole path is searched. The `.*` button turns on [regular expressions](https://docs.rs/regex/1.13.2/regex/#syntax). Capital letters make no difference. Narrow the results by type, by smallest and largest size, and by **Owner**, which takes an account’s name or part of it. The first search by owner asks Windows about every file that fits otherwise, so it takes longer than the next ones. A saved map can come from another computer, so it can’t be searched by owner.
 * Select [Files in This Folder](docs/05b-folder-files.png) in the list or click its coloured segment. The right panel shows the files stored directly in the current folder, largest first. Files in subfolders are excluded. Select **Biggest Files** to return to the drive-wide list.
 * A live map reads the folder when you select it, so the list can differ from the scan. Saved maps use only the paths recorded in the report. Opening a saved map never reads the original folder on your computer.
+* **Remove files and folders from the map.** On a live map, check the box beside a file on the right, or beside a file or folder in the results of a search. The line at the bottom adds up what you chose. **Clear Selection** starts over. For a folder on the left, right-click it and choose **Move to Recycle Bin**. [Review Selection](docs/05m-review-marked.png) lists every item with its path and size and warns you if some of them belong to apps or games. **Move to Recycle Bin** then moves them one at a time. SpaceClarity first checks that each one is still as the map shows it, and skips it if not. The map is updated without a new scan. The space is free once you empty the Recycle Bin.
+* **What stays where it is** has no box that you can use, and its right-click menu doesn’t offer **Move to Recycle Bin**: Windows, installed programs, SpaceClarity itself, the folders that Windows needs at the top of a drive, folders with one of your [Excluded Folders](#excluded-folders) in them, and the account’s own folders such as Documents. What is in Documents can go, but not the folder itself. Saved maps are read-only.
 * Select **View as Text** to read the current map inside SpaceClarity. **Back to Map** returns to the chart. To revisit a completed live map later, open **Reports → Saved Reports**, select its automatically saved report and choose **Browse Saved Disk Atlas**.
-* [Reports](docs/09-scan-reports.png) opens documents in Plain Text and keeps the searchable tables and comparisons. **Close Report** clears the open report, filters, baseline and any saved map you were exploring. You can immediately open another document in the same window. Closing a report leaves the file intact.
+* [Reports](docs/09-scan-reports.png) opens documents in Plain Text and keeps the searchable tables. **Close Report** clears the open report, filters and any saved map you were exploring. You can immediately open another document in the same window. Closing a report leaves the file intact.
 
 ## Track a third-party installation
 
@@ -565,12 +690,14 @@ To check the fix, start this build normally. Change a preference, wait a few sec
 
 ## Explore the Insights tools
 
-Select **Insights** to switch between the nine tools. To see them with fictional history, start `spaceclarity.exe --demo` and run a scan. For a complete walkthrough, see [Using Insights](INSIGHTS.md).
+Select **Insights** to switch between the eleven tools. To see them with fictional history, start `spaceclarity.exe --demo` and run a scan. For a complete walkthrough, see [Using Insights](INSIGHTS.md).
 
 | Tab | What it does |
 |---|---|
-| [Apps](docs/17-app-footprint.png) | Explore application and Steam game folders and [inspect skipped entries](docs/17b-skipped-entries.png). |
-| [Duplicates](docs/20-duplicate-files.png) | Find files with the same contents. Move copies to the Recycle Bin or [replace them with hard links](docs/20c-hard-links.png). |
+| [Apps](docs/17-app-footprint.png) | Explore application and Steam game folders, [inspect skipped entries](docs/17b-skipped-entries.png) and [uninstall one app or several](docs/17b-apps-marked.png). |
+| [Compare](docs/21-compare.png) | Choose two scans of the same drive or folder and see what grew and what shrank, [folder by folder](docs/21b-compare-folder.png). |
+| [Drive Health](docs/17c-drive-health.png) | Check the SMART status, temperature, errors and endurance of your SSDs and [hard disks](docs/17e-hard-disk.png), and how much each has written. |
+| [Duplicates](docs/20-duplicate-files.png) | Find files and folders with the same contents. Move copies to the Recycle Bin or replace them with [hard links](docs/20c-hard-links.png) or [symbolic links](docs/20d-symbolic-links.png). |
 | [Forecast](docs/16-forecast.png) | Compare 7, 30 and 90-day growth rates, uncertainty and estimated time to capacity. |
 | [Installs](docs/18-installation-tracker.png) | Choose a local installer and click Start Tracking. The comparison appears automatically after setup. [Review a partial comparison](docs/18d-tracker-details.png). |
 | [Live Activity](docs/19-live-monitor.png) | Compare process I/O with independent directory and drive measurements. [Inspect missing readings](docs/19b-monitor-details.png). |
@@ -581,9 +708,95 @@ Select **Insights** to switch between the nine tools. To see them with fictional
 
 ![Space Rewind with demonstration readings](docs/12-space-rewind.png)
 
+### Compare two scans
+
+Disk Atlas saves a report of every scan. As soon as there are two of the same drive or folder, **Insights → [Compare](docs/21-compare.png)** shows what changed between them.
+
+The page opens with the last two scans of the drive or folder that you scanned last. Choose another one at the top. **Older Scan** and **Newer Scan** list all of its scans with their time and size. **Cleanup**, at the end of the list at the top, compares what two runs of **Scan My PC** found. For a report that isn’t in SpaceClarity’s own folder, choose **Open Report**. A new scan is on the list as soon as it’s saved.
+
+* **On the left** is the change of the whole drive or folder and its size in both scans. **Grew** adds up everything that was added, and **Shrank** everything that went away.
+* **On the right** are the folders that changed, the biggest change first, each with its path, the change and its size in both scans. **New** means that only the newer scan has the folder, and **Deleted** that only the older one does. A folder that was moved or renamed is both.
+* **[›](docs/21b-compare-folder.png)** opens a folder to show which of the folders in it changed, and **Back** goes up again. **Files in This Folder** is the change of the files that are directly in the open folder.
+* **The search** finds changed folders by name or path, however deep they are. Select a row to see its full path and the time of both scans.
+
+Compare reads the two reports and nothing on the drive, so it also works for a drive that isn’t connected. A report has the size of every folder, but only of the 1,000 largest files. That’s why the list has folders and not files.
+
+**If a scan couldn’t read everything.** On drive C: there are nearly always folders that only Windows itself may open. If one scan could read such a folder and the other couldn’t, it would look new or deleted. Compare leaves it out. The folders above it count with everything else that is known about them and are marked **Partial**. A folder that only one scan has counts as new or deleted, unless the other scan may have missed it. A folder that was among your [Excluded Folders](#excluded-folders) for only one of the scans is left out as well. The page then says **Partial data. Uncertain paths are excluded.** Reports from earlier versions have the number of unreadable entries, but not where they were. With one of those, folders that only one scan has are left out, and some of the changes that are listed may come from folders that couldn’t be read.
+
+Rewind and the growth readings go by the local history and not by reports. They leave out any folder that had something unreadable in it when it was mapped.
+
+[`--compare`](#reports-and-other-switches) prints the changes on the command line. It leaves out every folder that isn’t known for certain in both reports.
+
+### Drive Health
+
+Open **Insights → Drive Health** to see how your drives are doing. If Windows is on an SSD, the page opens with **SSD Endurance**. If your PC also has hard disks, choose the tab **HDD Endurance** at the top to see them. If Windows is on a hard disk, **HDD Endurance** comes first. With only one type of drive there are no tabs. With several drives of the same type, choose one from the list at the right. A drive that Windows can’t tell the type of, which happens with older USB cases, is under **Other Drives**. Two drive letters on the same drive share a reading. A drive that was unplugged comes back to the page when you connect it again.
+
+**SMART Status** sums up what the drive says about itself.
+
+| Status | What it means |
+| --- | --- |
+| Good | The drive reports no problems. |
+| Warning | The drive is too hot, damaged sectors were replaced, some data couldn’t be read, or an SSD has written as much as it was made for. The line below says which. Back up your files. |
+| At Risk | The drive reports that it may fail soon, has almost no spare blocks left or can only be read. Back up your files now. |
+| Not Reported | The drive or its USB case doesn’t pass these numbers on. That says nothing about the drive. |
+
+Beside it are the **Temperature**, the **Errors**, meaning data that couldn’t be read, the **Power-On Time** in hours and the **Power Cycles**. A dash means that the drive doesn’t report a number. SpaceClarity reads NVMe drives with their own table and SATA drives, including hard disks, with their numbered attributes. It uses only those that mean the same with every maker. This doesn’t need an administrator window, writes nothing to the drive and doesn’t wake up a hard disk that is asleep.
+
+* **SSD Endurance.** Flash cells wear out as they are written. An NVMe drive reports the percentage of its endurance that it has used, its **Available Spare** blocks and its lifetime reads and writes. SATA drives from Samsung, Crucial, Micron and Intel report a part of this. **Rated TBW** is the manufacturer’s write endurance rating in decimal terabytes. Enter it and choose **Set Rating**, or keep 0 to use the drive’s reported wear. With a rating, SpaceClarity subtracts lifetime writes from the rating. Without one, it projects the remaining writes from the proportion of endurance already used. It divides the remaining writes by the observed daily write rate. An estimate needs at least a day of comparable intervals, a positive write rate and a usable rating or wear figure. Reaching a rating does not mean the drive will fail.
+* **HDD Endurance.** Writing doesn’t wear out a hard disk, but its sectors can go bad, and the disk then uses spare ones instead. **Replaced Sectors** counts those, **Sectors Waiting to Be Replaced** are hard to read, and **Unreadable Sectors** couldn’t be read at all. All three should be 0. If they go up, back up your files and replace the drive.
+
+**Refresh Drives** asks for fresh numbers. The time beside the source is that of the last reading. With local history enabled, SpaceClarity takes a reading when it starts and when you open Drive Health. Choose **History → Start Periodic Readings** to take further readings every 30 minutes while SpaceClarity is running. The readings are kept in the current account’s `history.axn2`. Turning history off or clearing it also removes these counters and any endurance ratings you entered.
+
+* **Written Today** uses your local calendar day. **Last 7 Days** and **Last 30 Days** use rolling periods ending at the current time. SpaceClarity subtracts successive readings taken entirely within each period. A dash means there is no comparable pair. An interval spanning midnight can count towards the week without being assigned to today. No bytes are guessed for a missing interval. **Measured Time** gives the length of comparable intervals in the 30-day period.
+* **SMART** as the source shows what the drive has written in its life, including writes made while SpaceClarity was closed. **Windows Disk Counters** are a fallback for drives that don’t report it. They give no lifetime total. SpaceClarity skips comparisons across a restart, a change of source or a decrease in the counter.
+
+The page covers up to 16 fixed drives with a drive letter, a usable identifier and readable counters. Some storage controllers, virtual disks and permissions prevent readings. SpaceClarity keeps a local identifier derived from the model and serial number, so a reassigned drive letter alone does not join two drives’ readings. Raw serial numbers are not saved. It keeps up to 224 readings per drive for at most 30 days, or less if you chose shorter retention. Older readings are condensed while preserving counter breaks.
+
+A drive can fail without any warning. A good status doesn’t replace a backup.
+
+### Opening folders in What Changed?
+
+Map the same drive in **Disk Atlas** at least twice with local history enabled. Open **Insights → Rewind**, choose the drive and time range, then select a later reading. Under **What Changed?**, use **›** on a mapped folder to open its changed subfolders. You can also choose the row and then **Subfolders**. Open another level to narrow the change down to a particular folder. The **Back** button above the folder list goes up one level. The controls below the chart move between readings.
+
+The chart still shows drive capacity. The folder list compares stored measurements from the first and last available maps within the selected interval. File sizes in a folder already include its subfolders. Files directly in the parent folder and folders outside the recorded sample can explain a difference between the parent’s change and the changes listed below it. An omitted subfolder counts as added or removed only when the other map has a complete list for its parent.
+
+The journal keeps up to 48 top-level locations and prioritises larger subfolders within a combined limit of 2,048 folder totals per map. The nested index keeps up to 128 maps, 8,192 folder totals and 768 KiB of path text across drives, subject to the selected retention period. Truncated maps and branches affected by unreadable entries are excluded. A single map, older history without these details or capacity readings alone cannot provide a comparison. Looking through recorded paths never opens those folders or selects files for cleanup.
+
+### Uninstall apps and review their leftovers
+
+In **Insights → Apps**, choose **Scan Apps**. To uninstall one app, select it, check the name above the list of folders and choose **Uninstall** at the top of the page. To uninstall several, [check the box](docs/17b-apps-marked.png) beside each one. The button then shows their number. **Clear Selection** starts over. There is no box for shared components, a folder that no installed app was found for, or SpaceClarity itself.
+
+Nothing has started on the [next page](docs/17c-uninstall.png), so **Cancel** leaves the apps alone. Choose **Uninstall** there. SpaceClarity starts each app’s own uninstaller, the way Windows Settings does, or asks Steam to uninstall a game. With several apps, it opens one uninstaller after the other and shows which apps are **Waiting**, **Uninstalling**, **Uninstalled** or **Still Installed**.
+
+Go through each uninstaller as usual. SpaceClarity notices by itself when an app is gone and goes on with the next one. If you close an uninstaller without finishing, that app stays and the next one follows. **Skip This App** goes on without waiting. **Stop** opens no more uninstallers. One that is still open can be finished, and **Check for Leftovers** then looks again.
+
+An app is found in Windows’ list of installed apps by its name or its program folder. Its uninstaller runs with your own account, also if SpaceClarity runs as administrator, and asks for administrator rights itself if it needs them. If more than one entry fits, or the app has no uninstaller that can be started, **Installed Apps** in Windows Settings opens instead, and **Copy App Name** puts the name on the clipboard for the search box there. An app from the Microsoft Store opens its own page in Windows Settings, where you choose **Uninstall**. An app counts as gone once it is no longer in Windows’ list, Steam’s file for the game is gone, or Windows has removed the app’s folder in `Packages`. If SpaceClarity can’t tell, it moves nothing.
+
+The [leftover review](docs/17d-app-leftovers.png) lists the caches, logs and settings that the apps left in the Local, LocalLow and Roaming AppData folders of your account, with all of the apps in one list. Apps that are still installed are named above it and left alone. A folder counts as the app’s if it has the app’s name or that of its program folder. Capital letters, spaces and punctuation make no difference, so `obs-studio` belongs to OBS Studio. It must have been there before you uninstalled the app. Folders that another installed app has the name of, folders of browsers and those of companies with several apps, such as Microsoft or Adobe, are left out. **Caches** are folders with names such as `Cache`, `Code Cache` or `GPUCache`, without documents that someone put there. **Logs** are log files, text files and crash dumps in folders such as `logs` or `Crashpad`. **Settings** are configuration files directly in the app’s folder, such as `settings.json`, `config.ini` or a file with the app’s own name. Anything whose name mentions a profile, session, account, password, token, cookie, history, bookmark, backup or saved game stays, and so does everything else in the app’s folder. The size is that of the files that can go. The folder itself stays.
+
+Everything starts unchecked. Select the locations to clear, choose **Review Selection** and check the paths again. **Back** lets you change the selection. **Move to Recycle Bin** checks once more that the apps are gone and that the files are as you saw them. Missing, changed, locked, linked or read-only files are skipped. If Windows cannot recycle a file, SpaceClarity leaves it in place. This action never falls back to permanent deletion. Restore recycled files through the Windows Recycle Bin. Reinstalling the app is a separate step.
+
+### Identical folders
+
+**Find Duplicates** also compares whole folders. Two folders are identical if they have the same files with the same names in the same subfolders. They are one group with a box for each folder. SpaceClarity shows the biggest folders that are the same, so the files and folders inside them aren’t listed on their own unless there is another copy somewhere else.
+
+Before a folder goes to the Recycle Bin, every file in it is compared, byte for byte, with the one in the folder that stays. The folder then goes as one item, together with its read-only files, and you can restore it the same way. If anything in it has changed, was added or can’t be compared, the whole folder stays. Links are for single files only. While **Replace with Hard Links** or **Replace with Symbolic Links** is chosen, the list shows the files instead of the folders.
+
+Folders that a tool fills for one project, such as `node_modules`, `vendor` or a `.git` folder, only count as part of a bigger folder. Two of them can be the same and both be needed.
+
+### Replace duplicate copies with symbolic links
+
+In **Insights → Duplicates**, choose **All Drives** to compare files on different local drives, then choose **Find Duplicates**. Under **Selected Copies**, choose **Replace with Symbolic Links**. Leave the original you want to keep unchecked. **Select Extra Copies** keeps one copy per group. If several remain, the first unchecked copy in the list is the target. [Review Selection](docs/20d-symbolic-links.png) shows the path of each copy and an arrow pointing to its target. Check both paths before choosing **Replace Copies**.
+
+Hard links require a copy on the same volume. A symbolic link points to the original by its full path, so it can cross drives. Editing the file through the link changes the original. Moving or renaming the original, changing its drive letter or disconnecting the drive can leave a broken link. Keep an independent backup if you need one. Replacing a copy with a link does not put it in the Recycle Bin. To make the files independent again, copy the target to a new regular file, verify the copy and replace the link with it.
+
+The search can use samples, but replacement always compares every byte against the reviewed target. SpaceClarity creates a temporary link beside the copy, verifies its destination and checks the copy again before renaming the link into place. An unavailable target, an unsupported file system or a failed replacement leaves the original copy in place. A stop request cancels outstanding work and keeps completed replacements. The demo simulates these actions without changing files.
+
+**Windows only lets administrators make symbolic links, unless Developer Mode is on.** If your account can’t make them, a note under **Selected Copies** says so before you choose anything. Restart SpaceClarity as administrator from Home, or turn on **Developer Mode** in Windows Settings, where a search for “developer” finds it. An administrator window still reads, compares and replaces the files with your own account’s access. Only making the link itself uses the administrator rights.
+
 ## Review a cleanup
 
-1. On [Home](docs/01-home.png), choose **Scan My PC**. [Looking Around Your PC…](docs/02-scanning.png) shows the current location and a running total. The checklist has the same twelve categories on every PC and stays visible for at least five seconds. The saved report covers cleanup locations only. Choose **Cancel Scan** to stop early.
+1. On [Home](docs/01-home.png), choose **Scan My PC**. [Looking Around Your PC…](docs/02-scanning.png) shows the current location and a running total. The checklist has the same 16 categories on every PC and stays visible for at least five seconds. The saved report covers cleanup locations only. Choose **Cancel Scan** to stop early.
 2. When the heading changes to [Scan Complete](docs/02b-scan-complete.png), the checklist stays in place and the button changes to **View Results**. If **Report Saved** appears, choose **Close** or press **Escape**. Read the category sizes, total found, locations checked and entries examined at your own pace. The message “No files were removed.” confirms that the scan left your files alone. Choose **View Results** to open **Safe to Clean**.
 3. Review [categories and sizes](docs/03-results.png). Under **App Caches**, leave Steam and Epic web caches unchecked to keep their cookies and saved sessions. [Expand a downloads category](docs/04-review.png) to select individual files. Expand the [Recycle Bin](docs/03b-recycle-bin.png) and check only the items you want to remove. Expand [Windows Leftovers](docs/03c-windows-leftovers.png) to review locations selected for permanent deletion. Inspect [Leftover App Folders](docs/04d-appdata.png) before manually selecting any you no longer need. Check **Unverified App Folders** carefully. The installed application list was incomplete, so an application may still need them.
 4. Choose **Review Cleanup**. Read the [confirmation list](docs/04b-confirm.png), including the actions for permanent deletion, recycling and opening another application. Choose **Cancel** to revise the selection or **Clean Selected Items** to proceed.
@@ -601,8 +814,12 @@ For a broader view, open [Disk Atlas](docs/05-space-map.png). Choosing a differe
 | --- | --- |
 | Temporary files and diagnostics | Temporary files created and last modified at least a day ago, crash dumps and Windows Error Reporting data. |
 | Recycle Bin | All entries start unchecked. Items added while reviewing remain unchecked. Check your selection in [Review Cleanup](docs/04c-empty-bin.png) before confirming permanent removal. Unchecked items stay in the bin. |
-| Browsers | Specific cache directories for Chrome, Chromium, Edge, Brave, Vivaldi, Firefox and Opera. The browser’s password and bookmark stores are outside these rules. |
-| Applications | Caches for apps such as Discord, Spotify, Slack, Teams and VS Code, package managers including npm, pip, Yarn and NuGet, and game launchers including Steam, Epic, Battle.net, EA, Ubisoft Connect, Riot and GOG. Steam and Epic web caches start unchecked. Selecting them can sign you out. |
+| Browsers | Cache folders of [49 browsers](#which-browsers-and-apps-does-spaceclarity-know), such as Chrome, Edge, Brave, Vivaldi, Opera and Firefox, for each of their profiles. Passwords, bookmarks, cookies and history aren’t in these folders. |
+| App Caches | Cache folders of [59 apps and game launchers](#which-browsers-and-apps-does-spaceclarity-know), such as Discord, Slack, Teams, WhatsApp, Spotify and Epic, logs that some of them keep for more than 14 days, and **Old App Updates**. The web caches of Steam and Epic start unchecked, because selecting them can sign you out. So do Adobe’s copies of video and sound and the old updates. |
+| [Project Build Files](docs/03d-project-build-files.png) | Selected types of generated files at least seven days old in recognised projects. [Check the project and path](#project-build-files-and-developer-caches) before selecting a location. |
+| [AI Models](docs/03f-ai-models.png) | Models that [13 programs](#ai-models) have on this PC, each with its size. |
+| [Your Rules](docs/03g-your-rules.png) | Eligible files in each folder you chose, and in its subfolders if the rule says so. |
+| [Developer Caches](docs/03e-developer-caches.png) | Package, compiler, editor and rendering caches. Close the tools first. You may need to download packages again. |
 | Graphics Shader Caches | NVIDIA, AMD, Intel, DirectX and Steam caches. AMD checks include DirectX, OpenGL and Vulkan cache folders. Eligible caches start checked, like Browser Caches and Temporary Files. Clear the checkbox before **Review Cleanup** to keep them. Games may stutter briefly while they rebuild deleted shaders. |
 | Downloads | Old Installers checks for setup files directly in Downloads that were added or changed at least seven days ago. SpaceClarity takes the later of each file’s creation and last change on this PC, so copying a file or editing it restarts its age, and it shows that age rather than a download date. Large Downloads checks Downloads and its subfolders for other files of at least 250 MiB untouched for 30 days. It excludes recognised installer extensions. Both groups start unchecked. In Settings, choose whether selected downloads go to the Recycle Bin or are permanently deleted. |
 | Steam Games | Steam must report at least 1 GiB installed. The list includes games last played at least 60 days ago and games with an unknown play date. They start unchecked. Steam handles uninstall requests. |
@@ -611,9 +828,9 @@ For a broader view, open [Disk Atlas](docs/05-space-map.png). Choosing a differe
 
 For ordinary file cleanup, SpaceClarity rechecks the identity, location, length and modification time of reviewed files before removal. Replaced files, links, multiply linked files and files Windows refuses to open for cleanup are skipped. A recycling failure never authorises automatic permanent deletion.
 
-**Names appear exactly as found.** Downloads, AppData folders and Steam games are listed under their own names, even when a name matches text from the interface, in every language. The review, confirmation, cleanup log, reports and Space Rewind never translate them. A character that could hide or reverse part of a name or path, such as a right-to-left override, appears as `�`. Two names that differ only in such a character look the same but stay separate, and cleanup always uses each item’s real path.
+**Names appear exactly as found.** Projects, downloads, AppData folders and Steam games are listed under their own names, even when a name matches text from the interface, in every language. The review, confirmation, cleanup log, reports and Space Rewind never translate them. A character that could hide or reverse part of a name or path, such as a right-to-left override, appears as `�`. Two names that differ only in such a character look the same but stay separate, and cleanup always uses each item’s real path.
 
-**Read-only cache files.** By default, read-only files are excluded. In Settings, turn on **Include Read-Only Files in Rebuildable Caches** and scan again from Home. This only applies to designated browser, webview and graphics caches. Locations with read-only files start unchecked. The confirmation shows how many read-only files you selected. Deletion is permanent. If Windows does not support the operation, or the file has changed, SpaceClarity skips it. It never clears the read-only attribute as a fallback. Downloads, saved app data, temporary files and all seven Windows locations keep their read-only protection.
+**Read-only cache files.** By default, read-only files are excluded. In Settings, turn on **Include Read-Only Files in Rebuildable Caches** and scan again from Home. This applies to designated browser, webview and graphics caches, including the rendering caches of supported editors and Docker Desktop. Project build files, package archives, compiler caches and IDE indexes keep their read-only protection. Locations with read-only files start unchecked. The confirmation shows how many read-only files you selected. Deletion is permanent. If Windows does not support the operation, or the file has changed, SpaceClarity skips it. It never clears the read-only attribute as a fallback. Downloads, saved app data, temporary files and all seven Windows locations keep their read-only protection.
 
 **Leftover App Folders.** SpaceClarity compares installed app names and locations with folders on disk. It can offer unmatched folders under Local, LocalLow and Roaming AppData that contain at least 50 MiB and have been untouched for at least 90 days. An unregistered application may still use one. Check the displayed age, open the folder in Explorer and back up any settings, saved games or other personal data you need. These folders start unchecked and require manual selection.
 
@@ -622,6 +839,175 @@ For ordinary file cleanup, SpaceClarity rechecks the identity, location, length 
 **If an item is too large for the bin**, Windows asks whether to permanently delete that specific file or folder. **No** is the default. Decline or close the prompt to keep the item. **Yes** allows permanent deletion only after SpaceClarity checks the item again. Other recycling errors cause a skip. See **View Skipped Items** on the results screen.
 
 **Unverified App Folders.** If the installed app list is incomplete or empty, SpaceClarity still excludes known matches and puts eligible unmatched folders in a separate group. An installation location that starts with a variable such as `%LOCALAPPDATA%` is placed using the folders Windows reports for your account, so the folder that contains it never appears as a leftover. A location SpaceClarity can’t place, such as an unknown variable or a relative path, also makes the list incomplete. Check the path and contents in Explorer. Select only folders you recognise and no longer need. The warning also appears at confirmation. The app checks the folder again before cleanup and skips it if it no longer qualifies. Suggested plans cannot select these folders.
+
+### Which browsers and apps does SpaceClarity know?
+
+Only cache folders with their exact names are listed. Sign-ins, messages, settings, downloads and everything else that you saved are beside them and stay. While a browser or an app is open, it is marked as running, and files that it has in use are skipped.
+
+* **Browsers.** Chrome, Edge and Brave with their Beta, Dev and other preview releases, and 2345 Explorer, 360 Extreme Browser, 360 Safe Browser, Arc, Avast Secure Browser, AVG Secure Browser, Avira Secure Browser, Basilisk, Brave Origin, CCleaner Browser, Cent Browser, Chromium, Comet, Comodo Dragon, Cốc Cốc, DuckDuckGo, Ecosia Browser, Epic Privacy Browser, Firefox, Floorp, Helium, Iridium, LibreWolf, Maxthon, Mercury, Midori, Mullvad Browser, Naver Whale, Norton Secure Browser, Opera, Opera GX, Pale Moon, QQ Browser, Samsung Internet, SeaMonkey, Slimjet, Sogou Explorer, Supermium, Thorium, UC Browser, Ulaa, Vivaldi, Waterfox, Wavebox, Yandex Browser and Zen Browser.
+* **Messages and meetings.** Discord with its PTB and Canary releases, LINE, Microsoft Teams, QQ, Signal, Slack, Telegram, Tencent Meeting, Vesktop, WeChat, WeCom, WhatsApp and Zoom.
+* **Work.** Bitwarden, ChatGPT, Claude, Dropbox, Figma, FlashVoice, GitHub Desktop, GitMind, Grammarly, Insomnia, Notion, Obsidian, Postman, Proton Mail, Thunderbird, Unity Hub, WPS Office and Zenaion.
+* **Music and video.** Adobe’s video programs, Amazon Music, Deezer, iQIYI, NetEase Cloud Music, OBS Studio, Plex, Spotify, Streamlabs Desktop, Tencent Video, TIDAL, VLC media player and Youku.
+* **Games and devices.** Battle.net, CurseForge, EA app, Epic Games Launcher, GOG Galaxy, Heroic Games Launcher, Logi Options+, Logitech G HUB, Minecraft Launcher, NVIDIA App, NVIDIA Broadcast, Riot Client, Steam, Ubisoft Connect and Vortex.
+
+**Logs** of OBS Studio, Slack, Tencent Meeting, WeCom, WPS Office and Zoom are listed once they are more than 14 days old. The newest ones can still help with a problem.
+
+**Old App Updates.** Many apps keep the setup file of their last update in a folder such as `%LOCALAPPDATA%\notion-updater`, so that the next update is a smaller download. SpaceClarity offers the files in there that haven’t changed for seven days. The app then downloads its next update in full.
+
+**Adobe.** `Media Cache Files`, `Media Cache` and `Peak Files` are copies that Premiere Pro and After Effects make of the video and sound in your projects. The projects stay, and take longer to open the next time.
+
+### Project Build Files and Developer Caches
+
+Run **Home → Scan My PC** and choose **View Results**. Expand either category and read the full paths. A build folder belongs to a particular project, while a package cache can serve several projects. Let builds and downloads finish, then close the tools before cleaning. Leave caches in place if you need to build offline.
+
+Both categories start unchecked, including in administrator sessions. Select the locations you want and choose **Review Cleanup**. Confirming permanently deletes eligible files even when recycling is enabled for downloads. Weekly checks skip these categories. **Make Room** leaves them out of suggested plans.
+
+Each project has one entry for each tool that builds it. A Rust project has one for each profile, such as `target\debug` and `target\release`.
+
+#### Which projects are scanned?
+
+SpaceClarity looks in `Projects`, `source`, `repos` and `Dev` directly under your Windows profile. It also checks `GitHub` inside your Windows Documents folder. For example, a project in `Documents\GitHub\MyApp` needs no extra setup. To include another location, open [Settings → Cleanup → Project Folders](docs/10d-project-folders.png), choose **Add Folder** and select a local project or a folder containing several projects. You can add up to 16 folders. **Remove** takes a folder off this list and leaves its contents in place. Close the list and run **Scan My PC** again after a change.
+
+Choose a folder such as `D:\Development`. Whole drives, your profile root, network shares, links and junctions are excluded. The folder cannot contain or sit inside a protected location such as Desktop, Downloads, AppData, Windows, Program Files or ProgramData. The only exception for Documents is its local `GitHub` subtree. The rest of Documents stays protected, as do other personal folders that have been moved into that workspace. Discovery skips folders named `OneDrive` or `Dropbox`, names starting with a dot and common dependency and build folders. Choose the project or its parent, even if you only want to clear one build folder.
+
+SpaceClarity expands saved Windows short names before comparing paths. If a custom temporary folder overlaps a project search folder, SpaceClarity skips that temporary folder during routine and weekly scans.
+
+The search goes up to eight levels below each starting folder and reads several folders at once, as described under [How many threads SpaceClarity uses](#how-many-threads-spaceclarity-uses). It stops after four million files and folders, or 2,000 entries for the list. A saved folder that was deleted or is on a drive that isn’t connected has nothing to clean and is passed over. If another folder can’t be searched, **Project Build Files** says **Partial** on the scan page and a note asks you to check your folders in Settings. The rest of the scan counts as complete, so it is saved and compared as usual.
+
+#### Which generated files qualify?
+
+SpaceClarity checks the project files below without reading their code or running any build scripts. It lists a build once nothing in it has changed for seven days. On Windows, the creation time counts too, so copying a project onto the PC can restart that period. Until then, the whole build stays off the list, because a tool can’t go on with half of one.
+
+| Tool and its project files | What a cleanup takes |
+| --- | --- |
+| Autotools · `configure.ac` or `configure.in` | `autom4te.cache` |
+| Clojure · `deps.edn` | `.cpcache` |
+| CMake · `CMakeLists.txt` | Object files under `CMakeFiles` or in a target’s folder, which ends in `.dir`. The build can be in `build`, in a folder that starts with `cmake-build-` or in `out\build`, and needs a `CMakeCache.txt`. |
+| Composer · `composer.json` with `composer.lock` | `vendor`, as a whole |
+| Dune · `dune-project` or `dune-workspace` | `_build`, except finished programs |
+| Elixir · `mix.exs` | `_build`, except releases, and the folders of its language servers |
+| Flutter · `pubspec.yaml` and either `.metadata` or `.flutter-plugins-dependencies` | The builds in `.dart_tool`, what Flutter makes on the way in `build`, and its own copies in the `ephemeral` folders for Windows and Linux |
+| Godot · `project.godot` | The imported files and shaders in `.godot`, or `.import` for Godot 3 |
+| Gradle · `build.gradle` or `build.gradle.kts` | `.gradle` and `.cxx`, and `classes`, `generated`, `intermediates`, `kotlin`, `kspCaches`, `resources` and `tmp` in `build` |
+| Haskell · `stack.yaml`, `cabal.project` or a `.cabal` file | `.stack-work` and `dist-newstyle`, except finished programs |
+| Jupyter · `.ipynb` files | The checkpoints in `.ipynb_checkpoints` |
+| Leiningen · `project.clj` | `target`, except `.jar` files |
+| Maven · `pom.xml` | Classes, generated sources, records and test reports in `target` |
+| Meson · `meson.build` | Object files in the build folder, whatever its name is |
+| Mill · `build.mill`, `build.mill.yaml` or `build.sc` | `out`, except programs, `.jar` files and what programs wrote there |
+| .NET · `.csproj`, `.fsproj` or `.vbproj` | `Debug` and `Release` in `obj`, also below a platform such as `obj\x64` |
+| Node.js · `package.json` | `node_modules`, as a whole, if the project has a lockfile, and otherwise only the cache in it. Also `.angular\cache`, `.docusaurus`, `.next\cache`, `.nuxt`, `.parcel-cache`, `.svelte-kit` and `.turbo\cache`. |
+| Pants · `pants.toml` | `.pants.d` |
+| Pixi · `pixi.toml` or `pyproject.toml` with `pixi.lock` | The environments in `.pixi`, each as a whole |
+| Python · `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` or `Pipfile` | `.pyc` and `.pyo` files in the `__pycache__` folders, `.mypy_cache`, `.pytest_cache` and `.ruff_cache`, in one entry for the project. `.tox` and `.nox` have entries of their own. Other virtual environments are left out. |
+| Rails · `Gemfile` and `config\application.rb` | `tmp\cache` |
+| React Native · `package.json` with an app for Android | What Gradle and CMake make in the `android` folder |
+| Rebar3 · `rebar.config` with `rebar.lock` | `_build`, as a whole, except releases |
+| Rust · `Cargo.toml` | Everything in `.fingerprint`, `build`, `deps`, `examples` and `incremental` in a profile’s folder, such as `target\debug` or that of a profile of your own, also below a target such as `target\x86_64-pc-windows-msvc` |
+| sbt · `build.sbt` | `target` and `project\target`, except packages and finished programs |
+| Swift · `Package.swift` | `.build`, except finished programs and the sources of packages |
+| Terraform and OpenTofu · `.terraform.lock.hcl` | The providers in `.terraform` |
+| Unity · `Assets` and `ProjectSettings\ProjectVersion.txt` | Unity’s own copies in `Library`, such as `Artifacts`, `Bee`, `PackageCache` and `ShaderCache`. The window’s layout stays. |
+| Unreal Engine · `.uproject` or `.uplugin` | `Intermediate\Build` and `DerivedDataCache` |
+| Visual Studio · `.sln`, `.slnx` or `.vcxproj` | Object files and records of C and C++ projects, and the caches for IntelliSense and search in `.vs`. Breakpoints and window layouts stay. |
+| Zig · `build.zig` | `.zig-cache` and `zig-cache` |
+
+**A folder that Git keeps versions of is never offered.** Some projects have their packages or a finished build in the repository on purpose. SpaceClarity reads the list of names that Git keeps in the `.git` folder. If one of the files in a build folder is on that list, the folder isn’t left over, and it stays off the list. The same goes if the list can’t be read.
+
+#### What is removed from a Rust project?
+
+* The records in `.fingerprint`, or in the `fingerprint` folders of newer versions of Cargo, tell Cargo which parts of a build are finished. They go first. If a later file is in use and has to stay, Cargo still starts over instead of taking the rest for a finished build.
+* Then everything else in these five folders goes, whatever its name. Cargo makes all of it again.
+* What is beside them stays, such as the programs and libraries you’ve built.
+
+The [project rules](src/SpaceClarity/Core/catalog/projects.rs) leave source code outside dependency packages, finished programs, hard-linked files and unrecognised output alone. SpaceClarity checks each project and the reviewed files again before removal. If one of the records that go first can’t be removed, the rest of that build stays as well.
+
+#### When can I clear installed packages?
+
+**Node.js.** A project needs both `package.json` and one of `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`. The lockfile makes sure that you get the same versions again. Without one, only recognised build caches are eligible.
+
+`node_modules` is offered only if every file in it can go, and if nothing in it has changed for seven days. npm and Yarn take a package for installed as long as its `package.json` is there, so half a package would never be repaired. That is why those files go first. Packages from the stores of pnpm and Bun, linked workspaces and other files with a second name can’t go, so such a `node_modules` isn’t listed.
+
+**Composer, Pixi and Rebar3** work in the same way: only with a lockfile, and only as a whole. The providers of **Terraform** and **OpenTofu** need their lockfile too.
+
+**Install the packages again before you use the project,** for example with `npm ci`, `composer install`, `pixi install`, `rebar3 compile` or `terraform init`. Back up any changes you made inside installed packages first. A package that you work on yourself, with a `.git` folder of its own, stays.
+
+#### Which developer caches qualify?
+
+The [developer cache rules](src/SpaceClarity/Core/catalog/developer.rs) look in standard locations for the current account. They use a separate set of checks without the seven-day project limit. Changing **Project Folders** leaves these locations unchanged.
+
+* **Package managers** include npm, pip, Yarn, the NuGet HTTP cache, Poetry artefacts, Composer package files, Cargo registry archives and rustup downloads. SpaceClarity leaves Cargo’s extracted sources and Git checkouts, installed toolchains and Poetry virtual environments alone.
+* **Build tools** include the Gradle local build cache, the Go build cache and sccache. For ccache, in the local or roaming AppData folder, only folders named with one hexadecimal digit and containing a `CACHEDIR.TAG` file qualify. The configuration file stays in place.
+* **Editors and development environments** include Visual Studio Code and Insiders, VSCodium, Cursor and Windsurf. The scan covers rendering caches, `CachedData` and cached extension installers. Visual Studio checks are limited to `ComponentModelCache`. Recognised releases of Android Studio, IntelliJ IDEA, PyCharm, WebStorm, PhpStorm, GoLand, Rider, CLion, RustRover, DataGrip, RubyMine and DataSpell contribute only their `caches` and `index` folders. Local history and settings stay in place.
+
+| Additional tool | What SpaceClarity checks |
+| --- | --- |
+| Maven | In `%USERPROFILE%\.m2\repository`, archives ending in `.jar`, `.aar`, `.war`, `.ear` or `.zip` with a remote source recorded in `_remote.repositories`. Locally installed or untracked artefacts stay in place. |
+| NuGet | Versioned package folders in `%USERPROFILE%\.nuget\packages`. Restoring the project may require access to its package feeds. |
+| pnpm | The `files` and `index` folders in versioned stores under `%LOCALAPPDATA%\pnpm\store` and `%USERPROFILE%\.pnpm-store`. |
+| Bun | Package folders containing `@`, `.npm` files and `.tgz` archives under `%USERPROFILE%\.bun\install\cache`. |
+| Deno | The `deps`, `gen`, `npm`, `remote`, `dl`, `wasm` and `jsr` folders inside `%LOCALAPPDATA%\deno`. What Deno programs have stored in `location_data` stays. |
+| uv | Versioned archive, wheel, source distribution, index, interpreter and environment caches in `%LOCALAPPDATA%\uv\cache`. Git checkouts stay in place. |
+| vcpkg | ZIP files with a 40- or 64-digit hexadecimal name under `%LOCALAPPDATA%\vcpkg\archives`. |
+| Playwright and Cypress | Recognised browser and helper builds in `%LOCALAPPDATA%\ms-playwright` and versioned Cypress installations in `%LOCALAPPDATA%\Cypress\Cache`. |
+| Puppeteer and Selenium | Versioned Windows browser and driver installations in `%USERPROFILE%\.cache\puppeteer` and `%USERPROFILE%\.cache\selenium`. |
+
+The test browser checks exclude browser profiles, cookies and browsing history. Your test suite may need to download a browser again.
+
+#### How Docker cleanup works
+
+Docker Desktop’s rendering caches appear separately from the build cache. For build cache estimates, open SpaceClarity normally and start Docker Desktop. SpaceClarity uses the installed Docker CLI under Program Files, connects to the local `docker_engine` named pipe and asks Docker for its reclaimable build cache estimate. It skips this check in an administrator session. If Docker is unavailable, times out or reports no reclaimable space, there is no build cache row.
+
+If you explicitly select and confirm the Docker build cache action, Docker prunes dangling build cache unused for at least seven days. This can free less than the estimate. Docker manages its own storage. SpaceClarity never deletes Docker disk images, containers, volumes or credentials and never runs a system-wide prune.
+
+### AI Models
+
+Open **Cleanup → AI Models** after a scan. The [model checks](src/SpaceClarity/Core/catalog/models.rs) look only where the programs below keep their models. They run without loading a model, reading prompts or contacting an online service. Each model has an entry of its own.
+
+* **ComfyUI** is looked for in your profile, in personal folders such as Documents, in the usual project folders, at the top of each local drive, in the folders you added in Settings and in the shared folder of its own app. The folder’s name has to start with ComfyUI, and `models` and `custom_nodes` have to be in it. Each file with weights of at least 10 MiB in `models` is one entry.
+* **Coqui TTS** has a folder for each voice in `%LOCALAPPDATA%\tts`.
+* **GPT4All** keeps `.gguf` and `ggml-*.bin` files in `%LOCALAPPDATA%\nomic.ai\GPT4All`.
+* **Hugging Face** keeps the models that Python programs download in `%USERPROFILE%\.cache\huggingface\hub`. Each `models--` folder is one entry with all its versions. Datasets and Spaces are left out. The `xet` folder beside it makes downloads quicker and has an entry of its own.
+* **Jan** has a folder for each model in `%APPDATA%\Jan\data`.
+* **Keras** keeps `.h5`, `.hdf5` and `.keras` files in `%USERPROFILE%\.keras\models`.
+* **LM Studio** has a folder for each model in `%USERPROFILE%\.lmstudio\models` and `%USERPROFILE%\.cache\lm-studio\models`. Only the weights directly in it go, such as `.gguf` and `.safetensors` files.
+* **ModelScope** has a folder for each model in `%USERPROFILE%\.cache\modelscope`.
+* **Ollama** keeps the parts of its models in `%USERPROFILE%\.ollama\models` and has lists of what belongs to which model. An entry has only the parts that no other model needs. Models that share their weights, such as two names for the same model, are one entry and go together. If the lists can’t be read, SpaceClarity only shows how much space the folder uses.
+* **OpenAI CLIP** and **Whisper** keep one `.pt` file for each model in `%USERPROFILE%\.cache\clip` and `%USERPROFILE%\.cache\whisper`.
+* **PyTorch** keeps weights and the code of models in `%USERPROFILE%\.cache\torch\hub`.
+* **TensorFlow Hub** has a folder for each model in `tfhub_modules` among your temporary files. SpaceClarity lists them here, so they no longer go with the temporary files.
+
+**Models on another drive.** Most of these programs have a variable for that, and SpaceClarity looks there as well: `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `HF_XET_CACHE`, `KERAS_HOME`, `MODELSCOPE_CACHE`, `OLLAMA_MODELS`, `TFHUB_CACHE_DIR`, `TORCH_HOME`, `TTS_HOME` and `XDG_DATA_HOME`.
+
+**Back up models you trained or merged yourself.** They look like any other model. An app can download a model from Hugging Face, ModelScope, Whisper or PyTorch again when it needs it. The category starts unchecked and is excluded from weekly checks and suggested plans. Confirming cleanup permanently removes the selected models. Settings and descriptions beside single model files stay.
+
+### Your Rules
+
+Open [Settings → Cleanup → Your Rules](docs/10e-your-rules.png), choose **Add Folder** and select a dedicated local folder such as `D:\Exports`. Enter a file name or pattern, a minimum size in MiB and a minimum age in days. Turn on **Include Subfolders** if the rule should look further down as well. Choose **Add Rule**. To change a rule, choose **Edit Rule** beside it, adjust the fields and choose **Save Rule**. **Remove** takes the rule off the list and leaves the files alone. You can save up to 32 rules.
+
+For example, `report-??.bak`, 25 MiB and 30 days match a file such as `report-01.bak` when it meets both limits. A question mark matches one character. An asterisk matches zero or more. The filename must contain at least one letter or digit. Matching ignores case. The minimum age is one day. On Windows both the creation and last modification times must be old enough.
+
+A rule checks the files directly in its folder. With **Include Subfolders**, it also checks those in every folder below. It passes over folders that start with a dot, OneDrive, Dropbox and the folders of browser profiles there, and never removes a folder. A folder that contains one of the blocked places below can’t have such a rule.
+
+**What a rule finds in Desktop, Documents, Downloads, Music, Pictures or Videos goes to the Recycle Bin.** This doesn’t depend on the recycling switch in Settings. If Windows can’t recycle a file, it stays, unless Windows says that it is too large for the Recycle Bin and you agree to delete it. If one of these six folders is below the rule’s own one, everything that the rule finds goes to the Recycle Bin. In any other folder, the matches are deleted permanently.
+
+These places are blocked: whole drives, your profile folder itself, AppData, Windows, Program Files, ProgramData, OneDrive and Dropbox, also if OneDrive has taken over Desktop, Documents or Pictures, network drives, links, browser profiles and folders that start with a dot. Programs, shortcuts, databases and keys, such as `.exe`, `.lnk`, `.sqlite` and `.pem` files, only match a pattern that names their type. `*.exe` finds programs, `setup*` doesn’t. The files of a browser profile, such as Bookmarks or Login Data, read-only files and names that start with a dot never match. When several rules match a file, its size is counted only once. Run **Scan My PC** again to apply changes. Expand [Your Rules](docs/03g-your-rules.png), review the pattern and path and confirm only the matches you want to remove.
+
+### Excluded Folders
+
+Open [Settings → Excluded Folders](docs/10f-excluded-folders.png) to name folders that SpaceClarity should leave alone. Choose **Add Folder** and select a local folder. You can exclude up to 50. **Remove** takes a folder off the list.
+
+Cleanup, Disk Atlas and Duplicates leave these folders and everything in them out of their scans. If a location for cleanup contains an excluded folder, the rest of it is still checked. Something that can only go as a whole, such as the `node_modules` folder of a project, isn’t offered if an excluded folder is in it. On the map, an excluded folder isn’t counted. It is listed under **Scan Details** as **Excluded in Settings**, so the total can be smaller than the space in use. A folder with an excluded folder in it can’t be moved to the Recycle Bin from the map.
+
+Leaving a folder out isn’t the same as deleting it. When you add or remove an excluded folder, [Space Rewind](INSIGHTS.md#10-space-rewind) starts again with the readings of that folder and the ones it is in, and **Changes** in Reports leaves them out if only one of the two maps has the folder. Everything beside it is compared as before. For this, `history.axn2` and saved maps contain the paths of the folders that were left out. Regrowth no longer lists places in an excluded folder.
+
+Scan again from Home after a change. The list is kept in `settings.axn2`, and the command line follows it too. A folder that you choose yourself, as the place to search in Duplicates or after `--map`, is always read.
+
+### Cleanup History
+
+Open [Reports → Cleanup History](docs/09d-cleanup-history.png) beside Saved Reports. The latest 500 results are stored locally in `cleanups.axn2`, newest first. Each row shows the date and time, type of operation, bytes freed, file count, files moved to the Recycle Bin, skipped items and other actions. A cleanup that did nothing, such as one you stopped before the first file, isn’t listed. No filenames are recorded here. **Close** or **Escape** takes you back. Deleting a report does not change this list. Earlier lifetime totals cannot reconstruct past cleanups.
+
+Removal totals use the sizes of the files permanently removed. Recycled files, app handoffs and Docker estimates are excluded. A compression or link operation records its own savings. Decompression records no freed space. The lifetime cleanup total remains a separate counter. Demo history stays in memory.
 
 ### How many threads SpaceClarity uses
 
@@ -642,7 +1028,7 @@ Files go to the Recycle Bin one at a time, because Windows may ask about each on
 
 The receipt separates permanently removed bytes, files moved to the Recycle Bin, requests sent to other apps, completed system actions and skipped items. File and map totals use logical sizes. Compression, sparse allocation, recycled files and other disk activity can make the change in available space differ from the removal total. Opening Steam or Windows Storage records a handoff without assuming that another app removed anything.
 
-## Read and compare reports
+## Read reports
 
 **Manage reports.** Open [Reports → Saved Reports](docs/09c-saved-reports.png) to see the total and each file’s size. Choose **Delete Report** for one file, or mark several and choose **Delete Selected Reports**. **Select All** marks every report that has a check box. Check the names, count and size before confirming. Deletion is permanent. SpaceClarity rechecks the file’s identity, permissions and location. A changed file is left in place. You can remove a damaged or oversized generated report without opening it. Custom documents, preferences and history are excluded.
 
@@ -667,9 +1053,7 @@ Open a **Disk Atlas** report under **Reports → Saved Reports**. A **Scan My PC
 
 **Drive Mapped** can differ from the used space Windows shows. Compression, hard links and files the scanner could not read can affect the figures. Use **View Entries** on a partial map to inspect recorded access errors.
 
-**Compare two scans.** Run two scans with this build. Open the second report, select **Choose Baseline** and open the first. **Changes** shows signed differences. Compare maps of the same root or compare two cleanup scans. Each folder total already includes its descendants, so adding parent and child changes would count some files twice. Cleanup comparisons measure changes in eligible candidates. Select **Clear Baseline** to leave the second report open.
-
-**Compare partial maps.** A folder that SpaceClarity could not read in one map would otherwise look deleted, and then look like new growth once access returns. When either map is partial, **Changes** leaves out every folder that contains an unreadable entry in either map, along with each folder above it up to the root, and any folder found in only one map. Other folders keep their changes. Maps saved by earlier versions count their unreadable entries without recording where they were. When such a map is compared, only its root is left out and the comparison says that some changes may come from folders that could not be read. Space Rewind and growth readings also leave out any folder that contained an unreadable entry when it was mapped.
+**Compare two scans.** Choose two scans of the same drive or folder in [Insights → Compare](#compare-two-scans).
 
 **Open a report in a separate window.** Drop a document onto `spaceclarity.exe` to open **View Reports** alongside the main window. Opening a saved document cannot authorise cleanup or start a scan. SpaceClarity can open AXON Next documents larger than 64 MiB. Available memory can limit very large documents.
 
@@ -839,6 +1223,7 @@ Copying documents can change their permissions. On drives with Windows file perm
 | Document | File name or pattern | AXON document type |
 | --- | --- | --- |
 | Preferences | `settings.axn2` | `spaceclarity/settings` |
+| Cleanup history | `cleanups.axn2` | `spaceclarity/cleanup-history` |
 | Drive history | `history.axn2` | `spaceclarity/history` |
 | Installation comparisons | `installations.axn2` | `spaceclarity/installations` |
 | Cleanup scan | `Auto-Cleanup-Scan-*.axn2` | `spaceclarity/scan-report` |
@@ -857,13 +1242,56 @@ created: ^2026-12-05T17:54:48-06:00
 
 Scan reports have a specific document type and schema. You can also read [settings and history](docs/09b-document.png) in **View Reports**. Choose **Close** to leave that view. **Saved Reports** excludes the bundled document and the three files containing private application state. **Open Report** can read a report from another location without changing the original.
 
-Scan reports save automatically in ordinary and administrator sessions when the account data folder is writable. Demo preferences stay in memory. Reports and history can include personal folder names and paths. Review them before sharing or share just the result card.
+Complete scans can save reports automatically in ordinary and administrator sessions when the account data folder is writable. Demo preferences stay in memory. Reports and history can include personal folder names and paths. Review them before sharing or share just the result card.
+
+## Right-click menu and startup items
+
+**System** has two lists of what programs add to Windows, with a switch beside every item. A switch works at once. Nothing is deleted or uninstalled, so you can turn everything on again. **Refresh** reads a list anew, for example after you’ve installed a program.
+
+### Right-click menu
+
+[Right-Click Menu](docs/22-right-click-menu.png) lists the entries that programs have added to the menu in File Explorer, sorted by app. Turn off what you don’t need, and the menu gets shorter. Under the name of an entry are the places where it appears.
+
+| Place | What you right-click |
+| --- | --- |
+| All Files | Any file. |
+| Certain File Types | A file of one of the types that are listed, such as `.mp4`. |
+| Folders | A folder. |
+| Empty Space in a Folder | The space around the files in a folder window. |
+| Desktop | The empty space on the desktop. |
+| Drives | A drive in **This PC**. |
+
+The list beside the search field starts with **Everywhere**, so a switch turns an entry off in all of its places. Choose a place there to see only the entries that it has and to turn them off in that place alone. Under **Everywhere**, **Off In** then says where an entry is off. An entry that its program draws itself can only be off in all places at once, and is marked **Applies Everywhere**. **Turned Off** in the same list shows everything that is off somewhere. The search finds entries by their name, app and maker, or by a file type if you begin with a dot.
+
+Windows 11 shows the entries of older programs under **Show more options**. **Only with Shift** means that you have to hold down that key while you right-click. **File Not Found** means that the program is gone and only its entry is still there.
+
+**What isn’t listed.** **Open**, **Copy**, **Properties** and other basic entries of Windows, and whatever a double-click needs. So files keep opening as before. Other entries of Windows are listed, for example **Give Access To**, **Restore Previous Versions** and **Scan with Microsoft Defender**.
+
+**What a switch does.** A command gets the value `ProgrammaticAccessOnly` in your account’s part of the registry, under `HKCU\Software\Classes`. Windows then leaves it out of the menu, and programs can still use it. An entry that its program draws itself, such as that of an app from the Microsoft Store, is put on the list `HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked`. Turning the entry on takes the value away again. All of this is only for your account, also in an administrator window. **Turned Off for All Users** means that an entry is on such a list for the whole computer. An administrator window can turn it on again for everyone.
+
+File Explorer leaves out a command at once. After a change to an entry that its program draws itself, it has to start again, and a line at the bottom says so. **Restart File Explorer** closes the open folder windows and does that. An administrator window can’t, because File Explorer would then run as administrator too. Restart it in Task Manager instead, or sign out and in again.
+
+### Startup items
+
+[Startup Items](docs/22b-startup-items.png) lists what starts with Windows. A change counts from the next time you sign in. What is running now keeps running.
+
+| Part of the list | What is in it | What turning it off does |
+| --- | --- | --- |
+| Programs | What is registered under `Run`, for your account or for all, what is in the two startup folders, and apps from the Microsoft Store that open when you sign in | The same as the switch in Task Manager and in **Windows Settings → Apps → Startup**, which show the change too |
+| Scheduled Tasks | Tasks that run when Windows starts or when you sign in, apart from Windows’ own under `\Microsoft\Windows\` | Disables the task in Task Scheduler, so it doesn’t run at its other times either |
+| Services | Services that start with Windows, apart from those that come with it | Sets the service to **Manual**, so it only starts when a program needs it |
+
+Each row shows the maker, the command and where the item is registered. **All Users** means that it starts for every account on the computer. **File Not Found** means that its program is gone, so nothing starts. **Set by a Policy** means that whoever manages the computer decides about it.
+
+You can change your own items in any window. What starts for all users, services and many tasks need an administrator. Choose **Restart as Administrator** at the top, and SpaceClarity opens again with this list.
+
+If you don’t know what an item is for, look up its maker first. A backup, a security program or the helper of a graphics card may have to start with Windows. If something doesn’t work any more, turn the item on again.
 
 ## Settings and background checks
 
-[Settings](docs/10-settings.png) includes the cleanup destination for downloads and eligible AppData folders, appearance, language, tray behaviour and reminders. The language list starts with **Windows (Auto)**, **English** and **Français (Canada)**.
+[Settings](docs/10-settings.png) includes [Project Folders](#which-projects-are-scanned), [Your Rules](#your-rules), [Excluded Folders](#excluded-folders), the cleanup destination for downloads and eligible AppData folders, appearance, language, tray behaviour and reminders. The language list starts with **Windows (Auto)**, **English** and **Français (Canada)**.
 
-Under **Application → Language**, the default **Windows (Auto)** follows your Windows display language. French (Canada) (`fr-CA`) selects **Français (Canada)**. English (Canada) (`en-CA`) selects **English**. SpaceClarity also supports Russian, Simplified Chinese, Vietnamese and Brazilian Portuguese. SpaceClarity looks for the specific language and region, then the base language, then English. With the files supplied, French (France) (`fr-FR`) therefore uses English. Your region and keyboard layout have no effect on this choice.
+Under **Application → Language**, the default **Windows (Auto)** follows your Windows display language. French (Canada) (`fr-CA`) selects **Français (Canada)**. English (Canada) (`en-CA`) selects **English**. SpaceClarity also supports German, Spanish, Brazilian Portuguese, Vietnamese, Turkish, Russian, Japanese, Simplified Chinese and Korean. German, Spanish, Japanese, Korean and Turkish cover every region where they are spoken, so Spanish (Mexico) (`es-MX`) selects **Español**. SpaceClarity looks for the specific language and region, then the base language, then English. With the files supplied, French (France) (`fr-FR`) therefore uses English. Your region and keyboard layout have no effect on this choice.
 
 A language you choose manually overrides automatic selection in both the app and the standalone report viewer. From the French interface, open **Paramètres → Application → Langue** and choose **English** to use English or **Windows (auto)** to follow Windows again.
 
@@ -883,16 +1311,16 @@ Drive history is saved in the background, one change at a time and in the order 
 
 ### Edit or add a language
 
-Open [How to Translate SpaceClarity](Languages/SpaceClarity-Translation-Guide.html) to try a short German translation, check your progress and learn how to create your own language file.
+Open [How to Translate SpaceClarity](Languages/SpaceClarity-Translation-Guide.html) to try a short Dutch translation, check your progress and learn how to create your own language file.
 
-Open the installation’s `Languages` folder. Settings and reports are kept separately, in each account’s `%USERPROFILE%\AppData\Local\SpaceClarity` folder. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The six supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Russian](Languages/ru.axn2), [Vietnamese](Languages/vi.axn2) and [Simplified Chinese](Languages/zh-CN.axn2).
+Open the installation’s `Languages` folder. Settings and reports are kept separately, in each account’s `%USERPROFILE%\AppData\Local\SpaceClarity` folder. Updating a file in Program Files requires administrator permission. Edit a working copy first and keep it as a backup. The eleven supplied language files are [English](Languages/en.axn2), [Canadian French](Languages/fr-CA.axn2), [German](Languages/de.axn2), [Spanish](Languages/es.axn2), [Brazilian Portuguese](Languages/pt-BR.axn2), [Vietnamese](Languages/vi.axn2), [Turkish](Languages/tr.axn2), [Russian](Languages/ru.axn2), [Japanese](Languages/ja.axn2), [Simplified Chinese](Languages/zh-CN.axn2) and [Korean](Languages/ko.axn2).
 
-1. To change a translation, open its file in a UTF-8 text editor. To add a language, copy `en.axn2` to a new file in the same folder. For German, use `de.axn2`, set `code` to `"de"` and set `name` to `"Deutsch"`. You can add your name under `translator`.
-2. Keep `axondoc{` at the start, preserve the section and entry names and edit the text in quotation marks. Keep every `{}` placeholder where its value belongs. In `common.item_number`, for instance, `"Item {}"` could become `"Eintrag {}"`.
+1. To change a translation, open its file in a UTF-8 text editor. To add a language, copy `en.axn2` to a new file in the same folder. For Dutch, use `nl.axn2`, set `code` to `"nl"` and set `name` to `"Nederlands"`. You can add your name under `translator`.
+2. Keep `axondoc{` at the start, preserve the section and entry names and edit the text in quotation marks. Keep every `{}` placeholder where its value belongs. In `common.item_number`, for instance, `"Item {}"` could become `"Onderdeel {}"`.
 3. If a translation should be identical to the English text, list its full key in `language.same_as_english`. See [fr-CA.axn2](Languages/fr-CA.axn2) for examples such as `"common.total"`. Leave English text that still needs translating off this list.
 4. Save as UTF-8. Exit the app completely, including its tray icon, and close any standalone report windows. Reopen SpaceClarity, choose the language and select the progress line under **Settings → Application → Language**. **Translation Details** lists problems by key so you can find the relevant section in your editor.
 
-SpaceClarity checks the files directly inside `Languages` at startup. A file can be up to 1 MiB, and each supplied file is under 100 KiB. A larger file is skipped without being read in full and listed in **Translation Details**, and every other language loads as usual. The filename must match the language code. Use one file per code. For example, `fr_CA.axn2` and `fr-CA.axn2` conflict. If the language you selected becomes unavailable, SpaceClarity uses English and retains your saved choice. Restore the file and restart to use it again.
+SpaceClarity checks the files directly inside `Languages` at startup. A file can be up to 1 MiB. The eleven supplied files each contain 1,375 entries. A larger file is skipped without being read in full and listed in **Translation Details**, and every other language loads as usual. The filename must match the language code. Use one file per code. For example, `fr_CA.axn2` and `fr-CA.axn2` conflict. If the language you selected becomes unavailable, SpaceClarity uses English and retains your saved choice. Restore the file and restart to use it again.
 
 The progress total comes from the English entries built into this version. Missing or blank text, invalid values, incorrect placeholders and unmarked copies of English do not count towards completion. Extra keys cannot raise the percentage. For an unusable entry, SpaceClarity tries the local English text and then its built-in English copy. A complete translation still needs a human review for meaning and fit.
 
@@ -902,12 +1330,30 @@ This test build contains no update client, release feed, or updater preferences.
 
 ## Command line
 
+### Preview and clean
+
+Open PowerShell in the installation folder. Use the parameters shown below so PowerShell waits while SpaceClarity reads your response in the same window. The first command uses fictional data. The second checks the live account. The third shows a fresh list and requests confirmation.
+
+```powershell
+Start-Process -FilePath .\spaceclarity.exe -NoNewWindow -Wait -ArgumentList '--clean --preview --demo --category projects'
+Start-Process -FilePath .\spaceclarity.exe -NoNewWindow -Wait -ArgumentList '--clean --preview --category temporary'
+Start-Process -FilePath .\spaceclarity.exe -NoNewWindow -Wait -ArgumentList '--clean --apply --category temporary'
+```
+
+Choose one category. The routine names are `safe`, `temporary`, `applications`, `browsers`, `shaders` and `crashes`. The default preview is `safe`. For `projects`, `developers`, `models` and `rules`, use an interactive terminal and check every path. `--dry-run` is another spelling for `--preview`. No command accepts a report or an arbitrary file path as permission to remove files.
+
+**Apply permanently deletes files.** Type the displayed `DELETE` phrase and file count to confirm. Matches of your rules in a personal folder go to the Recycle Bin and are marked in the list. If nothing else is selected, the phrase is `RECYCLE` and the file count. Anything else cancels. For a routine category only, adding `--yes` to an explicit `--apply --category NAME` runs without a prompt. A previous preview never grants permission. Every apply run scans again, rechecks the settings and verifies the selected files before removal. The CLI omits running tools, read-only files, shared models, Docker operations, the Recycle Bin, uninstallation, links and Windows-managed actions. Use the desktop app to select individual locations. An incomplete scan stops cleanup. If only a folder from Settings couldn’t be checked, the command says so and goes on with the rest. A nonzero exit code after removal may also indicate skipped files or a problem saving the result.
+
+### Reports and other switches
+
 When a script needs the exit code, wait for the desktop process explicitly. In PowerShell, run this example in the installation folder with a new file name.
 
 ```powershell
 $job = Start-Process -FilePath .\spaceclarity.exe -ArgumentList '--scan-report', 'review.axn2', '--demo' -Wait -PassThru
 if ($job.ExitCode -ne 0) { throw "Report export failed with exit code $($job.ExitCode)." }
 ```
+
+A live `--scan-report` checks Developer Caches and searches the default project folders and any additional locations saved in **Settings → Cleanup → Project Folders**. The `--map` option changes only the Disk Atlas portion of the report. If a saved folder can’t be searched, the command says so and saves the report without it. The command never deletes build files or caches.
 
 Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo]` with a new `.axn2` or `.txt` output name. The command saves cleanup findings and maps the system drive by default. It saves a report only when it could check every cleanup location. If it could not find the locations, could not check some of them or was stopped, it saves nothing and exits with an error, so a missing location is never recorded as empty. Supply `--map DIRECTORY` to change the mapping location. With `--demo`, both the findings and the map are fictional. For `--export-text`, give the path to an existing AXON Next document and a new `.txt` output name. A full output path must point inside the account data folder. SpaceClarity rejects other output directories, reserved document names and existing files. A bare output name always refers to this data folder, even if the command runs from elsewhere.
 
@@ -917,6 +1363,7 @@ Quote paths containing spaces. Use `--scan-report NAME [--map DIRECTORY] [--demo
 | `spaceclarity.exe --sample-report` | Open the bundled scan in a separate **View Reports** window. |
 | `spaceclarity.exe --open-report report.axn2` or `spaceclarity.exe report.axn2` | Read a scan report or another supported AXON Next document. |
 | `spaceclarity.exe --background` | Start in the tray when preferences permit it. |
+| `spaceclarity.exe --startup-items` | Open the desktop app with **System → Startup Items**. |
 | `spaceclarity.exe --scan-report review.axn2` | Save cleanup findings and a map of the system drive in one report. |
 | `spaceclarity.exe --scan-report review.txt` | Save cleanup findings and the system drive map as plain text. |
 | `spaceclarity.exe --export-text demo-sample_report.axn2 sample.txt` | Create a readable copy without changing the source document. |
@@ -952,7 +1399,7 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.19.2-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
+Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.50.4-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
 
 ## Verification
 

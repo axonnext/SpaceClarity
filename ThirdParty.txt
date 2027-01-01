@@ -10366,6 +10366,8 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 SpaceClarity UI Fallback is a subset of Noto Sans CJK SC.
+SpaceClarity UI Japanese is a subset of Noto Sans CJK JP.
+SpaceClarity UI Korean is a subset of Noto Sans CJK KR.
 © 2014-2021 Adobe (http://www.adobe.com/).
 
 -----------------------------------------------------------

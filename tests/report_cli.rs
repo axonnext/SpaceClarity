@@ -229,3 +229,39 @@ fn demo_report_enforces_write_policy_and_reopens_through_cli() {
     );
     assert!(!wrong.exists());
 }
+
+#[test]
+fn cleanup_previews_are_read_only_and_keep_manual_categories_separate() {
+    let app = env!("CARGO_BIN_EXE_spaceclarity");
+    for category in ["safe", "projects", "developers", "models", "rules"] {
+        let run = Command::new(app)
+            .args(["--clean", "--preview", "--category", category, "--demo"])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let text = String::from_utf8(run.stdout).unwrap();
+        assert!(text.contains(&format!("Cleanup preview — {category}")));
+        assert!(text.trim_end().ends_with("No files were removed."));
+        if category != "safe" {
+            assert!(text.contains(" in 1 location · "), "{text}");
+        }
+    }
+}
+
+#[test]
+fn cleanup_rejects_mixed_modes_and_demo_writes() {
+    for options in [
+        "--clean --demo --apply --category safe",
+        "--clean --demo --preview --apply",
+        "--clean --demo --preview --yes",
+        "--clean --demo --preview --category rules --category safe",
+        "--clean --demo --preview --category C:/",
+    ] {
+        let run = Command::new(env!("CARGO_BIN_EXE_spaceclarity"))
+            .args(options.split_whitespace())
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{options}");
+        assert!(run.stdout.is_empty(), "{options}");
+    }
+}

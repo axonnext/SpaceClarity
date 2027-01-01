@@ -126,7 +126,7 @@ try {
     # executable is supplied by the release job.
     $definition = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SpaceClarity.nsi') -Raw
     $entries = [regex]::Matches($definition, '(?m)^  !insertmacro \$\{action\} "(\.|Languages)" "([^"\\/]+)"\r?$')
-    if ($entries.Count -ne 12) { throw 'The setup file list has changed. Check the verification manifest.' }
+    if ($entries.Count -ne 17) { throw 'The setup file list has changed. Check the verification manifest.' }
     $packageFiles = @($exe.FullName) + @(foreach ($item in $entries) {
         Join-Path $resources.FullName $item.Groups[1].Value $item.Groups[2].Value
     })
@@ -139,9 +139,14 @@ try {
         $bytes += $part.Length
         (Get-FileHash -LiteralPath $packageFile -Algorithm SHA256).Hash.ToLowerInvariant()
     }
-    $hashes = $digests -join ';'
+    # NSIS cuts off strings at 1,024 characters, so half of them go into a
+    # second one.
+    $half = [int][Math]::Ceiling($digests.Count / 2)
+    $hashes = $digests[0..($half - 1)] -join ';'
+    $hashes2 = $digests[$half..($digests.Count - 1)] -join ';'
+    if ([Math]::Max($hashes.Length, $hashes2.Length) -ge 1024) { throw 'Too many digests for two strings.' }
     $options = @(
-        "/DPAYLOAD_HASHES=$hashes", "/DPAYLOAD_BYTES=$bytes",
+        "/DPAYLOAD_HASHES=$hashes", "/DPAYLOAD_HASHES_2=$hashes2", "/DPAYLOAD_BYTES=$bytes",
         '/V3', '/WX', "/DAPP_VERSION=$version", "/DAPP_EXE=$($exe.FullName)", "/DSETUP_GUARD=$guardPath",
         "/DRESOURCE_DIR=$($resources.FullName)", "/DOUTPUT_FILE=$temp"
     )

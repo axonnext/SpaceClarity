@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "spaceclarity"
-version = "0.19.2"
+version = "0.50.4"
 dependencies = [
  "ab_glyph",
  "arboard",

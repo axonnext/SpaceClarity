@@ -88,6 +88,9 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) 2026 ${PRODUCT_PUBLIS
 !ifndef PAYLOAD_HASHES
   !error "Missing file digests. Run installer\build.ps1."
 !endif
+!ifndef PAYLOAD_HASHES_2
+  !error "Missing file digests. Run installer\build.ps1."
+!endif
 !ifndef PAYLOAD_BYTES
   !error "Missing payload size."
 !endif
@@ -675,8 +678,13 @@ Function .onInit
   Pop $sizeMB
   IntOp $requiredMB $sizeMB + 4
   IntOp $tempMB $sizeMB + 4
+  ; A string holds ${NSIS_MAX_STRLEN} characters, fewer than all digests have.
   StrCpy $0 "${PAYLOAD_HASHES}"
   System::Call 'kernel32::SetEnvironmentVariableW(w "SPACECLARITY_HASHES", w r0) i.r1'
+  ${If} $1 != 0
+    StrCpy $0 "${PAYLOAD_HASHES_2}"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SPACECLARITY_HASHES_2", w r0) i.r1'
+  ${EndIf}
   ${If} $1 == 0
     SetErrorLevel 1
     Abort "$(VerifyFailed)"
@@ -801,7 +809,7 @@ Function ReadAudit
   ${StrTok} $auditNames $auditReport "|" "4" "0"
   StrCpy $scanStatus 4
   StrCpy $scanResult "$(ReportOk)  $0   /   $(ReportGone)  $1   /   $(ReportBad)  $2   /   $(ReportUnreadable)  $3"
-  ${If} $auditReport == "14|0|0|0|"
+  ${If} "$1|$2|$3" == "0|0|0"
     StrCpy $scanStatus 0
   ${Else}
     StrCpy $scanResult "$scanResult$\r$\n$auditNames"
@@ -1128,6 +1136,11 @@ FunctionEnd
   !insertmacro ${action} "Languages" "vi.axn2"
   !insertmacro ${action} "Languages" "pt-BR.axn2"
   !insertmacro ${action} "Languages" "zh-CN.axn2"
+  !insertmacro ${action} "Languages" "de.axn2"
+  !insertmacro ${action} "Languages" "es.axn2"
+  !insertmacro ${action} "Languages" "ja.axn2"
+  !insertmacro ${action} "Languages" "ko.axn2"
+  !insertmacro ${action} "Languages" "tr.axn2"
   !insertmacro ${action} "Languages" "SpaceClarity-Translation-Guide.html"
 !macroend
 

@@ -163,7 +163,7 @@ function Expect-Rejection([string]$Message) {
 }
 try {
     $rootFiles = @('spaceclarity.exe', 'setup-guard.exe', 'demo-sample_report.axn2', 'ThirdParty.txt', 'SpaceClarity-Help.html', 'LICENSE', 'GPLv3.html')
-    $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'SpaceClarity-Translation-Guide.html')
+    $languageFiles = @('en.axn2', 'fr-CA.axn2', 'ru.axn2', 'vi.axn2', 'pt-BR.axn2', 'zh-CN.axn2', 'de.axn2', 'es.axn2', 'ja.axn2', 'ko.axn2', 'tr.axn2', 'SpaceClarity-Translation-Guide.html')
     $languagePaths = @($languageFiles | ForEach-Object { "Languages/$_" })
     $files = $rootFiles + $languagePaths
     $languageDir = Join-Path $folder 'Languages'

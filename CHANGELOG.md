@@ -2,7 +2,144 @@
 
 [Project overview](README.md) · [Detailed version history](REFERENCE.md#version-numbering) · [Verification notes](REFERENCE.md#verification)
 
-These notes cover development from 0.14 to 0.19. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+These notes cover development from 0.14 to 0.50. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
+
+## 0.50.4
+
+**Tabs.** A thin line between the tabs shows where one ends and the next one begins, and every name has the same space on both sides.
+
+## 0.50.3
+
+**Compare** is new in **Insights**. Choose two scans of the same drive or folder, and it shows what grew, what shrank, what is new and what was deleted. Open a folder to see which of the folders in it changed, or search all of them. It also compares what two cleanup scans found. Until now, you compared scans in **Reports** with **Choose Baseline**, which is no longer there.
+
+**Partial scans.** New and deleted folders are listed even if a scan couldn’t read every folder on the drive. Until now, they were left out, and so was every folder with something unreadable in it.
+
+## 0.50.2
+
+**Right-Click Menu** is new under **System**. It lists the entries that programs have added to the menu in File Explorer. Each one has a switch to turn it off and on again, everywhere or only for files, folders, drives, the desktop or the empty space in a folder. Nothing is deleted, and only your account is affected.
+
+## 0.50.1
+
+**Startup Items** is new. It lists the programs, scheduled tasks and services that start with Windows. Each one has a switch to turn it off and on again. You’ll find it under **System**, a new page between **Insights** and **Settings**.
+
+## 0.50.0
+
+**Project Build Files** knows what 31 tools leave in a project. New are Autotools, Clojure, Composer, Dune, Elixir, Godot, Haskell, Jupyter, Leiningen, Meson, Mill, Pants, Pixi, Rails, React Native, Rebar3, sbt, Swift, Terraform, Visual Studio and Zig. For Python, Gradle, Maven, Flutter, .NET, Unity and Unreal Engine, more is found than before, such as the caches of mypy, pytest and Ruff. A folder with files that Git keeps versions of is never offered.
+
+**AI Models** lists the models of 13 programs. New are Coqui TTS, Jan, Keras, OpenAI CLIP, PyTorch and TensorFlow Hub. Models of Ollama can be removed. Until now, only the size of all of them together was shown. Models that you moved to another drive with a variable such as `HF_HOME` or `OLLAMA_MODELS` are found.
+
+**Browsers and apps.** SpaceClarity cleans the caches of 49 browsers and 59 apps and game launchers. Until now, it knew 8 browsers and 11 apps. **Old App Updates** are setup files that apps keep after an update.
+
+**Your Rules** can include subfolders. Turn on **Include Subfolders** in a rule.
+
+**Excluded Folders** are new in Settings. Cleanup, Disk Atlas and Duplicates leave them and everything in them out of their scans.
+
+**Disk Atlas** moves files and folders to the Recycle Bin. Check files in the list on the right, or files and folders in the results of a search, choose **Review Selection** and confirm. For a folder on the left, right-click it and choose **Move to Recycle Bin**. The map shows the new sizes without another scan. Windows, installed programs and the account’s own folders can’t be chosen.
+
+**Duplicates** finds identical folders. One of them goes to the Recycle Bin as a whole after every file in it was compared with the one that stays.
+
+**Drive Health** shows the SMART status, temperature, errors, power-on time and power cycles of each drive. For an SSD, it adds the spare blocks and the endurance, now also for SATA drives from Samsung, Crucial, Micron and Intel. For a hard disk, it adds the sectors that were replaced, wait to be replaced or can’t be read. The type of the drive that Windows is on comes first, and the other type has a tab of its own.
+
+**Apps** uninstalls several apps at once. Check their boxes and choose **Uninstall**. The uninstallers open one after the other, and SpaceClarity notices by itself when an app is gone. Until now, you had to choose **Check for Leftovers** after each app. The leftovers of all of them are in one list. Apps from the Microsoft Store open their own page in Windows Settings.
+
+**Languages.** German, Spanish, Japanese, Korean and Turkish are new, which makes eleven. Japanese, Korean and Chinese use the fonts that Windows has for them.
+
+**Fixes**
+
+* Models of TensorFlow Hub no longer go with the temporary files. They are listed under **AI Models**.
+* The result card lacked four Chinese characters, so words such as 压缩 had gaps.
+* In the smallest window, the notes on the categories in **Cleanup** and some names in **Apps**, **Reports** and **Settings** were cut off in French, Portuguese, Russian, Vietnamese and English.
+
+## 0.21.7
+
+**Space Rewind.** Inside a folder under **What Changed?**, the **Back** button is level with the name of the folder.
+
+## 0.21.6
+
+**Drive Health.** In English, **Last 7 Days**, **Lifetime Writes**, **SSD Endurance**, **Set Rating** and the other names on the page are written with capital letters like everywhere else in the app. So are **Check for Leftovers** in **Apps** and two names in **Cleanup** and **Settings**.
+
+## 0.21.5
+
+**Languages.** In French, Portuguese, Russian and Vietnamese, the notes on **Project Build Files**, **Developer Caches**, **AI Models** and **Your Rules** fit into a small window, and so does **Replace with Symbolic Links** in French and Russian.
+
+## 0.21.4
+
+**Cleanup.** **Confirm Cleanup** shows only the path under each project, cache, model and rule. Until now, a note followed it that was cut off after a few words.
+
+## 0.21.3
+
+**Space Rewind.** The amounts under **What Changed?** are in one column. Until now, those of folders that you can open were further to the left.
+
+## 0.21.2
+
+**Cleanup History.** A cleanup that did nothing isn’t listed any more, long numbers have commas and **Escape** closes the list. When you come back to **Reports**, the reports are shown. Until now, the list was still open and lacked your latest cleanup.
+
+## 0.21.1
+
+**Drive Health.** **Rated TBW** always shows the rating of the drive you’ve chosen. Until now, a number that you had typed for one drive stayed there for the next one.
+
+## 0.21.0
+
+**Apps.** **Uninstall** starts the app’s own uninstaller, or Steam’s for a game. Until now, it opened Windows Settings for everything but Windows Installer apps, and there you had to look for the app yourself. Afterwards, SpaceClarity finds the caches, logs and settings of many more apps, for example Discord, Spotify and OBS Studio. The button is only active if the app can be uninstalled.
+
+## 0.20.9
+
+**Developer Caches.** The cache of Deno is found. Until now, SpaceClarity looked for it in the wrong folder. That of ccache is also found in the roaming AppData folder. Android Studio, the JetBrains apps, LM Studio, GPT4All and ComfyUI are marked while they’re running, like other apps.
+
+## 0.20.8
+
+**Your Rules.** Rules can be used in Desktop, Documents, Downloads, Music, Pictures and Videos. What they find there goes to the Recycle Bin. AppData, Windows, Program Files, OneDrive and Dropbox stay blocked. Folders with ordinary names such as History or Network are accepted. Programs, shortcuts, databases and keys only match a pattern that names their type, such as `*.exe`.
+
+## 0.20.7
+
+**AI Models.** Models from Hugging Face can be removed, and those of ModelScope, Whisper and ComfyUI are found. Each model has an entry of its own. Until now, the models from Hugging Face could only be looked at, and all models of GPT4All were a single entry.
+
+## 0.20.6
+
+**Duplicates.** **Replace with Symbolic Links** works in an administrator window. Until now, it failed on almost every PC, because Windows only lets administrators make symbolic links unless Developer Mode is on, and SpaceClarity didn’t use its administrator rights for this step. If your account can’t make them, the page says so and what to do.
+
+## 0.20.5
+
+**Scan.** A folder from **Project Folders** or **Your Rules** that was deleted, or is on a drive that isn’t connected, no longer spoils a scan. Until now, the whole scan counted as incomplete, so no report was saved and nothing went into the history. Projects are searched on several threads and without the limit of 250,000 files that a few large projects reached.
+
+## 0.20.4
+
+**Project Build Files.** Each project has one entry, or one for each profile of a Rust project. Until now, a single project could fill the page with a dozen folders. A build is listed once nothing in it has changed for seven days. Until now, old files were taken out of builds that were still in use.
+
+## 0.20.3
+
+**Project Build Files.** Rust projects that were built with Cargo 1.100 or later are found, and so are the builds that Visual Studio makes with CMake. Until now, next to nothing was listed for them.
+
+## 0.20.2
+
+**Project Build Files.** A Rust or Node.js project still works after a cleanup. Until now, only part of a build was removed. Cargo then stopped with an error such as “could not find native static library”, and npm said that everything was installed although most of the files were missing.
+
+## 0.20.1
+
+**Cleanup** now shows eight categories in each column. AI Models and Your Rules join Project Build Files and Developer Caches. All four start unchecked and stay out of weekly checks and suggested cleanup plans.
+
+1. **Project Build Files** recognises generated files from Rust, Node.js, Python, .NET, CMake, Maven, Gradle, Flutter, Unity and Unreal Engine. The scan now includes local projects under `Documents\GitHub`, more Rust `target` output and installed Node.js dependencies in `node_modules` for projects with a lockfile. The seven-day minimum still applies.
+2. **Developer Caches** brings npm, pip, Yarn, NuGet and Visual Studio Code together with compiler, editor and package caches. New locations include Maven, pnpm, Bun, Deno, uv, vcpkg, NuGet packages, Playwright, Cypress, Puppeteer, Selenium and Docker Desktop. Docker handles its own eligible build cache.
+3. **AI Models** lists local model weights for review. Shared Ollama and Hugging Face stores are shown for inspection. The scan never sends a file to a model provider.
+4. **Your Rules** in Settings lets you save a local folder, filename pattern, minimum size and minimum age. Review the matches on the Cleanup page.
+5. **Cleanup History** in Reports lists the last 500 cleanup results. It keeps recycled files and skipped items separate from the space freed.
+6. **Drive Health** in Insights compares write counters for today and the last 7 and 30 days. An SSD endurance estimate appears when enough information is available.
+7. **What Changed?** in Rewind opens recorded subfolders so you can follow a change through a drive.
+8. **Uninstall** in Apps starts the Windows removal process. After removal, review eligible caches, logs and settings separately before moving them to the Recycle Bin.
+9. **Command-line cleanup** offers a preview and explicit confirmation. Open Help for the commands and available categories.
+10. **Symbolic links** in Duplicates can replace matching copies across local drives. Review the destination before replacing each copy. Moving or disconnecting the target breaks the link.
+
+All six language files now contain 1,232 entries, up by 71 since 0.20.0. Reports, settings and histories continue to use AXON Next. Earlier scan reports remain readable.
+
+## 0.20.0
+
+**Project Build Files** lists generated files at least seven days old in recognised Rust, Node.js, Python, .NET, CMake, Maven, Gradle, Unity, Unreal Engine and Flutter projects. Open **Settings → Cleanup → Project Folders** to add local folders to the scan. Command-line reports use the same saved list.
+
+**Developer Caches** now includes npm, pip, Yarn, NuGet and Visual Studio Code, previously under App Caches. The new checks cover other package managers, compilers, development environments and Docker Desktop’s rendering caches.
+
+Both categories start unchecked and stay out of weekly checks and suggested plans. Review the paths before confirming permanent deletion. A future build may take longer or need to download packages again.
+
+**Languages** now have 1,161 entries each. All six bundled languages include the 16 new entries.
 
 ## 0.19.2
 

@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: GPL-3.0-only
-; Each setup message has the same six variants as the bundled application.
+; Setup speaks six of the languages that come with the application.
 !macro SetupString key en fr pt ru vi zh
   LangString ${key} ${LANG_ENGLISH} "${en}"
   LangString ${key} ${LANG_FRENCH} "${fr}"

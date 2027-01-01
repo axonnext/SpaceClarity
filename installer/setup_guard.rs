@@ -81,11 +81,16 @@ const DATA_ACL: &str = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;
 // only administrators and Windows may change it, and every user may read
 // and run it.
 const INSTALLED_ACL: &str = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;RC;;;OW)";
-const BUILT_IN: [&str; 6] = [
+const BUILT_IN: [&str; 11] = [
+    "de.axn2",
     "en.axn2",
+    "es.axn2",
     "fr-CA.axn2",
+    "ja.axn2",
+    "ko.axn2",
     "pt-BR.axn2",
     "ru.axn2",
+    "tr.axn2",
     "vi.axn2",
     "zh-CN.axn2",
 ];
@@ -528,7 +533,10 @@ mod tests {
 fn run() -> Check {
     let raw = std::env::var("SPACECLARITY_SETUP_DEST").unwrap_or_default();
     let path = Path::new(&raw);
-    let manifest = std::env::var("SPACECLARITY_HASHES").unwrap_or_default();
+    // In two parts, because a string in NSIS can't hold all of it.
+    let manifest = ["SPACECLARITY_HASHES", "SPACECLARITY_HASHES_2"]
+        .map(|part| std::env::var(part).unwrap_or_default())
+        .join(";");
     let op = std::env::args().nth(1).unwrap_or_default();
     let mode = match op.as_str() {
         "Verify" => Mode::Verify,
@@ -547,7 +555,7 @@ fn run() -> Check {
             })
             .map_err(|_| Reason::Audit)?;
             if op == "Open" {
-                if !report.starts_with("14|0|0|0|") {
+                if !maintenance::complete(&report) {
                     return Err(Reason::Audit.into());
                 }
                 desktop::open(path).map_err(|_| Reason::Launch)?;
