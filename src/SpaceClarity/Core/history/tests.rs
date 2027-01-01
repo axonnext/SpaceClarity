@@ -278,6 +278,97 @@ fn folders_made_or_deleted_between_two_maps_are_changes() {
 }
 
 #[test]
+fn a_folder_that_settings_leaves_out_is_not_a_change() {
+    let gib = 1_u64 << 30;
+    // The machines are 100 GiB, unless they are left out.
+    let map = |machines: u64, notes: u64, games: u64| {
+        let folder = |(path, size): (&str, u64)| crate::Core::spacemap::Folder {
+            path: path.into(),
+            bytes: size * gib,
+            ..Default::default()
+        };
+        let folders = [
+            (r"C:\Users", machines + notes),
+            (r"C:\Users\Sam", machines + notes),
+            (r"C:\Users\Sam\Machines", machines),
+            (r"C:\Users\Sam\Notes", notes),
+            (r"C:\Games", games),
+        ];
+        crate::Core::spacemap::SpaceMap {
+            root: r"C:\".into(),
+            folders: folders
+                .into_iter()
+                .filter(|f| f.1 > 0)
+                .map(folder)
+                .collect(),
+            ..Default::default()
+        }
+    };
+    let machines = &[r"C:\users\Sam/Machines"][..];
+    let both = &[machines[0], r"C:\Games"][..];
+    // Each map is an hour after the one before.
+    let run = |maps: &[(crate::Core::spacemap::SpaceMap, &[&str])]| {
+        let mut h = empty();
+        h.data.excluded = vec!["d:/archive".into()];
+        let start = now();
+        for (hour, (map, folders)) in maps.iter().enumerate() {
+            let mut map = map.clone();
+            map.coverage.excluded = folders.iter().map(|&path| path.into()).collect();
+            h.record_map(&map);
+            let at = start - (maps.len() - hour) as u64 * 3600;
+            let readings = h.data.readings.iter_mut().map(|r| &mut r.at);
+            let listings = h.data.listings.iter_mut().map(|l| &mut l.at);
+            let frames = h.data.frames.iter_mut().map(|f| &mut f.at);
+            for time in readings.chain(listings).chain(frames) {
+                if *time >= start {
+                    *time = at;
+                }
+            }
+            h.data.readings.sort_by_key(|r| r.at);
+        }
+        let row = |change: Delta| (change.path, (change.delta / i128::from(gib)) as i64);
+        let list = |changes: Vec<Delta>| changes.into_iter().map(row).collect::<Vec<_>>();
+        let changes = list(h.changes(start - DAY, now()));
+        let tree = h.folder_tree(start - DAY, now());
+        (changes, list(tree.children(r"C:\Users\Sam")), h)
+    };
+    let is = |path: &str, change: i64| vec![(path.to_owned(), change)];
+    let (whole, less) = (map(100, 3, 5), map(0, 3, 5));
+    // One inside another folder. The notes beside it are still compared.
+    let (changes, inside, h) = run(&[(whole.clone(), &[]), (less.clone(), machines)]);
+    assert!(changes.is_empty() && inside.is_empty(), "{changes:?}");
+    assert_eq!(h.data.excluded, ["d:/archive", "c:/users/sam/machines"]);
+    let text = storage::encode(&h.data, KIND, LIMIT).unwrap();
+    let again = Journal::validated(storage::decode_doc(&text, KIND, LIMIT).unwrap()).unwrap();
+    assert_eq!(again.excluded, h.data.excluded);
+    let more = map(0, 4, 5);
+    let (changes, inside, _) = run(&[(whole.clone(), &[]), (more.clone(), machines)]);
+    assert!(changes.is_empty());
+    assert_eq!(inside, is(r"C:\Users\Sam\Notes", 1));
+    // While the list stays the same, everything is compared.
+    let maps = [
+        (whole.clone(), &[][..]),
+        (less.clone(), machines),
+        (more, machines),
+    ];
+    assert_eq!(run(&maps).0, is(r"C:\Users", 1));
+    // Back on the list of what is mapped.
+    let (changes, inside, h) = run(&[(less.clone(), machines), (whole.clone(), &[])]);
+    assert!(changes.is_empty() && inside.is_empty(), "{changes:?}");
+    assert_eq!(h.data.excluded, ["d:/archive"]);
+    // One right in the drive is neither gone nor new.
+    let bare = map(0, 3, 0);
+    let maps = [
+        (less.clone(), machines),
+        (bare.clone(), both),
+        (less.clone(), machines),
+    ];
+    assert!(run(&maps[..2]).0.is_empty() && run(&maps).0.is_empty());
+    let (changes, ..) = run(&[(less, machines), (bare, machines)]);
+    assert_eq!(changes, is(r"C:\Games", -5));
+}
+
+#[test]
 fn folders_with_unreadable_entries_are_left_out_of_map_readings() {
     let mut map = crate::Core::demo::map();
     map.skipped = 1;
@@ -480,7 +571,7 @@ fn found_names_stay_marked_through_history_and_older_entries_are_recognised() {
             ..Default::default()
         });
     }
-    h.record_scan(&report, &[], None);
+    h.record_scan(&report, &[], LeftOut::default(), None);
     let marked: Vec<_> = h
         .data
         .readings
@@ -560,7 +651,7 @@ fn a_cleanup_by_an_earlier_version_is_compared_with_a_scan_by_this_one() {
         bytes: 30,
         ..Default::default()
     });
-    h.record_scan(&report, &[], None);
+    h.record_scan(&report, &[], LeftOut::default(), None);
     let regrowth = h.regrowth();
     assert_eq!(regrowth.len(), 1);
     assert_eq!(
@@ -599,10 +690,10 @@ fn a_cleared_place_that_stays_empty_is_measured_by_the_next_scan() {
     assert_eq!(h.places(), [cache, folder, dump].map(PathBuf::from));
     // Not in the list of a scan, and not known to be empty either.
     let report = Report::new(&[], None);
-    h.record_scan(&report, &[], None);
+    h.record_scan(&report, &[], LeftOut::default(), None);
     assert!(h.regrowth().iter().all(|r| r.measured == 0));
     let empty = [cache, dump, folder, r"C:\Mapped", r"C:\Never cleared"].map(PathBuf::from);
-    h.record_scan(&report, &empty, None);
+    h.record_scan(&report, &empty, LeftOut::default(), None);
     let rows = h.regrowth();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.measured >= at && r.returned == 0));
@@ -612,9 +703,15 @@ fn a_cleared_place_that_stays_empty_is_measured_by_the_next_scan() {
     assert_eq!(changes, [(cache.into(), -100), (folder.into(), -70)]);
     // One reading is enough for as long as it stays empty.
     let count = h.data.readings.len();
-    h.record_scan(&report, &empty, None);
+    h.record_scan(&report, &empty, LeftOut::default(), None);
     assert_eq!(h.data.readings.len(), count);
     assert!(h.places().is_empty());
+    // Nobody looks at a folder any more that Settings leaves out.
+    let without = LeftOut::of(vec![r"C:\cache".into()]);
+    h.record_scan(&report, &[], without, None);
+    let rows = h.regrowth();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, dump);
 }
 
 #[test]
@@ -641,7 +738,7 @@ fn regrowth_priority_uses_the_same_case_matching_as_the_history_view() {
         bytes: 1,
         ..Default::default()
     });
-    h.record_scan(&report, &[], None);
+    h.record_scan(&report, &[], LeftOut::default(), None);
     assert_eq!(h.regrowth()[0].returned, 1);
 }
 
@@ -854,4 +951,101 @@ fn simultaneous_history_changes_are_serialised_before_loading() {
     assert!(saved.readings.iter().any(|r| r.path == r"C:\First"));
     assert!(saved.readings.iter().any(|r| r.path == r"C:\Second"));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_maps_preserve_drive_totals_and_round_trip_the_comparison() {
+    let mut h = empty();
+    let time = now();
+    let collect = |at: u64, items: &[(&str, u64)]| {
+        let map = SpaceMap {
+            root: r"C:\".into(),
+            folders: items
+                .iter()
+                .map(|(path, bytes)| crate::Core::spacemap::Folder {
+                    path: path.to_string(),
+                    bytes: *bytes,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut frame = branches::Frame::collect(&map, &[read(at, r"C:\Users", items[0].1, true)]);
+        frame.at = at;
+        frame
+    };
+    h.data.frames = vec![
+        collect(
+            time - DAY,
+            &[
+                (r"C:\Users", 300),
+                (r"C:\Users\Sam", 270),
+                (r"C:\Users\Sam\Old", 100),
+                (r"C:\Users\Sam\Code", 140),
+            ],
+        ),
+        collect(
+            time,
+            &[
+                (r"C:\Users", 600),
+                (r"C:\Users\Sam", 560),
+                (r"C:\Users\Sam\New", 60),
+                (r"C:\Users\Sam\Code", 470),
+            ],
+        ),
+    ];
+    h.data.devices = crate::Core::health::demo(time);
+    h.data.observe_drive(time - DAY, "C:", 1, 800, 1000);
+    h.data.observe_drive(time, "C:", 1, 500, 1000);
+    let saved = storage::encode(&h.data, KIND, LIMIT).unwrap();
+    h.data = Journal::validated(storage::decode_doc(&saved, KIND, LIMIT).unwrap()).unwrap();
+    assert_eq!(h.devices().len(), 2);
+    assert!(h.changes(time - DAY, time).is_empty());
+    let tree = h.folder_tree(time - DAY, time);
+    let top = tree.children(r"c:\USERS");
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].delta, 290);
+    let rows = tree.children(&top[0].path);
+    let totals: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.delta)).collect();
+    assert_eq!(totals, [("Code", 330), ("Old", -100), ("New", 60)]);
+    assert_eq!(
+        h.branch_trail(&rows[0].path, time - DAY, time),
+        [(time - DAY, 140), (time, 470)]
+    );
+    assert!(!h.folder_tree(time, time).expandable(r"C:\Users"));
+    // Excluded neighbours can no longer be inferred as added or removed.
+    for frame in &mut h.data.frames {
+        frame
+            .nodes
+            .iter_mut()
+            .find(|r| r.path == r"C:\Users\Sam")
+            .unwrap()
+            .complete = false;
+    }
+    let tree = h.folder_tree(time - DAY, time);
+    assert_eq!(tree.children(r"C:\Users\Sam").len(), 1);
+    h.data.observe_drive(time, "C:", 2, 300, 1000);
+    assert!(h.data.frames.is_empty());
+    h.clear();
+    assert!(h.devices().is_empty());
+}
+
+#[test]
+fn nested_details_cannot_include_a_skipped_or_truncated_branch() {
+    let mut h = empty();
+    let mut map = crate::Core::demo::map();
+    map.skipped = 1;
+    map.unreadable = vec![crate::Core::spacemap::sample_gap(r"C:\Users\Sam\Private")];
+    h.record_map(&map);
+    assert!(!h.data.frames.is_empty());
+    assert!(
+        h.data.frames[0]
+            .nodes
+            .iter()
+            .all(|r| !r.path.starts_with(r"C:\Users"))
+    );
+    h.data.frames.clear();
+    map.truncated = true;
+    h.record_map(&map);
+    assert!(h.data.frames.is_empty());
 }

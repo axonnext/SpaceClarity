@@ -21,18 +21,26 @@ pub(super) enum Walk<'a> {
     /// Offered as a single folder. A missing entry, a recent change or an
     /// excluded subtree makes the inventory incomplete and rules it out.
     Leftover(&'a ProtectedDirectories, u64),
+    /// A folder that somebody chose, which goes to the Recycle Bin as one
+    /// item. What Explorer keeps in a folder goes with it. Anything else
+    /// that belongs to Windows keeps the folder in place.
+    Whole(&'a ProtectedDirectories),
     Managed,
 }
 
 impl Walk<'_> {
     pub(super) fn strict(self) -> bool {
-        matches!(self, Self::Leftover(..))
+        matches!(self, Self::Leftover(..) | Self::Whole(_))
     }
 
-    fn allows(self, stamp: &Stamp) -> bool {
+    pub(super) fn allows(self, path: &Path, stamp: &Stamp) -> bool {
         match self {
             Self::Cleanup(protected) | Self::Leftover(protected, _) => {
                 stamp.cleanup_allowed() && !protected.contains(&stamp.id)
+            }
+            Self::Whole(protected) => {
+                (stamp.cleanup_allowed() || stamp.explorer_file(path))
+                    && !protected.contains(&stamp.id)
             }
             Self::Managed => true,
         }
@@ -68,13 +76,15 @@ impl Walk<'_> {
         expected: Option<u64>,
         progress: Option<&Progress>,
     ) -> Option<(Frame, Stamp)> {
-        if (!matches!(self, Self::Managed) && is_runtime(path)) || !regular_absolute(path) {
+        if (matches!(self, Self::Cleanup(_) | Self::Leftover(..)) && is_runtime(path))
+            || !regular_absolute(path)
+        {
             return None;
         }
         let frame = Frame::open(path, expected).ok()?;
         let entry = ScanEntry::Directory(path.to_owned(), expected);
         let (_handle, stamp) = self.open(&entry, path).ok()?;
-        (stamp.directory && self.old_enough(&stamp, progress) && self.allows(&stamp))
+        (stamp.directory && self.old_enough(&stamp, progress) && self.allows(path, &stamp))
             .then_some((frame, stamp))
     }
 
@@ -91,7 +101,7 @@ impl Walk<'_> {
             return None;
         }
         let (handle, stamp) = self.open(entry, path).ok()?;
-        (!stamp.directory && self.old_enough(&stamp, progress) && self.allows(&stamp))
+        (!stamp.directory && self.old_enough(&stamp, progress) && self.allows(path, &stamp))
             .then_some((handle, stamp))
     }
 }
@@ -103,7 +113,10 @@ pub(super) enum Measured {
     /// Read, and there is nothing to clean in it.
     Empty,
     /// Windows or Steam removes it as a whole. Its files were only counted.
-    System { bytes: u64, files: u64 },
+    System {
+        bytes: u64,
+        files: u64,
+    },
     Files(Files),
     Bin(io::Result<(Vec<platform::BinItem>, (u64, u64))>),
 }
@@ -131,6 +144,9 @@ pub(super) struct Found {
     dirs: Vec<Entry>,
     bytes: u64,
     files: u64,
+    /// Something here keeps the whole location from being offered: a change
+    /// in a project's build, or a file among its packages that can't go.
+    kept: bool,
 }
 
 pub(super) struct Locations<'a> {
@@ -237,14 +253,18 @@ impl<'a> Locations<'a> {
         found: &mut Found,
     ) {
         let rule = &self.rules[location.index];
-        if location
+        let covered = location
             .windows
             .is_none_or(|target| target.accepts(&rule.path, &path))
-            && eligible_file(&stamp, rule, self.include_readonly_caches)
-        {
+            && catalog::accepts_project_file(rule, &path)
+            && catalog::accepts_custom(rule, &path);
+        if covered && eligible_file(&stamp, rule, self.include_readonly_caches) {
             let allocated = fs_guard::allocation(file, &stamp);
             found.bytes = found.bytes.saturating_add(stamp.bytes);
             found.entries.push((Entry { path, stamp }, allocated));
+        } else if rule.group == catalog::PROJECTS {
+            // Half a build is no use to a tool that takes it for a whole one.
+            found.kept |= catalog::all_or_nothing(rule) || (covered && recent(&stamp, rule));
         }
     }
 }
@@ -292,6 +312,10 @@ impl Location {
                 Measured::Nothing
             };
         };
+        // Not the same as an empty location. The history would take it for one.
+        if parts.iter().any(|part| part.kept) {
+            return Measured::Nothing;
+        }
         let mut entries = Vec::new();
         let mut dirs = Vec::new();
         entries.reserve_exact(parts.iter().map(|part| part.entries.len()).sum());
@@ -408,7 +432,11 @@ impl Run<'_, '_> {
         }
         all.examine();
         if meta.is_file() {
-            let bytes = managed_file(path)?;
+            let bytes = if all.rules[index].action == Action::DockerCache {
+                all.rules[index].min_bytes
+            } else {
+                managed_file(path)?
+            };
             revalidate_read_directories(&parents).ok()?;
             return Some(Begin::Done(Measured::System { bytes, files: 1 }));
         }
@@ -443,7 +471,7 @@ impl Survey for Run<'_, '_> {
             Some(Begin::Done(Measured::Bin(platform::bin_items(all.cancel))))
         } else if action.removes_files() {
             self.removable(index)
-        } else if action.inspect_only() {
+        } else if action.inspect_only() && all.rules[index].group != catalog::MODELS {
             // A row for information only has no files to review.
             None
         } else {
@@ -473,6 +501,12 @@ impl Survey for Run<'_, '_> {
                 Opened::Folder(frame, found)
             }
             None if mode.strict() => Opened::Lost(changed()),
+            None if catalog::all_or_nothing(&self.locations.rules[location.index]) => {
+                Opened::Skip(Some(Found {
+                    kept: true,
+                    ..Found::default()
+                }))
+            }
             None => Opened::Skip(None),
         }
     }
@@ -485,6 +519,7 @@ impl Survey for Run<'_, '_> {
         _: &mut Found,
     ) -> io::Result<()> {
         let strict = self.locations.mode(location).strict();
+        let rule = &self.locations.rules[location.index];
         loop {
             folder.go_on()?;
             // Windows enumerates the held directory handle itself. Do not follow
@@ -496,6 +531,7 @@ impl Survey for Run<'_, '_> {
             match entry {
                 ScanEntry::Skipped if strict => return Err(changed()),
                 ScanEntry::Skipped => (),
+                ScanEntry::Directory(path, _) if !catalog::enters_folder(rule, &path) => (),
                 ScanEntry::Directory(path, expected) => folder.enter(path, expected, ()),
                 file => folder.check(file),
             }
@@ -504,6 +540,7 @@ impl Survey for Run<'_, '_> {
 
     fn files(&self, location: &Location, files: Vec<ScanEntry>) -> io::Result<Found> {
         let mode = self.locations.mode(location);
+        let together = catalog::all_or_nothing(&self.locations.rules[location.index]);
         let mut found = Found::default();
         for file in files {
             if stopped(self.locations.cancel) {
@@ -513,6 +550,8 @@ impl Survey for Run<'_, '_> {
                 if mode.strict() {
                     return Err(changed());
                 }
+                // Such as a file that has a second name in a package store.
+                found.kept |= together;
                 continue;
             };
             let ScanEntry::File(path, ..) = file else {
@@ -530,12 +569,7 @@ impl Survey for Run<'_, '_> {
         Ok(found)
     }
 
-    fn finish(
-        &self,
-        _: usize,
-        location: &Location,
-        found: io::Result<Parts<Found>>,
-    ) -> Measured {
+    fn finish(&self, _: usize, location: &Location, found: io::Result<Parts<Found>>) -> Measured {
         // A path or identity change invalidates the entire location. No
         // measurements from a redirected subtree enter a live review.
         let Ok(found) = found else {
@@ -573,7 +607,7 @@ pub(super) fn finding(
     let mut readonly_files = 0;
     let mut allocated = Some(0u64);
     let mut overlap = false;
-    let entries: Vec<_> = files
+    let mut entries: Vec<_> = files
         .entries
         .into_iter()
         .filter_map(|(entry, size)| {
@@ -591,6 +625,7 @@ pub(super) fn finding(
     {
         return None;
     }
+    entries.sort_by_key(|entry| !catalog::goes_first(&rule, &entry.path));
     known.extend(entries.iter().map(|entry| entry.stamp.id.clone()));
     let mut dirs = files.dirs;
     // Children must be empty and removed before their parents.
@@ -652,6 +687,7 @@ pub(super) fn managed_size(
         default_selected: false,
         min_age_days: 0,
         min_bytes: 0,
+        reach: Default::default(),
     }];
     let locations = Locations::new(&rules, None, cancel, progress, false);
     match locations.read(0..1, false, |next| next())? {
@@ -678,6 +714,7 @@ mod tests {
             default_selected: true,
             min_age_days: 0,
             min_bytes: 0,
+            reach: Default::default(),
         }
     }
 

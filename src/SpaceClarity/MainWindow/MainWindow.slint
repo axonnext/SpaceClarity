@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { TimelinePage } from "timeline.slint";
+import { ComparePage } from "compare.slint";
+export { CompareData } from "compare.slint";
 import { PlannerPage } from "planner.slint";
 import { FootprintPage, FootprintLocation, FootprintData } from "footprint.slint";
 import { ActivityPage, ActivityData } from "activity.slint";
@@ -9,7 +11,7 @@ export { CompactData, CompactPlace } from "compact.slint";
 export { CostData, CostFolder, CostWay } from "costs.slint";
 export { DuplicateData, DuplicateRow, DuplicateItem } from "duplicates.slint";
 export { ActivityData, ActivityRow, ActivityIssue } from "activity.slint";
-export { TimelineData, TimelineRow, TimelinePoint } from "timeline.slint";
+export { TimelineData, TimelineRow, TimelinePoint, HealthFact } from "timeline.slint";
 export { PlannerData, PlanCandidate, PlanDrive } from "planner.slint";
 export { FootprintData, FootprintApp, FootprintPart, FootprintIssue } from "footprint.slint";
 import { ProgressPage } from "progress.slint";
@@ -21,10 +23,11 @@ import "../../../assets/interface.otf";
 import { Ui, Btn, Card, LabelText, TabRow, AppLogo, ScrollView } from "../Controls/common.slint";
 import { HomePage } from "home.slint";
 import { CleanupPage, CleanupConfirm, CleanupData } from "cleanup.slint";
-import { MapPage, MapData } from "map.slint";
+import { MapPage, MapConfirm, MapData } from "map.slint";
 import { SettingsPage, SettingsData } from "settings.slint";
 import { ReportsPage, ReportDialog, ReportsData } from "reports.slint";
 import { AboutPage } from "about.slint";
+import { SystemPage } from "system.slint";
 export { Ui } from "../Controls/common.slint";
 export { Drives, Capacity } from "home.slint";
 export { CleanupData, CleanupRow, ConfirmRow } from "cleanup.slint";
@@ -32,11 +35,14 @@ export { BlockData, BlockKind, BlockLabel, MapBlock } from "blocks.slint";
 export { MapData, MapDrive, MapFolder, MapFile, MapDetail } from "map.slint";
 export { ReportsData, ReportRow } from "reports.slint";
 export { SettingsData } from "settings.slint";
+export { SystemData, SystemRow } from "system.slint";
 
 // Keep text visible as the window narrows or a translation needs more room.
 component NavButton inherits Btn {
     in property <length> allowance;
+    // Next to a small window's other buttons, there may be less room.
     in property <length> label-limit;
+    text-scale: clamp(self.label-limit / max(1px, self.label-width), 0.8, 1);
     out property <length> label-size: self.visible ? self.label-width : 0px;
     width: self.visible ? min(self.label-width, self.label-limit) + self.allowance : 0px;
     height: 38px;
@@ -117,7 +123,7 @@ export component MainWindow inherits Window {
     min-width: 880px; min-height: 620px; background: Ui.bg;
     out property <length> usual-width: self.preferred-width;
     out property <length> usual-height: self.preferred-height;
-    default-font-size: 14px;
+    default-font-size: 14px; default-font-family: Ui.font();
     in-out property <int> page;
     in-out property <bool> demo;
     in-out property <bool> busy;
@@ -128,7 +134,7 @@ export component MainWindow inherits Window {
     in-out property <string> saved-report-detail;
     private property <bool> report-dialog: root.page == 3 && (ReportsData.show-history || ReportsData.show-details);
     private property <bool> location-dialog: root.page == 8 && root.section == 5 && FootprintData.path != "";
-    private property <bool> dialog: CleanupData.confirming || DuplicateData.confirming || CompactData.confirming || root.report-dialog || root.location-dialog;
+    private property <bool> dialog: CleanupData.confirming || DuplicateData.confirming || CompactData.confirming || MapData.confirming || root.report-dialog || root.location-dialog;
     out property <bool> save-popup-visible: saved-report-path != "" && !root.busy && !root.dialog;
     changed saved-report-path => { if root.saved-report-path == "" { keys.focus(); } }
     in-out property <string> safe;
@@ -164,8 +170,8 @@ export component MainWindow inherits Window {
                 x: brand.x + brand.width + 15px; height: 26px; width: badge.preferred-width + 20px; border-radius: 13px; background: Ui.soft;
                 badge := Text { text: Ui.tr("Demo session"); font-size: 12px; color: Ui.teal; font-weight: 600; }
             }
-            private property <int> count: ReportsData.standalone ? (root.page == 2 ? 3 : 2) : (root.scanned ? 7 : 6);
-            private property <length> labels: nav0.label-size + nav1.label-size + nav2.label-size + nav3.label-size + insights.label-size + nav4.label-size + nav5.label-size;
+            private property <int> count: ReportsData.standalone ? (root.page == 2 ? 3 : 2) : (root.scanned ? 8 : 7);
+            private property <length> labels: nav0.label-size + nav1.label-size + nav2.label-size + nav3.label-size + insights.label-size + system.label-size + nav4.label-size + nav5.label-size;
             private property <length> room: self.width - 240px - (self.count - 1) * 6px;
             private property <length> extra: clamp((self.room - self.labels) / self.count, 12px, 50px);
             private property <float> fit: min(1.0, (self.room - self.count * self.extra) / max(1px, self.labels));
@@ -203,11 +209,19 @@ export component MainWindow inherits Window {
             }
             insights := NavButton {
                 visible: !ReportsData.standalone;
-                x: nav4.x - (self.visible ? 6px : 0px) - self.width;
+                x: system.x - (self.visible ? 6px : 0px) - self.width;
                 allowance: bar.extra; label-limit: self.label-width * bar.fit;
                 text: Ui.tr("Insights"); icon: @image-url("../Controls/nav-insights.svg");
                 selected: root.page == 8; enabled: self.visible && root.nav-enabled;
                 clicked => { root.navigate(8); }
+            }
+            system := NavButton {
+                visible: !ReportsData.standalone;
+                x: nav4.x - (self.visible ? 6px : 0px) - self.width;
+                allowance: bar.extra; label-limit: self.label-width * bar.fit;
+                text: Ui.tr("System"); icon: @image-url("../Controls/nav-system.svg");
+                selected: root.page == 9; enabled: self.visible && root.nav-enabled;
+                clicked => { root.navigate(9); }
             }
             nav4 := NavButton {
                 visible: !ReportsData.standalone;
@@ -251,13 +265,15 @@ export component MainWindow inherits Window {
                 }
                 Rectangle {
                     y: 66px; height: parent.height - self.y; width: 100%; clip: true;
-                    if root.section == 0 || root.section == 3 || root.section == 4 : TimelinePage { section: root.section; }
+                    if root.section == 0 || root.section == 3 || root.section == 4 || root.section == 9 : TimelinePage { section: root.section; }
                     if root.section == 1 || root.section == 2 : PlannerPage { section: root.section; }
                     if root.section == 5 : FootprintPage {}
                     if root.section == 6 || root.section == 7 : ActivityPage { section: root.section; }
                     if root.section == 8 : DuplicatesPage {}
+                    if root.section == 10 : ComparePage {}
                 }
             }
+            if root.page == 9 : SystemPage {}
             if root.page == 6 : ProgressPage {}
             if root.page == 7 : DonePage {}
             if root.page == 1 : Rectangle {
@@ -283,6 +299,7 @@ export component MainWindow inherits Window {
         if CleanupData.confirming : CleanupConfirm {}
         if DuplicateData.confirming : DuplicatesConfirm {}
         if CompactData.confirming : CompactConfirm {}
+        if MapData.confirming : MapConfirm {}
         if root.report-dialog : ReportDialog {}
         if root.location-dialog : FootprintLocation {}
         if root.save-popup-visible : ReportSaved {

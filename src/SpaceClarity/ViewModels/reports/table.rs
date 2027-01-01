@@ -3,20 +3,19 @@ use crate::Core::{
     catalog::{display_label, literal_group},
     format_bytes, number,
     spacemap::safe_display,
-    storage::Change,
     threads,
 };
 use slint::{ModelExt, ModelRc, VecModel};
 use std::sync::Arc;
 
-pub(super) fn total_bytes(value: u128) -> String {
+pub(in crate::ViewModels) fn total_bytes(value: u128) -> String {
     match u64::try_from(value) {
         Ok(bytes) => format_bytes(bytes),
         Err(_) => format!("{:.1} EiB", value as f64 / (1u64 << 60) as f64),
     }
 }
 
-pub(super) fn leaf(path: &str) -> &str {
+pub(in crate::ViewModels) fn leaf(path: &str) -> &str {
     path.trim_end_matches(['\\', '/'])
         .rsplit(['\\', '/'])
         .next()
@@ -28,7 +27,10 @@ pub(super) fn leaf(path: &str) -> &str {
 const BATCH: usize = 4096;
 
 /// The positions of the rows that match, in the order of the list.
-fn matching<T: Sync>(rows: &[T], matches: impl Fn(&T) -> bool + Sync) -> Vec<usize> {
+pub(in crate::ViewModels) fn matching<T: Sync>(
+    rows: &[T],
+    matches: impl Fn(&T) -> bool + Sync,
+) -> Vec<usize> {
     let mut found = Vec::new();
     let mut start = 0;
     let Ok(()) = threads::batches(
@@ -47,7 +49,7 @@ fn matching<T: Sync>(rows: &[T], matches: impl Fn(&T) -> bool + Sync) -> Vec<usi
     found
 }
 
-pub(super) fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str) -> Vec<usize> {
+pub(super) fn ordered(report: &Report, tab: Tab, query: &str) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
     let matches = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
     match tab {
@@ -86,29 +88,18 @@ pub(super) fn ordered(report: &Report, changes: &[Change], tab: Tab, query: &str
             });
             rows
         }
-        Tab::Changes => matching(changes, |change| matches(&change.path)),
     }
 }
 
 // The Slint ListView asks only for visible rows. Keep indices into immutable source data
 // so a whole-drive map does not need a second, fully formatted copy of every path.
-pub(super) fn rows(
-    report: Arc<Report>,
-    changes: Arc<Vec<Change>>,
-    tab: Tab,
-    query: &str,
-) -> ModelRc<ReportRow> {
-    let indices = ordered(&report, &changes, tab, query);
-    model(report, changes, tab, indices)
+pub(super) fn rows(report: Arc<Report>, tab: Tab, query: &str) -> ModelRc<ReportRow> {
+    let indices = ordered(&report, tab, query);
+    model(report, tab, indices)
 }
 
-pub(super) fn model(
-    report: Arc<Report>,
-    changes: Arc<Vec<Change>>,
-    tab: Tab,
-    indices: Vec<usize>,
-) -> ModelRc<ReportRow> {
-    ModelRc::new(VecModel::from(indices).map(move |index| entry(&report, &changes, tab, index)))
+pub(super) fn model(report: Arc<Report>, tab: Tab, indices: Vec<usize>) -> ModelRc<ReportRow> {
+    ModelRc::new(VecModel::from(indices).map(move |index| entry(&report, tab, index)))
 }
 
 // A saved name is shown as written, never as the interface text it may match.
@@ -122,15 +113,15 @@ fn label(label: &str, group: &str) -> String {
 
 /// A report can come from anywhere. Directional and control characters in its
 /// names and paths must not change the apparent order of the text.
-pub(super) fn entry(report: &Report, changes: &[Change], tab: Tab, index: usize) -> ReportRow {
-    let mut row = record(report, changes, tab, index);
+pub(super) fn entry(report: &Report, tab: Tab, index: usize) -> ReportRow {
+    let mut row = record(report, tab, index);
     row.label = safe_display(&row.label).into();
     row.category = safe_display(&row.category).into();
     row.path = safe_display(&row.path).into();
     row
 }
 
-fn record(report: &Report, changes: &[Change], tab: Tab, index: usize) -> ReportRow {
+fn record(report: &Report, tab: Tab, index: usize) -> ReportRow {
     match tab {
         Tab::Candidates => {
             let item = &report.findings[index];
@@ -159,16 +150,6 @@ fn record(report: &Report, changes: &[Change], tab: Tab, index: usize) -> Report
                 label: leaf(&file.path).into(),
                 path: file.path.as_str().into(),
                 size: format_bytes(file.bytes).into(),
-                ..Default::default()
-            }
-        }
-        Tab::Changes => {
-            let change = &changes[index];
-            let sign = if change.delta < 0 { "−" } else { "+" };
-            ReportRow {
-                label: leaf(&change.path).into(),
-                path: change.path.as_str().into(),
-                size: format!("{sign}{}", total_bytes(change.delta.unsigned_abs())).into(),
                 ..Default::default()
             }
         }

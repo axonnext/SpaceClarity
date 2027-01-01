@@ -33,11 +33,25 @@ impl Drop for Apartment {
     }
 }
 
-fn dispatch(target: &[u16]) -> windows::core::Result<()> {
+/// Run a step that Windows may need COM for, whether this thread already uses
+/// it or not.
+pub(super) fn with_com<T>(step: impl FnOnce() -> T) -> T {
+    // A thread that uses COM in another way can take the step as it is.
+    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let _apartment = started.then_some(Apartment);
+    step()
+}
+
+fn dispatch(target: &[u16], args: &[u16]) -> windows::core::Result<()> {
     // The shell item is a separate BSTR. Even a root such as C:\ has no
     // trailing-backslash quoting ambiguity. The slice excludes its terminator.
     let item = BSTR::from_wide(target);
     let empty = VARIANT::default();
+    let given = if args.is_empty() {
+        VARIANT::default()
+    } else {
+        VARIANT::from(BSTR::from_wide(args))
+    };
     let verb = VARIANT::from("open");
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -75,12 +89,12 @@ fn dispatch(target: &[u16]) -> windows::core::Result<()> {
         if !matches!(process_elevated(process.0), Ok(false)) {
             return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
         }
-        shell.ShellExecute(&item, &empty, &empty, &verb, &empty)
+        shell.ShellExecute(&item, &given, &empty, &verb, &empty)
     }
 }
 
-pub(super) fn open(target: &[u16]) -> io::Result<()> {
-    dispatch(target).map_err(|e| io::Error::other(format!(
+pub(super) fn open(target: &[u16], args: &[u16]) -> io::Result<()> {
+    dispatch(target, args).map_err(|e| io::Error::other(format!(
         "Could not open through the standard Windows desktop. Start Explorer or reopen SpaceClarity without administrator privileges. {e}"
     )))
 }

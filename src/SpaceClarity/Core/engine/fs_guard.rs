@@ -46,6 +46,10 @@ pub(super) enum Access {
     /// Only for a read-only regular cache file explicitly approved by the user.
     DeleteReadonlyCache,
     Recycle,
+    /// The same for a folder that goes to the Recycle Bin as one item, and for
+    /// everything in it. Read-only items are complete there, and come back
+    /// with the folder.
+    Along,
     /// Read the contents while other programs go on using the file.
     Compare,
     /// The same for a file that can have several names.
@@ -149,7 +153,7 @@ pub(super) fn open(path: &Path, access: Access) -> io::Result<(File, Stamp)> {
         Access::Delete | Access::DeleteReadonlyCache => {
             (FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ)
         }
-        Access::Recycle | Access::Link => (
+        Access::Recycle | Access::Along | Access::Link => (
             FILE_READ_ATTRIBUTES | FILE_READ_DATA,
             FILE_SHARE_READ | FILE_SHARE_DELETE,
         ),
@@ -258,6 +262,27 @@ impl Stamp {
         true
     }
 
+    /// Whether this is a file that Explorer keeps in people's own folders.
+    /// Windows marks these as its own, but they belong to the folder.
+    pub(super) fn explorer_file(&self, path: &Path) -> bool {
+        const NAMES: [&str; 4] = [
+            "desktop.ini",
+            "Thumbs.db",
+            "ehthumbs.db",
+            "ehthumbs_vista.db",
+        ];
+        let name = path.file_name().unwrap_or_default();
+        if self.directory || !NAMES.iter().any(|known| name.eq_ignore_ascii_case(known)) {
+            return false;
+        }
+        #[cfg(windows)]
+        return cache_attributes(
+            self.attributes & !windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM,
+        );
+        #[cfg(not(windows))]
+        true
+    }
+
     pub(super) fn readonly_cache_file(&self) -> bool {
         if self.directory || !self.readonly {
             return false;
@@ -354,6 +379,12 @@ pub(super) fn keep_birth(file: &File, path: &Path, before: &Stamp) {
 
 #[cfg(unix)]
 pub(super) fn keep_birth(_: &File, _: &Path, _: &Stamp) {}
+
+/// Whether a file has other names.
+pub(super) fn linked(path: &Path) -> bool {
+    let opened = open(path, Access::Twin);
+    opened.is_ok_and(|(file, stamp)| !stamp.directory && names(&file).is_ok_and(|names| names > 1))
+}
 
 /// How many names a file has.
 #[cfg(windows)]

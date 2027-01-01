@@ -1,0 +1,206 @@
+import { WorkBar } from "../Controls/progress.slint";
+import { Btn, Card, ComboBox, FittedText, Knob, LabelText, LineEdit, ListView, TabRow, Ui } from "../Controls/common.slint";
+
+export struct SystemRow {
+    // The title of a part of the list. It has no switch.
+    header: bool,
+    title: string, detail: string, side: string,
+    // Something that is wrong with it.
+    warning: string,
+    on: bool, enabled: bool, index: int,
+}
+
+export global SystemData {
+    // The two parts of the page in alphabetical order, and the number of each.
+    in-out property <[string]> names;
+    in-out property <[int]> sections;
+    in-out property <int> section;
+    callback pick(int);
+    in-out property <[SystemRow]> rows;
+    in-out property <bool> ready;
+    in-out property <bool> busy;
+    // One item is being turned on or off.
+    in-out property <bool> changing;
+    in-out property <string> summary;
+    in-out property <string> warning;
+    // Something in the list needs an administrator.
+    in-out property <bool> locked;
+    in-out property <string> query;
+    in-out property <[string]> spots;
+    in-out property <int> spot;
+    // File Explorer has to start again to show everything.
+    in-out property <bool> restart;
+    in-out property <bool> restarting;
+    callback refresh();
+    callback turn(int);
+    callback filter();
+    callback restart-explorer();
+    callback elevate();
+}
+
+component ItemRow inherits Rectangle {
+    in property <SystemRow> item;
+    private property <bool> free: root.item.enabled && !SystemData.changing;
+    height: 58px;
+    if root.item.header : HorizontalLayout {
+        x: 12px; y: 22px; height: 28px; width: parent.width - 24px; spacing: 24px;
+        LabelText {
+            horizontal-stretch: 0; min-width: 60px; max-width: parent.width * 0.6;
+            text: root.item.title; font-size: 15px; font-weight: 700;
+        }
+        FittedText {
+            horizontal-stretch: 1; min-width: 60px;
+            text: root.item.detail; font-size: 12px; ink: Ui.muted; horizontal-alignment: right;
+        }
+    }
+    if root.item.header : Rectangle {
+        x: 12px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; background: Ui.line;
+    }
+    if !root.item.header : Rectangle {
+        border-radius: 9px;
+        background: hit.has-hover ? Ui.bg : transparent;
+        border-width: keys.has-focus ? 1px : 0px; border-color: Ui.teal;
+        accessible-role: switch;
+        accessible-checkable: true;
+        accessible-checked: root.item.on;
+        accessible-enabled: root.free;
+        accessible-label: root.item.title + "   " + root.item.detail + "   " + root.item.side + "   " + root.item.warning;
+        accessible-action-default => { if root.free { SystemData.turn(root.item.index); } }
+        LabelText {
+            x: 12px; y: 8px; height: 22px; width: side.x - self.x - 12px;
+            text: root.item.title; font-weight: 600; color: root.item.on ? Ui.ink : Ui.muted;
+        }
+        LabelText {
+            x: 12px; y: 30px; height: 19px; width: side.x - self.x - 12px;
+            text: root.item.detail; font-size: 12px; color: Ui.muted;
+        }
+        side := Rectangle {
+            x: parent.width - 66px - self.width; width: min(230px, parent.width * 0.3); height: 100%;
+            LabelText {
+                x: 0px; y: root.item.warning == "" ? 18px : 8px; width: 100%; height: 22px;
+                text: root.item.side; font-size: 12px; color: Ui.muted; horizontal-alignment: right;
+            }
+            LabelText {
+                x: 0px; y: 30px; width: 100%; height: 19px;
+                text: root.item.warning; font-size: 12px; font-weight: 600; color: Ui.amber; horizontal-alignment: right;
+            }
+        }
+        Knob {
+            x: parent.width - 50px; y: (parent.height - self.height) / 2;
+            on: root.item.on; opacity: root.item.enabled ? 1 : 0.45;
+        }
+        hit := TouchArea {
+            x: parent.width - 62px; width: 62px;
+            enabled: root.free; mouse-cursor: pointer;
+            clicked => { SystemData.turn(root.item.index); }
+        }
+        keys := FocusScope {
+            width: 0px; enabled: root.free;
+            key-pressed(event) => {
+                if event.text == " " || event.text == "\n" {
+                    SystemData.turn(root.item.index);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}
+
+component SystemList inherits Rectangle {
+    private property <bool> menus: SystemData.section == 0;
+    private property <length> top: root.height < 420px ? 64px : 74px;
+    private property <length> bottom: root.menus && SystemData.restart ? 52px : 29px;
+    FittedText {
+        x: 0px; y: 0px; width: (elevate.visible ? elevate.x : refresh.x) - 12px; height: 32px; font-size: 24px; font-weight: 700;
+        text: root.menus ? Ui.tr("Right-click menu") : Ui.tr("Startup items");
+    }
+    FittedText {
+        x: 0px; y: 34px; width: 100%; height: 22px; font-size: 13px; ink: Ui.muted;
+        text: SystemData.busy && !SystemData.ready ? Ui.tr("Reading the list…")
+            : root.menus ? Ui.tr("Entries that programs add to the menu in File Explorer. Turn off what you don’t need.")
+            : Ui.tr("What starts with Windows. A change counts from the next time you sign in.");
+    }
+    if SystemData.busy : WorkBar { x: 0px; y: root.top - 7px; width: parent.width; }
+    elevate := Btn {
+        x: refresh.x - self.width - 7px; y: 0px; height: 33px; visible: SystemData.locked;
+        compact: true; width: self.preferred-width;
+        text: Ui.tr("Restart as administrator"); enabled: SystemData.locked && !SystemData.changing;
+        clicked => { SystemData.elevate(); }
+    }
+    refresh := Btn {
+        x: root.width - self.width; y: 0px; height: 33px; width: self.preferred-width;
+        compact: true; enabled: !SystemData.busy && !SystemData.changing;
+        text: Ui.tr("Refresh"); clicked => { SystemData.refresh(); }
+    }
+    Card {
+        x: 0px; y: root.top; width: root.width; height: root.height - self.y - root.bottom;
+        search := LineEdit {
+            x: 12px; y: 12px; height: 36px;
+            width: (root.menus ? spots.x : count.x) - self.x - 12px;
+            placeholder-text: root.menus ? Ui.tr("Search names, apps or types such as .mp4") : Ui.tr("Search names or paths");
+            text <=> SystemData.query;
+            edited(_) => { SystemData.filter(); }
+        }
+        spots := ComboBox {
+            visible: root.menus;
+            x: count.x - self.width - 14px; y: 12px; width: 250px; height: 36px;
+            accessible-label: Ui.tr("Where the menu opens");
+            model: SystemData.spots; current-index <=> SystemData.spot;
+            selected(_) => { SystemData.filter(); }
+        }
+        count := LabelText {
+            x: parent.width - self.width - 16px; y: 12px; height: 36px;
+            width: min(self.preferred-width, parent.width * 0.3);
+            text: SystemData.summary; font-size: 13px; font-weight: 600; color: Ui.teal;
+        }
+        list := ListView {
+            x: 9px; y: 56px; width: parent.width - 18px; height: parent.height - 64px;
+            horizontal-scrollbar-policy: always-off;
+            for entry in SystemData.rows : ItemRow {
+                width: list.visible-width - (list.content-height > list.visible-height ? 14px : 0px);
+                item: entry;
+            }
+        }
+        if SystemData.rows.length == 0 : Text {
+            x: 20px; y: list.y; width: parent.width - 40px; height: list.height;
+            color: Ui.muted; font-size: 15px; wrap: word-wrap;
+            horizontal-alignment: center; vertical-alignment: center;
+            text: !SystemData.ready ? Ui.tr("Reading the list…") : Ui.tr("No matching entries");
+        }
+    }
+    if root.menus && SystemData.restart : Rectangle {
+        x: 0px; y: root.height - 43px; width: root.width; height: 43px;
+        background: Ui.warning; border-radius: 10px;
+        LabelText {
+            x: 14px; width: again.x - self.x - 12px; height: parent.height;
+            text: Ui.tr("Restart File Explorer to see all changes. This closes open folder windows.");
+            color: Ui.amber; font-weight: 700; wrap: word-wrap; font-size: 13px;
+        }
+        again := Btn {
+            x: parent.width - self.width - 5px; y: 5px; height: 33px; width: self.preferred-width; compact: true;
+            enabled: !SystemData.restarting && !SystemData.changing;
+            text: SystemData.restarting ? Ui.tr("Restarting…") : Ui.tr("Restart File Explorer");
+            clicked => { SystemData.restart-explorer(); }
+        }
+    }
+    if !(root.menus && SystemData.restart) : LabelText {
+        x: 1px; y: root.height - 25px; height: 23px; width: root.width - 2px; font-size: 12px;
+        color: SystemData.warning == "" ? Ui.muted : Ui.amber;
+        text: SystemData.warning != "" ? SystemData.warning
+            : root.menus ? Ui.tr("Changes apply to your account only. Nothing is deleted.")
+            : Ui.tr("Nothing is deleted. Turn an item on again whenever you need it.");
+    }
+}
+
+export component SystemPage inherits Rectangle {
+    Card {
+        y: 0; width: 100%; height: 49px; border-radius: 13px;
+        TabRow {
+            x: 6px; y: 6px; width: parent.width - 12px; height: 37px;
+            names: SystemData.names; values: SystemData.sections;
+            current: SystemData.section; pick(section) => { SystemData.pick(section); }
+        }
+    }
+    SystemList { y: 66px; height: parent.height - self.y; width: 100%; clip: true; }
+}

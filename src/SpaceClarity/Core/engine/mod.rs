@@ -1,5 +1,6 @@
 //! The only path from a disk scan to a destructive operation.
 //! Saved scan reports contain summaries and cannot construct a live review.
+pub(crate) mod chosen;
 pub(crate) mod compact;
 pub(crate) mod duplicates;
 pub(crate) mod fs_guard;
@@ -8,6 +9,8 @@ mod measure;
 pub mod progress;
 mod recycling;
 mod remove;
+pub(crate) mod uninstalled;
+mod whole;
 use measure::{Measured, Walk};
 #[cfg(test)]
 use measure::{inventory_outside_protected_directories, managed_size};
@@ -401,25 +404,34 @@ fn is_runtime(path: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(".net"))
 }
 
-fn eligible_file(stamp: &Stamp, rule: &Rule, include_readonly_caches: bool) -> bool {
+/// Whether a file was made or changed too recently for its rule.
+fn recent(stamp: &Stamp, rule: &Rule) -> bool {
     // Windows copies and extracted archives can retain an old last-write
     // time. Require a known, old creation time too, both at scan and removal.
     #[cfg(windows)]
     if rule.min_age_days > 0
-        && matches!(rule.action, Action::Tree | Action::SystemTree)
+        && matches!(
+            rule.action,
+            Action::Tree | Action::SystemTree | Action::OwnFiles
+        )
         && stamp
             .created
             .is_none_or(|created| !old_enough(created, rule.min_age_days))
     {
-        return false;
+        return true;
     }
+    !old_enough(stamp.modified, rule.min_age_days)
+}
+
+fn eligible_file(stamp: &Stamp, rule: &Rule, include_readonly_caches: bool) -> bool {
     !stamp.directory
+        && (rule.group != catalog::CUSTOM || stamp.bytes >= rule.min_bytes)
         && stamp.cleanup_allowed()
         && (!stamp.readonly
-            || (include_readonly_caches
-                && rule.action == Action::Cache
-                && stamp.readonly_cache_file()))
-        && old_enough(stamp.modified, rule.min_age_days)
+            || (stamp.readonly_cache_file()
+                && ((include_readonly_caches && rule.action == Action::Cache)
+                    || catalog::makes_read_only(rule))))
+        && !recent(stamp, rule)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -535,6 +547,9 @@ pub struct Scan {
     pub status: ScanStatus,
     /// Locations that were read and have nothing to clean.
     pub empty: Vec<PathBuf>,
+    /// Categories that may be missing something, because a folder from
+    /// Settings couldn't be searched. That doesn't make the scan incomplete.
+    pub gaps: Vec<&'static str>,
 }
 
 /// An empty bin has no row. A listing that failed or changed keeps the row,
@@ -577,11 +592,16 @@ fn scan_mode(
     weekly: bool,
     progress: Option<&Progress>,
     include_readonly_caches: bool,
+    projects: &catalog::ScanScope,
 ) -> Scan {
     // Only the interactive scanner supplies progress. CLI and weekly scans
     // run at full speed, as do cleanup and Disk Atlas.
     let pace = progress.map(|_| progress::ScanPace::begin());
-    let discovered = catalog::discover_for_scan(cancel, weekly);
+    let mut discovered = catalog::discover_for_scan(cancel, weekly, projects);
+    let gaps = discovered
+        .as_mut()
+        .map(|found| std::mem::take(&mut found.gaps))
+        .unwrap_or_default();
     // An administrator window that couldn't use the account's own access
     // found only the system locations.
     let mut restricted = discovered.as_ref().is_some_and(|d| d.restricted);
@@ -592,6 +612,7 @@ fn scan_mode(
             findings: Vec::new(),
             status: scan_status(stopped(cancel), false, false, 0, 0),
             empty: Vec::new(),
+            gaps,
         };
     };
     // Without a viewer, removable locations are left out when the
@@ -599,6 +620,9 @@ fn scan_mode(
     restricted |= protected.is_none() && rules.iter().any(|r| r.action.removes_files());
     if restricted && let Some(p) = progress {
         p.restrict();
+    }
+    if let Some(p) = progress {
+        p.note_gaps(&gaps);
     }
     let total = rules.len();
     if total == 0
@@ -695,6 +719,7 @@ fn scan_mode(
             unavailable,
         ),
         empty,
+        gaps,
     }
 }
 
@@ -719,18 +744,26 @@ pub fn gone(places: Vec<PathBuf>) -> Vec<PathBuf> {
     catalog::with_user_access(|| places.into_iter().filter(missing).collect()).unwrap_or_default()
 }
 
-pub fn scan(cancel: &AtomicBool) -> Scan {
-    scan_mode(cancel, false, None, false)
+pub fn scan(cancel: &AtomicBool, projects: &catalog::ScanScope) -> Scan {
+    scan_mode(cancel, false, None, false, projects)
 }
 pub fn scan_with_progress(
     cancel: &AtomicBool,
     progress: &Progress,
     include_readonly_caches: bool,
+    projects: &catalog::ScanScope,
 ) -> Scan {
-    scan_mode(cancel, false, Some(progress), include_readonly_caches)
+    scan_mode(
+        cancel,
+        false,
+        Some(progress),
+        include_readonly_caches,
+        projects,
+    )
 }
-pub fn scan_weekly(cancel: &AtomicBool) -> Scan {
-    scan_mode(cancel, true, None, false)
+pub fn scan_weekly(cancel: &AtomicBool, projects: &catalog::ScanScope) -> Scan {
+    // Only used to exclude an overlapping custom TEMP. No project scan.
+    scan_mode(cancel, true, None, false, projects)
 }
 
 fn changed() -> io::Error {
@@ -759,7 +792,7 @@ fn inspect_pinned(
     include_readonly_caches: bool,
 ) -> io::Result<()> {
     if !root.action.removes_files()
-        || (recycle && !root.action.is_download())
+        || (recycle && !(root.action.is_download() || root.action == Action::OwnFiles))
         || (root.action == Action::Leftover && !root.leftover_target())
         || (root.action.windows_cleanup()
             && (entry.stamp.directory
@@ -768,6 +801,9 @@ fn inspect_pinned(
                 || !root
                     .windows_target()
                     .is_some_and(|target| target.accepts(&root.path, &entry.path))))
+        || (!entry.stamp.directory
+            && (!catalog::accepts_project_file(root, &entry.path)
+                || !catalog::accepts_custom(root, &entry.path)))
         || !entry.path.starts_with(&root.path)
         || !regular_absolute(&entry.path)
     {
@@ -988,7 +1024,8 @@ fn clean_files(
     }
     // Tree roots stay pinned during all file operations. An individual file
     // will be reopened using its actual requested access then checked again.
-    let recycle = recycle_downloads && rule.action.is_download();
+    // Only a folder as a whole is moved by a single request, further above.
+    let recycle = rule.action != Action::Leftover && rule.action.recycles(recycle_downloads);
     let mut recycled = 0u64;
     let before = out.removed;
     let results: Vec<Result<bool, Explanation>> = if recycle {
@@ -1016,19 +1053,37 @@ fn clean_files(
         results.resize_with(entries.len(), || Err(CANCELLED));
         results
     } else {
-        remove::files(
-            &remove::Location {
-                rule,
-                pins: &pins,
-                cancel,
-                include_readonly_caches,
-            },
-            entries,
-            feedback.map(|ui| ui.progress),
-        )
-        .into_iter()
-        .map(|result| result.map(|()| false))
-        .collect()
+        let location = remove::Location {
+            rule,
+            pins: &pins,
+            cancel,
+            include_readonly_caches,
+        };
+        let progress = feedback.map(|ui| ui.progress);
+        // What tells a project's tool that its build is complete goes first,
+        // and the weights of a model. If any of it has to stay, so does the
+        // rest.
+        let first = if matches!(rule.group.as_str(), catalog::PROJECTS | catalog::MODELS) {
+            entries.partition_point(|entry| catalog::goes_first(rule, &entry.path))
+        } else {
+            0
+        };
+        let (first, rest) = entries.split_at(first);
+        let mut results = remove::files(&location, first, progress);
+        let stays = results.iter().find_map(|result| result.err());
+        results.extend(match stays {
+            Some(reason) => {
+                if let Some(progress) = progress {
+                    progress.advance(rest.len() as u64);
+                }
+                vec![Err(reason); rest.len()]
+            }
+            None => remove::files(&location, rest, progress),
+        });
+        results
+            .into_iter()
+            .map(|result| result.map(|()| false))
+            .collect()
     };
     // An empty sibling was never part of the byte/file selection. Only
     // prune a directory after this operation removed one of its children.
@@ -1055,7 +1110,11 @@ fn clean_files(
         out.messages.push(format!(
             "{}: {}",
             rule.display_label(),
-            t("{} file(s) moved to the Recycle Bin.").replacen("{}", &crate::Core::number(recycled.into()), 1)
+            t("{} file(s) moved to the Recycle Bin.").replacen(
+                "{}",
+                &crate::Core::number(recycled.into()),
+                1
+            )
         ));
     }
     let location = remove::Location {
@@ -1109,6 +1168,12 @@ fn clean_managed(rule: &Rule, out: &mut Outcome) -> io::Result<()> {
             out.messages.push(t(
                 "Opened Windows Storage settings to review the previous installation.",
             ));
+        }
+        Action::DockerCache => {
+            catalog::prune_docker_cache(rule)?;
+            out.system_actions += 1;
+            out.messages
+                .push(t("Docker completed its build cache cleanup."));
         }
         Action::Hibernate => {
             platform::set_hibernation(false)?;
@@ -1177,7 +1242,8 @@ fn clean_location(
         Review::System => {
             if let Err(e) = clean_managed(rule, out) {
                 out.skip_row(row, MANAGED);
-                out.messages.push(format!("{}: {}", rule.display_label(), diagnostic(&e)));
+                out.messages
+                    .push(format!("{}: {}", rule.display_label(), diagnostic(&e)));
             }
         }
         Review::Demo | Review::Bin { .. } => {}
@@ -1230,11 +1296,12 @@ pub fn clean_with_progress(
     progress: &Progress,
     include_readonly_caches: bool,
     confirm: fn(&str) -> bool,
+    projects: &catalog::ScanScope,
 ) -> Outcome {
     if items.is_empty() {
         return Outcome::default();
     }
-    let live = catalog::discover_scoped(cancel, false);
+    let live = catalog::discover_scoped(cancel, false, projects);
     let rules: LiveRules = live.iter().map(|r| (rule_key(r), r)).collect();
     clean_selection(
         items,
@@ -1660,6 +1727,7 @@ mod tests {
             default_selected: false,
             min_age_days: 0,
             min_bytes: 0,
+            reach: Default::default(),
         };
         let mut out = Outcome::default();
         for row in [
@@ -1698,7 +1766,15 @@ mod tests {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let mut out = Outcome::default();
-        clean_location(&stale, &HashMap::new(), false, &cancel, &mut out, None, false);
+        clean_location(
+            &stale,
+            &HashMap::new(),
+            false,
+            &cancel,
+            &mut out,
+            None,
+            false,
+        );
         assert_eq!(
             out.messages,
             [t("{} is no longer eligible. Run a fresh scan.").replacen("{}", key, 1)]
@@ -1753,6 +1829,7 @@ mod tests {
                 default_selected: true,
                 min_age_days: 0,
                 min_bytes: 0,
+                reach: Default::default(),
             }
         }
     }
@@ -1866,6 +1943,268 @@ mod tests {
         assert!(fixture.0.join("empty").is_dir());
         assert!(fixture.0.join("changed").is_dir());
         assert!(!fixture.0.join("selected").exists());
+    }
+
+    #[test]
+    fn rule_inventory_keeps_subfolders_recent_small_and_private_files() {
+        let fixture = Fixture::new();
+        let mut rule = fixture.rule();
+        rule.group = catalog::CUSTOM.into();
+        rule.label = "*.bak".into();
+        rule.min_age_days = 7;
+        rule.min_bytes = 2 << 20;
+        rule.default_selected = false;
+        fs::create_dir_all(rule.path.join("child")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        for name in [
+            "ok.bak",
+            "small.bak",
+            "child/old.bak",
+            "Bookmarks.bak",
+            "other.zip",
+            "fresh.bak",
+        ] {
+            let f = fs::File::create(rule.path.join(name)).unwrap();
+            f.set_len(if name == "small.bak" { 128 } else { 3 << 20 })
+                .unwrap();
+            if name != "fresh.bak" {
+                let old = SystemTime::now() - Duration::from_secs(86400 * 9);
+                let times = fs::FileTimes::new().set_modified(old);
+                #[cfg(windows)]
+                let times = {
+                    use std::os::windows::fs::FileTimesExt;
+                    times.set_created(old)
+                };
+                f.set_times(times).unwrap();
+            }
+        }
+        let row = inventory(rule.clone(), &stop, &mut HashSet::new(), None, false).unwrap();
+        assert_eq!((row.files, row.bytes), (1, 3 << 20));
+        let mut out = Outcome::default();
+        clean_files(&row, &rule, false, &stop, &mut out, None, false);
+        assert_eq!(out.removed, 1);
+        assert!(!rule.path.join("ok.bak").exists());
+        for name in [
+            "small.bak",
+            "child/old.bak",
+            "Bookmarks.bak",
+            "other.zip",
+            "fresh.bak",
+        ] {
+            assert!(rule.path.join(name).exists());
+        }
+    }
+
+    #[test]
+    fn a_persons_own_files_stay_if_they_cannot_go_to_the_recycle_bin() {
+        let fixture = Fixture::new();
+        let mut rule = project(&fixture, "*.zip", "Downloads");
+        rule.group = catalog::CUSTOM.into();
+        rule.action = Action::OwnFiles;
+        let stop = Arc::new(AtomicBool::new(false));
+        aged(&rule.path.join("old.zip"), 9);
+        aged(&rule.path.join("new.zip"), 1);
+        aged(&rule.path.join("old.iso"), 9);
+        let row = inventory(rule.clone(), &stop, &mut HashSet::new(), None, false).unwrap();
+        assert_eq!(row.files, 1);
+        let Review::Files { entries, .. } = row.review.as_ref() else {
+            unreachable!()
+        };
+        // Whatever is set in Settings, nothing deletes them for good.
+        let pins = CleanupPins::new(&rule.path).unwrap();
+        let location = remove::Location {
+            rule: &rule,
+            pins: &pins,
+            cancel: &stop,
+            include_readonly_caches: false,
+        };
+        assert_eq!(remove::files(&location, entries, None), [Err(GUARD)]);
+        drop(pins);
+        assert!(rule.path.join("old.zip").exists());
+        if !cfg!(windows) {
+            let mut out = Outcome::default();
+            clean_files(&row, &rule, false, &stop, &mut out, None, false);
+            assert_eq!((out.removed, out.skipped), (0, 1));
+            assert!(rule.path.join("old.zip").exists());
+        }
+        let moved = recycling::download(&rule, &entries[0], &stop, || Ok(()), |_| false);
+        assert_eq!(moved.unwrap(), Destination::Recycled);
+        rule.path = fixture.0.join("Other");
+        assert!(recycling::download(&rule, &entries[0], &stop, || Ok(()), |_| false).is_err());
+    }
+
+    /// A file that nobody has touched for this many days.
+    fn aged(path: &Path, days: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::File::create(path).unwrap();
+        file.set_len(50).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(days * 86400);
+        let times = fs::FileTimes::new().set_modified(old);
+        #[cfg(windows)]
+        let times = {
+            use std::os::windows::fs::FileTimesExt;
+            times.set_created(old)
+        };
+        file.set_times(times).unwrap();
+    }
+
+    fn project(fixture: &Fixture, label: &str, path: &str) -> Rule {
+        let mut rule = fixture.rule();
+        rule.group = catalog::PROJECTS.into();
+        rule.label = label.into();
+        rule.min_age_days = 7;
+        rule.default_selected = false;
+        rule.path = fixture.0.join(path);
+        rule
+    }
+
+    #[test]
+    fn a_build_goes_as_a_whole_and_only_once_nothing_in_it_is_new() {
+        let fixture = Fixture::new();
+        let rule = project(&fixture, "Rust — Example", "debug");
+        let stop = Arc::new(AtomicBool::new(false));
+        let mark = rule.path.join(".fingerprint/ssl-0123456789abcdef/lib-ssl");
+        let library = rule.path.join("build/ssl-0123456789abcdef/out/ssl.lib");
+        let part = rule.path.join("deps/libssl-0123456789abcdef.rlib");
+        let program = rule.path.join("example.exe");
+        for file in [&library, &part, &mark, &program] {
+            aged(file, 9);
+        }
+        let look = || inventory(rule.clone(), &stop, &mut HashSet::new(), None, true);
+        // Built again yesterday, but only in part.
+        let fresh = rule.path.join("deps/libapp-0123456789abcdef.rlib");
+        aged(&fresh, 1);
+        assert!(look().is_none());
+        aged(&fresh, 8);
+        let row = look().unwrap();
+        assert_eq!((row.files, row.bytes), (4, 200));
+        // Cargo would link a library that is gone if it kept its mark. When
+        // the mark changed since the scan, nothing goes.
+        aged(&mark, 8);
+        let mut out = Outcome::default();
+        clean_files(&row, &rule, false, &stop, &mut out, None, true);
+        assert_eq!((out.removed, out.skipped), (0, 4));
+        assert!(library.exists() && part.exists() && mark.exists());
+        let row = look().unwrap();
+        let mut out = Outcome::default();
+        clean_files(&row, &rule, false, &stop, &mut out, None, true);
+        assert_eq!((out.removed, out.bytes, out.skipped), (4, 200, 0));
+        // The finished program stays, and so does the folder.
+        assert_eq!(fs::read_dir(&rule.path).unwrap().count(), 1);
+        assert!(program.is_file());
+    }
+
+    #[test]
+    fn installed_packages_are_offered_only_if_all_of_them_can_go() {
+        let fixture = Fixture::new();
+        let rule = project(&fixture, "Node.js — Site", "node_modules");
+        let stop = Arc::new(AtomicBool::new(false));
+        let files = [
+            ".bin/demo.cmd",
+            ".package-lock.json",
+            "demo/index.js",
+            "demo/package.json",
+            "history/lib/.eslintrc",
+            "history/package.json",
+        ];
+        for file in files {
+            aged(&rule.path.join(file), 9);
+        }
+        let look = || inventory(rule.clone(), &stop, &mut HashSet::new(), None, true);
+        // A second name for a file, as pnpm and Bun make them.
+        let shared = rule.path.join("demo/shared.js");
+        aged(&fixture.0.join("store.js"), 9);
+        fs::hard_link(fixture.0.join("store.js"), &shared).unwrap();
+        assert!(look().is_none());
+        fs::remove_file(&shared).unwrap();
+        let mut permissions = fs::metadata(rule.path.join("demo/index.js"))
+            .unwrap()
+            .permissions();
+        let writable = permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(rule.path.join("demo/index.js"), permissions).unwrap();
+        assert!(look().is_none());
+        fs::set_permissions(rule.path.join("demo/index.js"), writable).unwrap();
+        let row = look().unwrap();
+        assert_eq!(row.files, 6);
+        let Review::Files { entries, .. } = row.review.as_ref() else {
+            unreachable!()
+        };
+        let first: Vec<_> = entries[..3]
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert!(first.iter().all(|n| matches!(*n, "package.json" | ".package-lock.json")));
+        let mut out = Outcome::default();
+        clean_files(&row, &rule, false, &stop, &mut out, None, true);
+        assert_eq!((out.removed, out.skipped), (6, 0));
+        assert_eq!(fs::read_dir(&rule.path).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_model_goes_with_its_list_and_what_others_need_stays() {
+        let fixture = Fixture::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let store = fixture.0.join("models");
+        // The catalogue has its paths as Windows writes them.
+        let file = |name: &str| platform::native(&store.join(name));
+        let weights = file("blobs/sha256-a");
+        let list = file("manifests/registry.ollama.ai/library/phi/4");
+        let shared = file("blobs/sha256-b");
+        for file in [&weights, &list, &shared] {
+            aged(file, 1);
+        }
+        let mut rule = project(&fixture, "Ollama — phi:4", "models");
+        rule.group = catalog::MODELS.into();
+        rule.min_age_days = 0;
+        rule.reach.files = vec![weights.clone(), list.clone()];
+        let look = || inventory(rule.clone(), &stop, &mut HashSet::new(), None, false).unwrap();
+        let row = look();
+        assert_eq!(row.files, 2);
+        // The weights are in use, or not what they were. The list stays too,
+        // so Ollama still has the whole model.
+        aged(&weights, 2);
+        let mut out = Outcome::default();
+        clean_files(&row, &rule, false, &stop, &mut out, None, false);
+        assert_eq!((out.removed, out.skipped), (0, 2));
+        assert!(weights.exists() && list.exists());
+        // Another model needs one of the files since the scan.
+        let row = look();
+        let mut live = rule.clone();
+        live.reach.files.truncate(1);
+        let mut out = Outcome::default();
+        clean_files(&row, &live, false, &stop, &mut out, None, false);
+        assert_eq!((out.removed, out.skipped), (1, 1));
+        aged(&weights, 1);
+        let mut out = Outcome::default();
+        clean_files(&look(), &rule, false, &stop, &mut out, None, false);
+        assert_eq!((out.removed, out.skipped), (2, 0));
+        assert!(shared.exists() && !store.join("manifests/registry.ollama.ai").exists());
+    }
+
+    #[test]
+    fn the_caches_of_a_python_project_go_and_its_folders_stay() {
+        let fixture = Fixture::new();
+        let rule = project(&fixture, "Python — Charts", "Charts");
+        let stop = Arc::new(AtomicBool::new(false));
+        for file in [
+            "main.py",
+            "pkg/__pycache__/chart.cpython-315.pyc",
+            "old/__pycache__/gone.cpython-314.pyc",
+            "pkg/data.pyc",
+            "venv/Lib/__pycache__/site.cpython-315.pyc",
+        ] {
+            aged(&rule.path.join(file), 9);
+        }
+        let row = inventory(rule.clone(), &stop, &mut HashSet::new(), None, false).unwrap();
+        assert_eq!(row.files, 2);
+        let mut out = Outcome::default();
+        clean_files(&row, &rule, false, &stop, &mut out, None, false);
+        assert_eq!((out.removed, out.skipped), (2, 0));
+        for kept in ["main.py", "pkg/data.pyc", "old", "venv/Lib/__pycache__"] {
+            assert!(rule.path.join(kept).exists(), "{kept}");
+        }
+        assert!(!rule.path.join("old/__pycache__").exists());
     }
 
     #[test]
@@ -2114,6 +2453,7 @@ mod tests {
             detail: String::new(),
             min_age_days: 90,
             min_bytes: 50 << 20,
+            reach: Default::default(),
             default_selected: false,
         }
     }
@@ -2604,6 +2944,7 @@ mod tests {
             default_selected: false,
             min_age_days: age,
             min_bytes: 0,
+            reach: Default::default(),
         }
     }
 

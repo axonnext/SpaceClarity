@@ -64,17 +64,22 @@ component ProgressEntry inherits Rectangle {
 }
 
 export component ProgressPage inherits Rectangle {
-    // In the larger size, the six rows of a scan need all of 583px.
-    private property <bool> compact: root.height < (ProgressData.cleaning ? 500px : 583px);
-    private property <length> row-size: root.compact ? 29px : 35px;
-    private property <length> ring-size: root.compact ? 72px : 106px;
+    // Allow for eight rows before the scan worker publishes its first update.
+    // The regular header, footer, card padding and margin use 373px in all.
+    private property <float> scan-lines: ceil(ProgressData.rows.length / 2);
+    private property <bool> compact: root.height < (ProgressData.cleaning ? 500px : 373px + 35px * max(8, root.scan-lines));
+    private property <length> ring-size: root.compact ? 62px : 106px;
     private property <length> heading-height: root.compact ? 42px : 56px;
     private property <length> summary-height: ProgressData.amount != "" ? 30px : 0px;
     private property <length> top-height: root.ring-size + root.heading-height + root.summary-height + (root.compact ? 38px : 50px);
     private property <length> footer-height: root.compact ? 79px : 101px;
-    private property <length> list-height: ProgressData.rows.length == 0 ? 0px :
-        min(22px + ceil(ProgressData.rows.length / 2) * root.row-size,
-            max(65px, root.height - root.top-height - root.footer-height - 8px));
+    // At 880 × 620 with a notice, there are 176px for the eight rows.
+    // Reduce the space between them without shrinking the labels or tick marks.
+    private property <length> list-room: max(65px, root.height - root.top-height - root.footer-height - 8px);
+    private property <length> row-size: !root.compact ? 35px :
+        root.list-room >= 22px + root.scan-lines * 29px ? 29px : min(25px, max(20px, (root.list-room - 23px) / max(1, root.scan-lines)));
+    private property <length> list-height: root.scan-lines == 0 ? 0px :
+        min(22px + root.scan-lines * root.row-size, root.list-room);
     private property <length> details-height: ProgressData.cleaning ? 55px : root.list-height;
 
     Rectangle {
@@ -118,7 +123,7 @@ export component ProgressPage inherits Rectangle {
                 x: 10px; y: 11px; width: parent.width - 20px; height: parent.height - 22px;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
-                content-height: ceil(ProgressData.rows.length / 2) * root.row-size;
+                content-height: root.scan-lines * root.row-size;
                 for item[i] in ProgressData.rows : ProgressEntry {
                     width: (panel.visible-width - (panel.content-height > panel.visible-height ? 30px : 16px)) / 2;
                     x: mod(i, 2) * (self.width + 16px);

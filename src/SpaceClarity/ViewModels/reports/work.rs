@@ -6,8 +6,7 @@ use std::io;
 use std::thread::{Builder, JoinHandle};
 
 pub(super) enum Output {
-    Open(Opened, PathBuf),
-    Compare(Report, PathBuf, Vec<storage::Change>),
+    Open(Box<Opened>, PathBuf),
     Saved(PathBuf),
     #[cfg(windows)]
     Exported(storage::ReportWrite),
@@ -82,7 +81,6 @@ fn batch_results_keep_failure_reasons_and_only_close_deleted_paths() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
     Open,
-    Compare,
     Text,
     #[cfg(windows)]
     Export,
@@ -92,13 +90,12 @@ pub(super) enum Request {
 
 impl Request {
     fn writing(self) -> bool {
-        !matches!(self, Self::Open | Self::Compare)
+        !matches!(self, Self::Open)
     }
 
     fn failure(self) -> &'static str {
         match self {
             Self::Open => "Could not open document",
-            Self::Compare => "Could not open scan report",
             Self::Text => "Could not save text document.",
             #[cfg(windows)]
             Self::Export => "Could not save scan report.",
@@ -109,7 +106,7 @@ impl Request {
 
     fn activity(self) -> &'static str {
         match self {
-            Self::Open | Self::Compare => "Loading…",
+            Self::Open => "Loading…",
             #[cfg(windows)]
             Self::Remove => "Delete report",
             _ => "Saving report…",
@@ -265,20 +262,12 @@ impl ReportState {
             return;
         }
         match result {
-            Ok(Ok(Output::Open(Opened::Scan(report), path))) => {
-                self.load(w, report, path.display().to_string());
-            }
-            Ok(Ok(Output::Open(Opened::Other(doc), path))) => {
-                self.load_document(w, doc, path.display().to_string());
-            }
-            Ok(Ok(Output::Compare(report, path, changes))) => {
-                self.baseline = Some((report, path));
-                self.changes = Arc::new(changes);
-                self.tab = Tab::Changes;
-                data.set_document_view(false);
-                data.set_plain_view(false);
-                data.set_query(Default::default());
-                self.present(w);
+            Ok(Ok(Output::Open(opened, path))) => {
+                let path = path.display().to_string();
+                match *opened {
+                    Opened::Scan(report) => self.load(w, report, path),
+                    Opened::Other(doc) => self.load_document(w, doc, path),
+                }
             }
             Ok(Ok(Output::Saved(path))) => {
                 super::super::report_saved(w, &path);
@@ -299,12 +288,6 @@ impl ReportState {
                     if let Some(map) = self.map.upgrade() {
                         map.borrow_mut().close_saved(w);
                     }
-                } else if self
-                    .baseline
-                    .as_ref()
-                    .is_some_and(|(_, p)| outcome.deleted.contains(p))
-                {
-                    self.clear_baseline(w);
                 }
                 w.set_notice(outcome.notice().into());
                 self.list_saved(w);
@@ -333,18 +316,12 @@ impl ReportState {
         self.work.query_id = self.work.query_id.wrapping_add(1);
         let count = match self.tab {
             Tab::Candidates => report.findings.len(),
-            Tab::Changes => self.changes.len(),
             Tab::Folders => report.space_map.as_ref().map_or(0, |m| m.folders.len()),
             Tab::Largest => report.space_map.as_ref().map_or(0, |m| m.largest.len()),
         };
         if count <= 4096 {
             data.set_filtering(false);
-            data.set_rows(table::rows(
-                report.clone(),
-                self.changes.clone(),
-                self.tab,
-                &query,
-            ));
+            data.set_rows(table::rows(report.clone(), self.tab, &query));
             return;
         }
         data.set_rows(Default::default());
@@ -355,12 +332,11 @@ impl ReportState {
             return;
         }
         let report = report.clone();
-        let changes = self.changes.clone();
         let tab = self.tab;
         let query = query.to_string();
         match Builder::new()
             .name("report-filter".into())
-            .spawn(move || table::ordered(&report, &changes, tab, &query))
+            .spawn(move || table::ordered(&report, tab, &query))
         {
             Ok(worker) => self.work.filtering = Some((self.work.query_id, worker)),
             Err(_) => {
@@ -391,12 +367,7 @@ impl ReportState {
             }
             data.set_filtering(false);
             if let (Ok(indices), Some(report)) = (result, self.report.as_ref()) {
-                data.set_rows(table::model(
-                    report.clone(),
-                    self.changes.clone(),
-                    self.tab,
-                    indices,
-                ));
+                data.set_rows(table::model(report.clone(), self.tab, indices));
             } else {
                 data.set_empty_message(t("Could not open scan report").into());
             }

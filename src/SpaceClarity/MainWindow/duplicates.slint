@@ -48,6 +48,8 @@ export global DuplicateData {
     callback toggle(int, int);
     callback extras();
     callback clear();
+    /// Why Windows makes no symbolic links, if it doesn't.
+    in-out property <string> refused;
     callback review-selection();
     callback accept();
     callback dismiss();
@@ -118,6 +120,11 @@ component Options inherits Card {
                 model: DuplicateData.actions;
                 current-index <=> DuplicateData.action;
                 selected(_) => { DuplicateData.act(self.current-index); }
+            }
+            if DuplicateData.action == 2 : Text {
+                text: DuplicateData.refused != "" ? DuplicateData.refused
+                    : Ui.tr("Links can cross drives. Moving the target or disconnecting its drive breaks the link. Editing a link changes the target.");
+                color: DuplicateData.refused != "" ? Ui.amber : Ui.muted; font-size: 12px; wrap: word-wrap;
             }
             if DuplicateData.action == 1 : Text {
                 text: Ui.tr("All the names then lead to one file, which takes up space once. Changing it under one name changes it under all of them.");
@@ -264,7 +271,8 @@ export component DuplicatesPage inherits Rectangle {
 }
 
 export component DuplicatesConfirm inherits FocusScope {
-    private property <bool> links: DuplicateData.action == 1;
+    private property <bool> links: DuplicateData.action != 0;
+    private property <bool> symbolic: DuplicateData.action == 2;
     init => { cancel.focus(); }
     key-pressed(event) => {
         if event.text == Key.Escape { DuplicateData.dismiss(); return accept; }
@@ -278,7 +286,8 @@ export component DuplicatesConfirm inherits FocusScope {
         TouchArea {}
         FittedText {
             x: 24px; width: parent.width - 48px; y: 18px; height: 34px;
-            text: root.links ? Ui.tr("Replace these copies with hard links?")
+            text: root.symbolic ? Ui.tr("Replace these copies with symbolic links?")
+                : root.links ? Ui.tr("Replace these copies with hard links?")
                 : DuplicateData.demo ? Ui.tr("Simulate this cleanup?") : Ui.tr("Move these copies to the Recycle Bin?");
             font-size: 24px; font-weight: 700;
         }
@@ -291,15 +300,16 @@ export component DuplicatesConfirm inherits FocusScope {
             x: 24px; y: 88px; width: parent.width - 48px; height: parent.height - 234px;
             horizontal-scrollbar-policy: always-off;
             for row in DuplicateData.review : Rectangle {
-                width: items.visible-width - (items.content-height > items.visible-height ? 14px : 0px); height: 50px;
+                width: items.visible-width - (items.content-height > items.visible-height ? 14px : 0px); height: root.symbolic ? max(54px, 32px + where-to.preferred-height) : 50px;
                 accessible-role: list-item;
                 accessible-label: row.title + "   " + row.detail + "   " + row.amount;
                 LabelText {
                     x: 0px; y: 4px; width: parent.width - 110px; height: 22px;
                     text: row.title; font-weight: 600;
                 }
-                LabelText {
-                    x: 0px; y: 26px; width: parent.width - 8px; height: 18px;
+                where-to := Text {
+                    x: 0px; y: 26px; width: parent.width - 8px; height: root.symbolic ? self.preferred-height : 18px;
+                    wrap: root.symbolic ? char-wrap : no-wrap; overflow: elide;
                     text: row.detail; font-size: 12px; color: Ui.muted;
                 }
                 LabelText {
@@ -312,6 +322,7 @@ export component DuplicatesConfirm inherits FocusScope {
         Text {
             x: 24px; width: parent.width - 48px; y: parent.height - 136px; height: 60px;
             text: DuplicateData.demo ? Ui.tr("This demo leaves your files untouched.")
+                : root.symbolic ? Ui.tr("Links can cross drives. Moving the target or disconnecting its drive breaks the link. Editing a link changes the target.")
                 : root.links ? Ui.tr("SpaceClarity compares the files again, byte for byte, before it replaces a copy. Afterwards, changing the file under one name changes it under all of them.")
                 : Ui.tr("One copy of each file stays where it is. SpaceClarity compares the files again, byte for byte, before it moves a copy. The space is freed when you empty the Recycle Bin.");
             wrap: word-wrap; vertical-alignment: center; color: Ui.muted; font-size: 13px;

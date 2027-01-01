@@ -8,17 +8,23 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0},
+    Foundation::{
+        CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
+    },
     Globalization::GetCurrencyFormatEx,
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
+    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, SYNCHRONIZE},
     System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW, GetTickCount},
         Threading::{
             GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, GetProcessTimes,
-            GetSystemTimes, INFINITE, OpenProcessToken, SetThreadPriority,
-            THREAD_MODE_BACKGROUND_BEGIN, WaitForSingleObject,
+            GetSystemTimes, INFINITE, MUTEX_MODIFY_STATE, OpenMutexW, OpenProcessToken,
+            ReleaseMutex, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, WaitForSingleObject,
         },
     },
     UI::{
@@ -172,11 +178,16 @@ pub fn recycle_bin_totals() -> io::Result<(u64, u64)> {
     Ok((info.i64Size as u64, info.i64NumItems as u64))
 }
 
+pub(crate) mod about;
 mod bin_view;
 pub(crate) mod cloaking;
 mod desktop;
+pub(crate) mod explorer;
 mod installer;
 mod recycle;
+pub(crate) mod registry;
+pub(crate) mod services;
+pub(crate) mod tasks;
 mod updates;
 pub use bin_view::{bin_items, delete_bin_items};
 pub use installer::Installer;
@@ -330,6 +341,11 @@ fn shell(verb: &str, target: &OsStr, args: Option<&OsStr>, wait: bool) -> io::Re
 }
 
 fn open_with_shell(target: &OsStr) -> io::Result<()> {
+    start_with_shell(target, "")
+}
+
+/// Open something as the signed-in user, also from an administrator window.
+fn start_with_shell(target: &OsStr, args: &str) -> io::Result<()> {
     let encoded = checked_wide(target)?;
     if encoded.contains(&u16::from(b'"')) {
         return Err(io::Error::new(
@@ -337,10 +353,13 @@ fn open_with_shell(target: &OsStr) -> io::Result<()> {
             "Quote in shell target",
         ));
     }
+    let args = OsStr::new(args);
     if elevation()? {
-        desktop::open(&encoded[..encoded.len() - 1])
+        let args = checked_wide(args)?;
+        desktop::open(&encoded[..encoded.len() - 1], &args[..args.len() - 1])
     } else {
-        shell("open", target, None, false)
+        // Windows may need COM for this, and not every worker has it.
+        desktop::with_com(|| shell("open", target, (!args.is_empty()).then_some(args), false))
     }
 }
 
@@ -362,6 +381,75 @@ pub fn open_licence() -> io::Result<()> {
 pub fn open_help() -> io::Result<()> {
     let guide = std::env::current_exe()?.with_file_name("SpaceClarity-Help.html");
     open_with_shell(guide.as_os_str())
+}
+
+/// Start an app's own uninstaller the way Windows Settings does. It asks for
+/// administrator rights itself if it needs them, so it never gets those of
+/// an administrator window.
+pub(crate) fn start_uninstaller(program: &Path, args: &str) -> io::Result<()> {
+    start_with_shell(ordinary_local_path(program)?.as_os_str(), args)
+}
+
+/// The list of apps in Windows Settings, or its page for an app from the
+/// Microsoft Store.
+pub(crate) fn installed_apps(family: Option<&str>) -> io::Result<()> {
+    let page = family.map(|name| format!("ms-settings:appsfeatures-app?{name}"));
+    let list = "ms-settings:appsfeatures";
+    open_with_shell(OsStr::new(page.as_deref().unwrap_or(list)))
+}
+
+/// Every program that runs now.
+pub(crate) fn running() -> io::Result<Vec<super::Running>> {
+    // SAFETY: the snapshot is owned here, and each entry has its size set.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = Handle(snapshot);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = Vec::new();
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while more != 0 {
+        let name = entry.szExeFile.split(|&unit| unit == 0).next();
+        found.push(super::Running {
+            id: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            name: String::from_utf16_lossy(name.unwrap_or_default()),
+        });
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+    Ok(found)
+}
+
+/// Whether Windows Installer is at work. It does one app at a time, and turns
+/// away an uninstaller that comes in between.
+pub(crate) fn installer_at_work() -> bool {
+    let name = wide(r"Global\_MSIExecute");
+    // SAFETY: a name that ends with a NUL, and a handle that is closed here.
+    let lock = unsafe { OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr()) };
+    if lock.is_null() {
+        return false;
+    }
+    let lock = Handle(lock);
+    match unsafe { WaitForSingleObject(lock.0, 0) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+            unsafe { ReleaseMutex(lock.0) };
+            false
+        }
+        _ => true,
+    }
+}
+
+/// Whether the person said no when Windows asked for an administrator.
+pub(crate) fn declined(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32)
+}
+
+pub(crate) fn system_folder() -> io::Result<PathBuf> {
+    win_dir(true)
 }
 
 pub fn windows_storage() -> io::Result<()> {
@@ -462,9 +550,35 @@ pub fn startup_elevation(
     }
 }
 
-pub fn restart_as_admin() -> io::Result<()> {
+/// Make a symbolic link to a file. Windows leaves that to administrators,
+/// unless Developer Mode is on. An administrator's window works with the
+/// account's own access, so only this one step uses the window's.
+pub(crate) fn symbolic_link(target: &Path, link: &Path) -> io::Result<()> {
+    let make = || std::os::windows::fs::symlink_file(target, link);
+    match make() {
+        Err(error) if super::links_refused(&error) => crate::Core::catalog::with_own_access(make)?,
+        result => result,
+    }
+}
+
+/// Whether Windows lets this copy of SpaceClarity make symbolic links.
+pub(crate) fn symbolic_links() -> bool {
+    if elevation().unwrap_or(false) {
+        return true;
+    }
+    // Only an attempt can tell. The link leads nowhere and is gone at once.
+    let link = env::temp_dir().join(format!("~SpaceClarity-{:x}.link", std::process::id()));
+    let _ = std::fs::remove_file(&link);
+    let made = std::os::windows::fs::symlink_file("SpaceClarity", &link);
+    let _ = std::fs::remove_file(&link);
+    !made.is_err_and(|error| super::links_refused(&error))
+}
+
+/// `startup_items` opens the page with what starts with Windows.
+pub fn restart_as_admin(startup_items: bool) -> io::Result<()> {
     elevation()?;
-    shell("runas", env::current_exe()?.as_os_str(), None, false)
+    let args = startup_items.then_some(OsStr::new(crate::STARTUP_ITEMS));
+    shell("runas", env::current_exe()?.as_os_str(), args, false)
 }
 
 pub fn idle_seconds() -> u64 {
@@ -603,6 +717,39 @@ mod tests {
                 "{component}"
             );
         }
+    }
+
+    #[test]
+    fn this_program_is_among_those_that_run() {
+        let own = env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy();
+        let all = running().unwrap();
+        let mut found = all.iter().filter(|other| other.id == std::process::id());
+        assert!(found.next().unwrap().name.eq_ignore_ascii_case(&own));
+        assert!(found.next().is_none());
+    }
+
+    #[test]
+    fn windows_installer_is_at_work_while_it_holds_its_lock() {
+        use std::sync::mpsc::channel;
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let (held, wait) = channel();
+        let (done, stay) = channel::<()>();
+        let installer = std::thread::spawn(move || {
+            let name = wide(r"Global\_MSIExecute");
+            // SAFETY: a name that ends with a NUL, and a handle of this thread.
+            let lock = Handle(unsafe { CreateMutexW(null(), 0, name.as_ptr()) });
+            assert!(!lock.0.is_null());
+            unsafe { WaitForSingleObject(lock.0, INFINITE) };
+            held.send(()).unwrap();
+            stay.recv().unwrap();
+            unsafe { ReleaseMutex(lock.0) };
+        });
+        wait.recv().unwrap();
+        assert!(installer_at_work());
+        done.send(()).unwrap();
+        installer.join().unwrap();
+        assert!(!installer_at_work());
     }
 
     #[test]

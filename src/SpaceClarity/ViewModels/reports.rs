@@ -14,7 +14,7 @@ use std::{
 };
 
 pub(super) mod reader;
-mod table;
+pub(super) mod table;
 mod work;
 use work::{Output, Request};
 
@@ -24,7 +24,6 @@ enum Tab {
     Candidates,
     Folders,
     Largest,
-    Changes,
 }
 
 impl Tab {
@@ -36,12 +35,11 @@ impl Tab {
         }
     }
 
-    fn select(index: i32, report: &Report, has_baseline: bool) -> Option<Self> {
+    fn select(index: i32, report: &Report) -> Option<Self> {
         match index {
             0 if document::has_cleanup(report) => Some(Self::Candidates),
             1 if report.space_map.is_some() => Some(Self::Folders),
             2 if report.space_map.is_some() => Some(Self::Largest),
-            3 if has_baseline => Some(Self::Changes),
             _ => None,
         }
     }
@@ -51,7 +49,6 @@ impl Tab {
             Self::Candidates => "No cleanup candidates were recorded.",
             Self::Folders => "No folder totals were recorded.",
             Self::Largest => "No large files were recorded.",
-            Self::Changes => "No changes recorded.",
         }
     }
 }
@@ -64,10 +61,9 @@ pub(super) struct ReportState {
     other: Option<Arc<Document>>,
     path: String,
     history: Vec<storage::SavedReport>,
+    receipts: Vec<storage::receipts::Record>,
     work: work::Work,
     tab: Tab,
-    baseline: Option<(Report, PathBuf)>,
-    changes: Arc<Vec<storage::Change>>,
 }
 
 impl ReportState {
@@ -75,7 +71,19 @@ impl ReportState {
         Self {
             demo,
             map: Rc::downgrade(map),
+            receipts: if demo {
+                storage::receipts::Record::demo()
+            } else {
+                Vec::new()
+            },
             ..Default::default()
+        }
+    }
+
+    pub(super) fn record_demo(&mut self, result: &crate::Core::engine::Outcome) {
+        let record = storage::receipts::Record::new(result, false);
+        if !record.nothing() {
+            self.receipts.insert(0, record);
         }
     }
 
@@ -95,7 +103,7 @@ impl ReportState {
 
     fn replace(&mut self, w: &MainWindow, path: String) {
         // A successful replacement ends the previous viewing session. Never
-        // leave its map, selected path or baseline attached to another report.
+        // leave its map or selected path attached to another report.
         if self.report.is_some() || self.other.is_some() {
             self.close(w);
             if let Some(map) = self.map.upgrade() {
@@ -118,28 +126,19 @@ impl ReportState {
 
     pub(super) fn load(&mut self, w: &MainWindow, report: Report, path: String) {
         self.replace(w, path);
+        self.tab = Tab::initial(&report);
         self.report = Some(Arc::new(report));
-        self.clear_baseline(w);
+        w.global::<ReportsData>().set_query(SharedString::default());
+        self.present(w);
     }
 
-    pub(super) fn open_file(&mut self, w: &MainWindow, path: PathBuf, baseline: bool) {
+    pub(super) fn open_file(&mut self, w: &MainWindow, path: PathBuf) {
         if !w.global::<ReportsData>().get_dialogs() {
             return;
         }
-        if baseline {
-            let Some(current) = self.report.clone() else {
-                return;
-            };
-            self.start(w, Request::Compare, move || {
-                let base = storage::read_report(&path)?;
-                let changes = storage::compare(&base, &current);
-                Ok(Output::Compare(base, path, changes))
-            });
-        } else {
-            self.start(w, Request::Open, move || {
-                document::read(&path).map(|opened| Output::Open(opened, path))
-            });
-        }
+        self.start(w, Request::Open, move || {
+            document::read(&path).map(|opened| Output::Open(Box::new(opened), path))
+        });
     }
 
     /// End the viewing session without affecting saved files, cleanup or the
@@ -149,8 +148,6 @@ impl ReportState {
         self.report = None;
         self.other = None;
         self.path.clear();
-        self.baseline = None;
-        self.changes = Arc::default();
         self.tab = Tab::default();
         let data = w.global::<ReportsData>();
         data.set_loaded(false);
@@ -184,21 +181,12 @@ impl ReportState {
         data.set_map_info(Default::default());
         data.set_map_caption(Default::default());
         data.set_map_counts(Default::default());
-        data.set_baseline(Default::default());
-        data.set_compatible(false);
         data.set_empty_message(Default::default());
-    }
-
-    fn clear_baseline(&mut self, w: &MainWindow) {
-        self.baseline = None;
-        self.tab = self.report.as_deref().map(Tab::initial).unwrap_or_default();
-        self.changes = Arc::default();
-        w.global::<ReportsData>().set_query(SharedString::default());
-        self.present(w);
     }
 
     fn present(&mut self, w: &MainWindow) {
         let data = w.global::<ReportsData>();
+        data.set_view_cleanups(false);
         data.set_show_history(false);
         data.set_removal_index(-1);
         data.set_confirm_marked(false);
@@ -303,55 +291,21 @@ impl ReportState {
             summary.push(map.report_summary());
         }
         data.set_document_summary(summary.join("     ·     ").into());
-        let baseline = self.baseline.as_ref().map(|(base, path)| {
-            let title = match partial_comparison(base, report) {
-                Some(notice) => format!("{}  ·  {}", t(notice), t("Baseline")),
-                None => t("Baseline"),
-            };
-            format!(
-                "{}  ·  {}  ·  {}",
-                title,
-                leaf_name(path),
-                base.display_date()
-            )
-        });
-        data.set_baseline(baseline.unwrap_or_default().into());
-        data.set_compatible(
-            self.baseline
-                .as_ref()
-                .is_none_or(|(b, _)| comparable(b, report)),
-        );
-        data.set_document_rows(reader::scan(
-            report.clone(),
-            self.changes.clone(),
-            &data.get_baseline(),
-            data.get_compatible(),
-        ));
+        data.set_document_rows(reader::scan(report.clone()));
         show_page(w, data.get_text_page());
         self.show_rows(w);
     }
 
     fn show_rows(&mut self, w: &MainWindow) {
-        let Some(current) = &self.report else { return };
+        if self.report.is_none() {
+            return;
+        }
         let data = w.global::<ReportsData>();
         data.set_current_tab(self.tab as i32);
         data.set_show_details(false);
         let query = data.get_query();
-        let truncated_comparison = self.baseline.as_ref().is_some_and(|(base, _)| {
-            matches!((&base.space_map, &current.space_map), (Some(a), Some(b)) if a.truncated || b.truncated)
-        });
-        let partial = self
-            .baseline
-            .as_ref()
-            .and_then(|(base, _)| partial_comparison(base, current));
-        let empty = if self.tab == Tab::Changes && truncated_comparison {
-            "Some folder details were omitted from the original scan."
-        } else if self.tab == Tab::Changes && !data.get_compatible() {
-            "The selected scans cannot be compared."
-        } else if !query.trim().is_empty() {
+        let empty = if !query.trim().is_empty() {
             "No matching rows."
-        } else if let Some(notice) = partial.filter(|_| self.tab == Tab::Changes) {
-            notice
         } else {
             self.tab.empty_message()
         };
@@ -440,6 +394,36 @@ fn marking(data: &ReportsData, history: &[storage::SavedReport]) -> bool {
         && data.get_marked().row_count() == history.len()
 }
 
+/// One past cleanup, in two lines.
+fn cleanup_line(record: &storage::receipts::Record) -> SharedString {
+    let method = match record.kind {
+        1 => "Compression",
+        2 => "Duplicates",
+        3 => "Decompression",
+        _ if record.command_line => "Command line",
+        _ => "Cleanup",
+    };
+    let counts = [
+        ("Files", record.deleted),
+        ("Moved to the Recycle Bin", record.recycled),
+        ("Skipped", record.skipped),
+        (
+            "Other actions",
+            record.actions.saturating_add(record.handoffs),
+        ),
+    ]
+    .map(|(label, count)| format!("{} {}", t(label), number(count.into())));
+    format!(
+        "{}    ·    {}    ·    {} {}\n{}",
+        storage::local_date(record.time),
+        t(method),
+        t("Space freed"),
+        crate::Core::format_bytes(record.freed),
+        counts.join("     ·     ")
+    )
+    .into()
+}
+
 fn saved_label(entry: &storage::SavedReport) -> SharedString {
     let name = crate::Core::spacemap::safe_display(&leaf_name(&entry.path));
     format!("{}  ·  {name}", crate::Core::format_bytes(entry.bytes)).into()
@@ -448,6 +432,29 @@ fn saved_label(entry: &storage::SavedReport) -> SharedString {
 pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
     let data = w.global::<ReportsData>();
     let weak = w.as_weak();
+    let receipts = state.clone();
+    let owner = w.as_weak();
+    data.on_show_cleanups(move || {
+        let Some(w) = owner.upgrade() else { return };
+        let data = w.global::<ReportsData>();
+        if data.get_standalone() || data.get_working() {
+            return;
+        }
+        let source = receipts.borrow();
+        let records = if source.demo {
+            Ok(source.receipts.clone())
+        } else {
+            storage::receipts::list()
+        };
+        match records {
+            Ok(records) => {
+                let lines: Vec<_> = records.iter().map(cleanup_line).collect();
+                data.set_cleanups(ModelRc::new(VecModel::from(lines)));
+                data.set_view_cleanups(true);
+            }
+            Err(e) => w.set_notice(crate::Core::localise::diagnostic(e).into()),
+        }
+    });
     let viewer = state.clone();
     data.on_turn_page(move |page| {
         let Some(w) = weak.upgrade() else { return };
@@ -474,7 +481,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
         let Some(report) = viewer.report.as_deref() else {
             return;
         };
-        let Some(selected) = Tab::select(tab, report, viewer.baseline.is_some()) else {
+        let Some(selected) = Tab::select(tab, report) else {
             return;
         };
         data.set_document_view(false);
@@ -491,15 +498,6 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
         let Some(w) = weak.upgrade() else { return };
         w.global::<ReportsData>().set_query(query);
         viewer.borrow_mut().show_rows(&w);
-    });
-    let weak = w.as_weak();
-    let viewer = state.clone();
-    data.on_clear_baseline(move || {
-        let Some(w) = weak.upgrade() else { return };
-        let mut viewer = viewer.borrow_mut();
-        if !w.global::<ReportsData>().get_working() {
-            viewer.clear_baseline(&w);
-        }
     });
     let weak = w.as_weak();
     let viewer = state.clone();
@@ -545,7 +543,7 @@ pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
         let Some(w) = weak.upgrade() else { return };
         let mut viewer = viewer.borrow_mut();
         if let Some(entry) = viewer.history.get(index as usize).cloned() {
-            viewer.open_file(&w, entry.path, false);
+            viewer.open_file(&w, entry.path);
         }
     });
     let weak = w.as_weak();
@@ -583,23 +581,19 @@ fn bind_dialogs(w: &MainWindow, state: Rc<RefCell<ReportState>>) {
     let data = w.global::<ReportsData>();
     let weak = w.as_weak();
     let viewer = state.clone();
-    data.on_pick(move |baseline| {
+    data.on_pick(move || {
         let Some(w) = weak.upgrade() else { return };
         if !w.global::<ReportsData>().get_dialogs() {
             return;
         }
         let mut picker = rfd::FileDialog::new()
-            .set_title(t(if baseline {
-                "Choose baseline"
-            } else {
-                "Open report"
-            }))
+            .set_title(t("Open report"))
             .add_filter(t("Reports"), &["axn2"]);
         if let Ok(dir) = storage::in_user_scope(storage::app_dir) {
             picker = picker.set_directory(dir);
         }
         if let Some(file) = picker.pick_file() {
-            viewer.borrow_mut().open_file(&w, file, baseline);
+            viewer.borrow_mut().open_file(&w, file);
         }
     });
     let weak = w.as_weak();
@@ -671,31 +665,6 @@ fn leaf_name(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
-}
-/// What to say about a comparison of two comparable maps that could not read
-/// everything. `None` if both maps are complete or they can't be compared.
-fn partial_comparison(a: &Report, b: &Report) -> Option<&'static str> {
-    let (Some(x), Some(y)) = (&a.space_map, &b.space_map) else {
-        return None;
-    };
-    if !storage::comparable_maps(x, y) {
-        return None;
-    }
-    match storage::comparison_uncertainty(x, y) {
-        storage::Uncertainty::None => None,
-        storage::Uncertainty::Excluded => Some("Partial data. Uncertain paths are excluded."),
-        storage::Uncertainty::Unlocated => Some(
-            "Partial data. A report from an earlier version does not record which folders could not be read. Some changes may come from those folders.",
-        ),
-    }
-}
-
-fn comparable(a: &Report, b: &Report) -> bool {
-    match (&a.space_map, &b.space_map) {
-        (Some(x), Some(y)) => storage::comparable_maps(x, y),
-        (None, None) => true,
-        _ => !a.findings.is_empty() && !b.findings.is_empty(),
-    }
 }
 
 fn map_caption(map: &SpaceMap) -> String {
@@ -796,10 +765,9 @@ mod tests {
         ] {
             assert_eq!(Tab::initial(report), initial);
             let available = (0..=3)
-                .filter_map(|index| Tab::select(index, report, false))
+                .filter_map(|index| Tab::select(index, report))
                 .collect::<Vec<_>>();
             assert_eq!(available, tabs);
-            assert_eq!(Tab::select(3, report, true), Some(Tab::Changes));
         }
     }
 
@@ -824,12 +792,7 @@ mod tests {
         item.label = label.into();
         item.group = category.into();
         item.path = path.into();
-        let model = table::rows(
-            Arc::new(report),
-            Arc::default(),
-            Tab::Candidates,
-            "unknown.png",
-        );
+        let model = table::rows(Arc::new(report), Tab::Candidates, "unknown.png");
         let row = model.row_data(0).unwrap();
         assert_eq!(row.label.as_str(), label);
         assert_eq!(row.category.as_str(), category);
@@ -853,7 +816,7 @@ mod tests {
         ]) {
             (item.group, item.label, item.path) = (group.into(), label.into(), path.into());
         }
-        let model = table::rows(Arc::new(report), Arc::default(), Tab::Candidates, "");
+        let model = table::rows(Arc::new(report), Tab::Candidates, "");
         let rows: Vec<_> = (0..model.row_count())
             .map(|i| model.row_data(i).unwrap())
             .collect();
@@ -904,7 +867,7 @@ mod tests {
             map_counts(map),
             format!("{}  2  ·  {}  2", t("Folders"), t("Files"))
         );
-        let folders = table::rows(report.clone(), Arc::default(), Tab::Folders, "");
+        let folders = table::rows(report.clone(), Tab::Folders, "");
         assert_eq!(folders.row_count(), 2);
         let top = folders.row_data(0).unwrap();
         assert_eq!(top.label.as_str(), "Measured");
@@ -913,11 +876,11 @@ mod tests {
         let child = folders.row_data(1).unwrap();
         assert_eq!(child.files.as_str(), "1");
         assert_eq!(child.size.as_str(), crate::Core::format_bytes(8192));
-        let files = table::rows(report.clone(), Arc::default(), Tab::Largest, "");
+        let files = table::rows(report.clone(), Tab::Largest, "");
         assert_eq!(files.row_count(), 2);
         assert_eq!(files.row_data(0).unwrap().label.as_str(), "large.bin");
         assert_eq!(files.row_data(1).unwrap().label.as_str(), "small.bin");
-        let doc = reader::scan(report, Arc::default(), "", true);
+        let doc = reader::scan(report);
         let (plain, _, _) = reader::plain_page(&doc, 0);
         assert!(plain.contains("large.bin") && plain.contains("small.bin"));
         assert!(plain.contains(&crate::Core::format_bytes(8229)));
@@ -926,7 +889,7 @@ mod tests {
     #[test]
     fn sample_models_keep_paths_when_switching_and_filtering_tabs() {
         let report = Arc::new(storage::sample_report().unwrap());
-        let model = |tab, query| table::rows(report.clone(), Arc::default(), tab, query);
+        let model = |tab, query| table::rows(report.clone(), tab, query);
         let candidates = model(Tab::Candidates, "");
         assert_eq!(candidates.row_count(), 7);
         assert_eq!(
@@ -943,45 +906,11 @@ mod tests {
     }
 
     #[test]
-    fn partial_maps_are_labelled_and_truncated_maps_are_excluded_from_deltas() {
-        let base = storage::sample_report().unwrap();
-        let mut current = base.clone();
-        let map = current.space_map.as_mut().unwrap();
+    fn partial_maps_are_labelled() {
+        let mut report = storage::sample_report().unwrap();
+        let map = report.space_map.as_mut().unwrap();
         assert!(!map_info(map).contains(&t("Partial map")));
         map.skipped = 3;
         assert!(map_info(map).starts_with(&t("Partial map")));
-        // No saved paths for the three gaps: a report from an earlier version.
-        let unlocated = partial_comparison(&current, &base).unwrap();
-        assert!(unlocated.contains("earlier version"));
-        assert_eq!(partial_comparison(&base, &current), Some(unlocated));
-        let map = current.space_map.as_mut().unwrap();
-        let gap = crate::Core::spacemap::sample_gap(&format!(r"{}\Locked", map.root));
-        map.unreadable = vec![gap; 3];
-        assert_eq!(
-            partial_comparison(&current, &base),
-            Some("Partial data. Uncertain paths are excluded.")
-        );
-        assert_eq!(partial_comparison(&base, &base), None);
-        let map = current.space_map.as_mut().unwrap();
-        map.truncated = true;
-        map.folders.pop();
-        assert_eq!(partial_comparison(&base, &current), None);
-        assert!(!comparable(&base, &current));
-        assert!(!comparable(&current, &base));
-        assert!(storage::compare(&base, &current).is_empty());
-    }
-
-    #[test]
-    fn map_comparison_keeps_signs_and_excludes_unrelated_roots() {
-        let mut base = storage::sample_report().unwrap();
-        let mut current = base.clone();
-        base.space_map.as_mut().unwrap().folders[0].bytes += 1024;
-        current.space_map.as_mut().unwrap().folders[1].bytes += 2048;
-        let changes = Arc::new(storage::compare(&base, &current));
-        let model = table::rows(Arc::new(current.clone()), changes, Tab::Changes, "");
-        assert_eq!(model.row_data(0).unwrap().size.as_str(), "+2.0 KiB");
-        assert_eq!(model.row_data(1).unwrap().size.as_str(), "−1.0 KiB");
-        current.space_map.as_mut().unwrap().root = r"D:\".into();
-        assert!(!comparable(&base, &current));
     }
 }

@@ -1,4 +1,4 @@
-import { Ui, Btn, Card, LabelText, ComboBox, SpinBox, ScrollView, ListView } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, ComboBox, SpinBox, LineEdit, ScrollView, ListView, MarkRow, Knob } from "../Controls/common.slint";
 
 export global SettingsData {
     in-out property <bool> demo;
@@ -7,6 +7,24 @@ export global SettingsData {
     in-out property <bool> blocked;
     in-out property <bool> recycle;
     in-out property <bool> readonly-caches;
+    in-out property <[string]> project-folders;
+    in-out property <bool> choosing-project;
+    in-out property <[string]> rules;
+    in-out property <string> rule-folder;
+    in-out property <string> pattern: "*.bak";
+    in-out property <int> size-mib: 1;
+    in-out property <int> age-days: 30;
+    in-out property <int> edit-index: -1;
+    callback browse-rule();
+    callback save-rule();
+    callback edit-rule(int);
+    callback remove-rule(int);
+    callback add-project();
+    callback remove-project(int);
+    in-out property <bool> subfolders;
+    in-out property <[string]> excluded-folders;
+    callback add-excluded();
+    callback remove-excluded(int);
     in-out property <string> lifetime;
     in-out property <bool> tray;
     in-out property <bool> startup;
@@ -81,25 +99,10 @@ component PreferenceToggle inherits Rectangle {
         wrap: word-wrap;
         vertical-alignment: center;
     }
-    Rectangle {
+    Knob {
         x: parent.width - 46px;
         y: (parent.height - self.height) / 2;
-        width: 38px;
-        height: 22px;
-        border-radius: 11px;
-        background: root.checked ? Ui.accent : Ui.surface;
-        border-width: root.checked ? 0px : 1.5px;
-        border-color: Ui.muted;
-        animate background { duration: 120ms; }
-        Rectangle {
-            x: root.checked ? 19px : 3px;
-            y: 3px;
-            width: 16px;
-            height: 16px;
-            border-radius: 8px;
-            background: root.checked ? white : Ui.muted;
-            animate x { duration: 120ms; easing: ease-in-out; }
-        }
+        on: root.checked;
     }
     focus-ring := FocusScope {
         width: 0px;
@@ -124,8 +127,23 @@ component CleanupSettings inherits Card {
     in property <bool> compact;
     in property <bool> tight;
     callback restore();
+    callback projects();
+    callback rules();
     height: restore-btn.y + restore-btn.height + (tight ? 8px : compact ? 12px : 16px);
-    SectionTitle { y: root.tight ? 3px : root.compact ? 8px : 16px; width: parent.width - 44px; text: Ui.tr("Cleanup"); }
+    title := SectionTitle { y: root.tight ? 3px : root.compact ? 8px : 16px; width: rules-btn.x - 26px; text: Ui.tr("Cleanup"); }
+    rules-btn := Btn {
+        x: projects-btn.x - self.width - 7px; y: projects-btn.y;
+        width: min(self.preferred-width, parent.width * 0.30); height: projects-btn.height;
+        compact: true; text: Ui.tr("Your rules"); enabled: !root.busy;
+        clicked => { root.rules(); }
+    }
+    projects-btn := Btn {
+        x: parent.width - self.width - 20px;
+        y: title.y + (title.height - self.height) / 2;
+        width: min(self.preferred-width, parent.width * 0.36); height: root.tight ? 27px : 32px;
+        compact: true; text: Ui.tr("Project folders"); enabled: !root.busy;
+        clicked => { root.projects(); }
+    }
     recycling := PreferenceToggle {
         width: parent.width - 28px;
         y: root.tight ? 31px : root.compact ? 38px : 48px;
@@ -406,17 +424,146 @@ export component SettingsPage inherits Rectangle {
     // Help is on the left of the other buttons, which leave room for it.
     help := Btn {
         visible: root.confirmation == ""; enabled: self.visible;
-        x: parent.width - self.width - (SettingsData.failure-details == "" ? 1 : 2) * (root.button-width + 8px);
+        x: parent.width - self.width - root.buttons * (root.button-width + 8px);
         y: 4px; width: self.preferred-width; compact: true; primary: true;
         text: Ui.tr("Open help"); has-icon: true; icon: @image-url("../Controls/open-help.svg");
         clicked => { root.open-help(); }
     }
-    private property <length> button-width: min(270px, (self.width - 214px - help.width) / 2);
+    private property <int> buttons: SettingsData.failure-details == "" ? 2 : 3;
+    private property <length> button-width: min(230px, (self.width - 180px - help.width) / root.buttons - 8px);
+    if root.confirmation == "" : Btn {
+        x: parent.width - (root.buttons - 1) * (root.button-width + 8px) - self.width;
+        y: 4px; width: root.button-width;
+        text: Ui.tr("Excluded folders"); compact: true;
+        clicked => { root.confirmation = "excluded"; }
+    }
     if root.confirmation == "" : Btn {
         x: parent.width - self.width - (SettingsData.failure-details == "" ? 0px : self.width + 8px);
         y: 4px; width: root.button-width;
         text: Ui.tr("Automatic reports"); compact: true;
         clicked => { root.confirmation = "reports"; }
+    }
+    if root.confirmation == "rules" : Card {
+        y: root.title-space; width: parent.width; height: parent.height - self.y;
+        private property <bool> active: !root.busy && !SettingsData.choosing-project && !SettingsData.blocked;
+        SectionTitle { text: Ui.tr("Your rules"); width: parent.width - 380px; }
+        Btn { x: parent.width - 174px; y: 14px; width: 152px;
+            text: Ui.tr("Close"); compact: true;
+            enabled: !SettingsData.choosing-project;
+            clicked => { SettingsData.edit-rule(-1); root.confirmation = ""; }
+        }
+        Btn { x: parent.width - 340px; y: 14px; width: 154px;
+            text: Ui.tr("Add folder"); compact: true; enabled: parent.active;
+            clicked => { SettingsData.browse-rule(); }
+        }
+        folder := Text {
+            x: 22px; y: 58px; width: parent.width - 44px; height: 41px;
+            color: Ui.ink; font-size: 15px; wrap: char-wrap; overflow: elide;
+            text: SettingsData.rule-folder == "" ? Ui.tr("Choose a local folder.") : SettingsData.rule-folder;
+        }
+        private property <length> field-width: (self.width - 255px) / 3;
+        for label[i] in [Ui.tr("File name or pattern"), Ui.tr("Minimum size (MiB)"), Ui.tr("Minimum age (days)")] : LabelText {
+            x: 22px + i * (parent.field-width + 12px); y: 107px; width: parent.field-width; height: 24px;
+            text: label; font-size: 13px; color: Ui.muted;
+        }
+        LineEdit { x: 22px; y: 134px; width: parent.field-width; height: 35px;
+            accessible-label: Ui.tr("File name or pattern"); text <=> SettingsData.pattern; }
+        SpinBox { x: 34px + parent.field-width; y: 134px; width: parent.field-width; height: 35px;
+            accessible-label: Ui.tr("Minimum size (MiB)"); minimum: 0; maximum: 1048576; value <=> SettingsData.size-mib; }
+        SpinBox { x: 46px + 2 * parent.field-width; y: 134px; width: parent.field-width; height: 35px;
+            accessible-label: Ui.tr("Minimum age (days)"); minimum: 1; maximum: 36500; value <=> SettingsData.age-days; }
+        Btn { x: parent.width - 186px; y: 134px; width: 164px; height: 35px; compact: true;
+            enabled: parent.active && SettingsData.rule-folder != "" && SettingsData.pattern != "";
+            text: SettingsData.edit-index < 0 ? Ui.tr("Add rule") : Ui.tr("Save rule"); primary: true;
+            clicked => { SettingsData.save-rule(); }
+        }
+        MarkRow { x: 22px; y: 176px; width: parent.width - 44px;
+            text: Ui.tr("Include subfolders"); checked: SettingsData.subfolders;
+            toggle => { SettingsData.subfolders = !SettingsData.subfolders; }
+        }
+        hint := Text { x: 22px; y: 212px; width: parent.width - 44px; height: self.preferred-height;
+            wrap: word-wrap; color: Ui.muted; font-size: 14px;
+            text: Ui.tr("Use * for several characters or ? for one. Programs, databases and keys only match a pattern with their type, such as *.exe. Scan again to review the matches.") + "\n"
+                + Ui.tr("Matches in Desktop, Documents, Downloads, Music, Pictures and Videos go to the Recycle Bin. Elsewhere, they are deleted permanently.");
+        }
+        rules := ListView {
+            x: 22px; y: hint.y + hint.height + 12px;
+            width: parent.width - 44px; height: parent.height - self.y - 14px;
+            horizontal-scrollbar-policy: always-off;
+            for item[i] in SettingsData.rules : Rectangle {
+                width: rules.visible-width - 16px; height: max(62px, rule-line.preferred-height + 18px);
+                background: mod(i, 2) == 0 ? Ui.stripe : Ui.surface;
+                rule-line := Text { x: 12px; width: parent.width - 282px; height: parent.height;
+                    text: item; color: Ui.ink; font-size: 14px; wrap: char-wrap; vertical-alignment: center; }
+                Btn { x: parent.width - 262px; y: (parent.height - self.height)/2; width: 120px;
+                    text: Ui.tr("Edit rule"); compact: true;
+                    enabled: !SettingsData.choosing-project && !SettingsData.blocked;
+                    clicked => { SettingsData.edit-rule(i); } }
+                Btn { x: parent.width - 133px; y: (parent.height - self.height)/2; width: 120px;
+                    text: Ui.tr("Remove"); compact: true;
+                    enabled: !SettingsData.choosing-project && !SettingsData.blocked;
+                    clicked => { SettingsData.remove-rule(i); } }
+            }
+        }
+    }
+    // Folders that people add to a list, for projects or to leave them out.
+    if root.confirmation == "projects" || root.confirmation == "excluded" : Card {
+        y: root.title-space; width: parent.width; height: parent.height - self.y;
+        private property <bool> excluded: root.confirmation == "excluded";
+        private property <[string]> listed: self.excluded ? SettingsData.excluded-folders : SettingsData.project-folders;
+        SectionTitle { text: parent.excluded ? Ui.tr("Excluded folders") : Ui.tr("Project folders"); width: parent.width - 402px; }
+        Btn {
+            x: parent.width - 376px; y: 14px; width: 188px;
+            text: Ui.tr("Add folder"); compact: true; primary: true;
+            enabled: !root.busy && !SettingsData.choosing-project && !SettingsData.blocked;
+            clicked => {
+                if parent.excluded { SettingsData.add-excluded(); } else { SettingsData.add-project(); }
+            }
+        }
+        Btn {
+            x: parent.width - 174px; y: 14px; width: 152px;
+            text: Ui.tr("Close"); compact: true;
+            clicked => { root.confirmation = ""; }
+        }
+        explanation := Text {
+            x: 22px; y: 66px; width: parent.width - 44px; height: self.preferred-height;
+            text: parent.excluded
+                ? Ui.tr("Cleanup, Disk Atlas and Duplicates leave these folders and everything in them out of their scans.")
+                : Ui.tr("SpaceClarity checks Projects, source, repos and Dev in your profile, plus GitHub in Documents. Add other local folders below.");
+            wrap: word-wrap; color: Ui.muted; font-size: 15px;
+        }
+        folders := ListView {
+            x: 22px; y: explanation.y + explanation.height + 17px;
+            width: parent.width - 44px; height: footnote.y - self.y - 12px;
+            horizontal-scrollbar-policy: always-off;
+            for item[i] in parent.listed : Rectangle {
+                width: folders.visible-width - 16px; height: max(54px, line.preferred-height + 18px);
+                background: mod(i, 2) == 0 ? Ui.stripe : Ui.surface;
+                line := Text {
+                    x: 12px; width: parent.width - 184px; height: parent.height;
+                    text: item; color: Ui.ink; font-size: 15px; wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                Btn {
+                    x: parent.width - 152px; y: (parent.height - self.height)/2; width: 140px;
+                    text: Ui.tr("Remove"); compact: true;
+                    enabled: !root.busy && !SettingsData.choosing-project && !SettingsData.blocked;
+                    clicked => {
+                        if root.confirmation == "excluded" { SettingsData.remove-excluded(i); } else { SettingsData.remove-project(i); }
+                    }
+                }
+            }
+        }
+        if self.listed.length == 0 : LabelText {
+            x: 22px; y: folders.y; width: parent.width - 44px; height: folders.height;
+            color: Ui.muted; text: parent.excluded ? Ui.tr("No excluded folders") : Ui.tr("No additional folders"); horizontal-alignment: center;
+        }
+        footnote := Text {
+            x: 22px; y: parent.height - self.height - 20px;
+            width: parent.width - 44px; height: self.preferred-height;
+            text: Ui.tr("Removing a folder from this list leaves its files in place.");
+            font-size: 14px; color: Ui.muted; wrap: word-wrap;
+        }
     }
     if root.confirmation == "reports" : Card {
         x: (parent.width - self.width) / 2; y: max(55px, (parent.height - self.height) / 2);
@@ -536,6 +683,8 @@ export component SettingsPage inherits Rectangle {
                 compact: body.compact; tight: body.tight;
                 busy: root.busy;
                 restore => { root.confirmation = "hibernate"; }
+                projects => { root.confirmation = "projects"; }
+                rules => { root.confirmation = "rules"; }
             }
             ApplicationSettings {
                 compact: body.compact; tight: body.tight;
@@ -553,7 +702,7 @@ export component SettingsPage inherits Rectangle {
             }
         }
     }
-    if root.confirmation != "" && root.confirmation != "reports" && !root.reading-details : Card {
+    if root.confirmation != "" && root.confirmation != "reports" && root.confirmation != "projects" && root.confirmation != "excluded" && root.confirmation != "rules" && !root.reading-details : Card {
         property <bool> protecting: root.confirmation == "privacy";
         property <bool> replacing: root.confirmation == "replace";
         x: (parent.width - self.width) / 2;

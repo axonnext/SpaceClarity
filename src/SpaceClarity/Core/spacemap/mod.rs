@@ -7,10 +7,15 @@ mod nature;
 // Elsewhere, only the tests read a drive's table.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ntfs;
+mod update;
 pub(crate) mod walk;
 #[cfg(windows)]
 mod win;
-use crate::Core::threads::{self, Lanes, Plan};
+use crate::Core::{
+    catalog::{LeftOut, MAX_LEFT_OUT},
+    threads::{self, Lanes, Plan},
+};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -46,6 +51,9 @@ pub struct Coverage {
     pub cloud: u64,
     pub other: u64,
     pub compacted: u64,
+    /// Folders that Settings left out. Comparisons need to know where.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
 }
 
 impl Coverage {
@@ -58,6 +66,7 @@ impl Coverage {
         self.cloud += more.cloud;
         self.other += more.other;
         self.compacted += more.compacted;
+        self.excluded.extend_from_slice(&more.excluded);
     }
 }
 
@@ -98,18 +107,52 @@ pub(crate) fn sample_gap(path: &str) -> Unreadable {
     }
 }
 
-/// Folders that contain an unreadable entry, from `SpaceMap::gaps`.
-pub(crate) struct MapGaps(std::collections::HashSet<String>);
+/// A saved record of a file whose size the file system didn't tell.
+#[cfg(test)]
+pub(crate) fn sample_file_gap(path: &str) -> Unreadable {
+    Unreadable {
+        cause: Gap::Unreadable as u8,
+        kind: FILE,
+        os_error: 0,
+        ..sample_gap(path)
+    }
+}
+
+/// What a map could not read, from `SpaceMap::gaps`. Everything is kept by its
+/// `gap_key`.
+#[derive(Default)]
+pub(crate) struct MapGaps {
+    /// Folders that contain an unreadable entry, however deep.
+    around: HashSet<String>,
+    /// The entries themselves. What is in one of them isn't known either.
+    entries: HashSet<String>,
+    /// Folders with a file, or something that may be one, of unknown size.
+    unsized_files: HashSet<String>,
+}
 
 impl MapGaps {
     pub(crate) fn contains(&self, folder: &str) -> bool {
-        !self.0.is_empty() && self.0.contains(&gap_key(folder))
+        !self.around.is_empty() && self.around.contains(&gap_key(folder))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.around.is_empty()
+    }
+
+    /// What is unknown about the folder with this `gap_key`: something in it
+    /// at any depth, its own listing, and the sizes of files directly in it.
+    pub(crate) fn about(&self, key: &str) -> (bool, bool, bool) {
+        (
+            self.around.contains(key),
+            self.entries.contains(key),
+            self.unsized_files.contains(key),
+        )
     }
 }
 
 // Unreadable entries are saved after `safe_display`, so folders are matched
 // against them the same way. Names that only look alike are both uncertain.
-fn gap_key(path: &str) -> String {
+pub(crate) fn gap_key(path: &str) -> String {
     crate::Core::storage::map_key(&safe_display(path))
 }
 
@@ -166,6 +209,9 @@ struct Notes {
     errors: Vec<Unreadable>,
     extra: Vec<MapNote>,
 }
+
+/// Why nothing in a folder was read.
+pub(crate) const EXCLUDED: &str = "Excluded in Settings.";
 
 impl Notes {
     fn info(&mut self, path: &Path, kind: &'static str, reason: &'static str) {
@@ -412,6 +458,7 @@ impl SpaceMap {
         }
         if self.system_files.len() > SYSTEM_NAMES.len()
             || self.system_files.len() as u64 > self.files
+            || self.coverage.excluded.len() > MAX_LEFT_OUT
         {
             return false;
         }
@@ -446,23 +493,29 @@ impl SpaceMap {
     /// entry the scan could not read, up to the root. Without saved paths only
     /// the root is known to be affected. See `gaps_located`.
     pub(crate) fn gaps(&self) -> MapGaps {
-        let mut keys = std::collections::HashSet::new();
+        let mut gaps = MapGaps::default();
         if self.skipped == 0 {
-            return MapGaps(keys);
+            return gaps;
         }
-        keys.insert(gap_key(&self.root));
+        gaps.around.insert(gap_key(&self.root));
         if self.gaps_located() {
             for row in &self.unreadable {
                 let key = gap_key(&row.path);
                 // A folder already present brought its own ancestors with it.
                 for folder in key_ancestors(&key) {
-                    if !keys.insert(folder.to_owned()) {
+                    if !gaps.around.insert(folder.to_owned()) {
                         break;
                     }
                 }
+                if row.kind != FOLDER
+                    && let Some(folder) = key_ancestors(&key).nth(1)
+                {
+                    gaps.unsized_files.insert(folder.to_owned());
+                }
+                gaps.entries.insert(key);
             }
         }
-        MapGaps(keys)
+        gaps
     }
 
     /// What could not be read, or the folder that has something unknown in it.
@@ -491,6 +544,14 @@ impl SpaceMap {
                 result.push(note);
             }
         }
+        let excluded = self.coverage.excluded.iter().map(|path| MapNote {
+            path: safe_display(path),
+            reason: EXCLUDED,
+            kind: "Folder",
+            category: 0,
+            os_error: None,
+        });
+        result.extend(excluded);
         result
     }
 }
@@ -892,9 +953,19 @@ pub(crate) fn direct_files(path: &Path, stop: &AtomicBool) -> io::Result<(Vec<Bi
     Ok((files, skipped))
 }
 
-/// Run a command-line inventory without the interactive detail list.
-pub fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<SpaceMap> {
-    scan_detailed(root, cancel).map(|(map, _)| map)
+/// Run a command-line inventory without the interactive detail list. The
+/// folders in `without` are left out, unless `root` itself is one.
+pub(crate) fn scan_for_report(
+    root: &Path,
+    cancel: &AtomicBool,
+    without: &LeftOut,
+) -> io::Result<SpaceMap> {
+    scan_watched(root, cancel, &Watch::default(), without).map(|(map, _)| map)
+}
+
+#[cfg(test)]
+pub(crate) fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<SpaceMap> {
+    scan_for_report(root, cancel, &LeftOut::default())
 }
 
 /// How far along a scan is, for a window to show.
@@ -951,6 +1022,7 @@ struct Mapper<'a> {
     retries: AtomicUsize,
     cancel: &'a AtomicBool,
     watch: &'a Watch,
+    without: &'a LeftOut,
 }
 
 /// What the map keeps from one folder.
@@ -987,6 +1059,13 @@ impl Mapped {
 
     fn link(&mut self, path: &Path) {
         self.info(|c| &mut c.links, path, "Link", LINK);
+    }
+
+    fn excluded(&mut self, path: &Path) {
+        let (map, notes) = &mut **self.notes.get_or_insert_default();
+        let name = path.to_string_lossy().into_owned();
+        map.coverage.excluded.push(name);
+        notes.info(path, "Folder", EXCLUDED);
     }
 
     fn metadata(&mut self, path: &Path) {
@@ -1234,7 +1313,11 @@ impl Mapper<'_> {
                     continue;
                 }
                 MapEntry::Normal(Entry::Directory(path, expected)) => {
-                    folder.enter(path, expected, grouped);
+                    if self.without.is(&path) {
+                        found.excluded(&path);
+                    } else {
+                        folder.enter(path, expected, grouped);
+                    }
                     continue;
                 }
                 MapEntry::Normal(Entry::File(path, len, _, changed)) => (path, len, changed),
@@ -1258,17 +1341,12 @@ impl Mapper<'_> {
 
 /// Read directory metadata only. Logical sizes count each path, including
 /// hard links. This is deliberately not an estimate of physically freeable space.
-pub(crate) fn scan_detailed(
-    root: &Path,
-    cancel: &AtomicBool,
-) -> io::Result<(SpaceMap, Vec<MapNote>)> {
-    scan_watched(root, cancel, &Watch::default())
-}
-
+/// The folders in `without` are left out, unless `root` itself is one.
 pub(crate) fn scan_watched(
     root: &Path,
     cancel: &AtomicBool,
     watch: &Watch,
+    without: &LeftOut,
 ) -> io::Result<(SpaceMap, Vec<MapNote>)> {
     cancelled(cancel)?;
     let ancestors = hold_chain(root, |p| DirGuard::open_with(p, Access::MapParent))?;
@@ -1280,9 +1358,10 @@ pub(crate) fn scan_watched(
         retries: AtomicUsize::new(144),
         cancel,
         watch,
+        without,
     };
     let table = if mapper.whole_drive {
-        ntfs::read(root, cancel, watch)
+        ntfs::read(root, cancel, watch, without)
     } else {
         None
     };
@@ -1369,6 +1448,42 @@ mod tests {
         let m = scan(&t.0, &AtomicBool::new(false)).unwrap();
         assert_eq!((m.files, m.bytes), (1, 17));
         assert!(m.used_bytes.is_none() && m.system_files.is_empty());
+    }
+
+    #[test]
+    fn folders_that_settings_leaves_out_are_counted_but_not_read() {
+        let t = Fixture::new();
+        for folder in ["a/kept", "a/out/deeper", "b/out"] {
+            fs::create_dir_all(t.0.join(folder)).unwrap();
+            fs::write(t.0.join(folder).join("file"), [0; 100]).unwrap();
+        }
+        let without = |folders: &[&str]| {
+            let folders = folders.iter().map(|folder| t.0.join(folder)).collect();
+            let (stop, watch) = (AtomicBool::new(false), Watch::default());
+            scan_watched(&t.0, &stop, &watch, &LeftOut::of(folders)).unwrap()
+        };
+        let (map, notes) = without(&["A/Out"]);
+        let excluded = map.coverage.excluded.len();
+        assert_eq!(
+            (map.files, map.bytes, map.skipped, excluded),
+            (2, 200, 0, 1)
+        );
+        assert!(map.folders.iter().all(|f| !f.path.contains("deeper")));
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].reason, EXCLUDED);
+        assert_eq!(Path::new(&notes[0].path), t.0.join("a/out"));
+        // A saved map knows them as well.
+        let saved = map.saved_notes();
+        assert_eq!(
+            (saved[0].path.as_str(), saved[0].reason),
+            (notes[0].path.as_str(), EXCLUDED)
+        );
+        // A folder that was chosen for the map is always read.
+        let (map, _) = without(&["", "a"]);
+        assert_eq!((map.files, map.coverage.excluded.len()), (1, 1));
+        let (map, notes) = without(&[]);
+        assert_eq!((map.files, map.coverage.excluded.len()), (3, 0));
+        assert!(notes.is_empty() && map.saved_notes().is_empty());
     }
 
     #[test]
@@ -1474,7 +1589,7 @@ mod tests {
         }
         let t = Fixture::new();
         fs::write(t.0.join("file"), b"abcd").unwrap();
-        scan_watched(&t.0, &AtomicBool::new(false), &watch).unwrap();
+        scan_watched(&t.0, &AtomicBool::new(false), &watch, &LeftOut::default()).unwrap();
         assert_eq!(watch.share(), Some(1.0));
     }
 
@@ -1486,7 +1601,8 @@ mod tests {
         for i in 0..400 {
             std::os::unix::fs::symlink(&t.0, t.0.join(format!("link-{i}"))).unwrap();
         }
-        let (map, notes) = scan_detailed(&t.0, &AtomicBool::new(false)).unwrap();
+        let (stop, watch) = (AtomicBool::new(false), Watch::default());
+        let (map, notes) = scan_watched(&t.0, &stop, &watch, &LeftOut::default()).unwrap();
         assert_eq!(
             (map.bytes, map.files, map.coverage.links, map.skipped),
             (4, 1, 400, 0)

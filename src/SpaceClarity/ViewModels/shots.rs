@@ -107,6 +107,24 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     app.event(w, Event::ViewResults)?;
     snap("03-results")?;
     let cleanup = w.global::<CleanupData>();
+    for (group, name) in [
+        (crate::Core::catalog::PROJECTS, "03d-project-build-files"),
+        (crate::Core::catalog::DEVELOPERS, "03e-developer-caches"),
+        (crate::Core::catalog::MODELS, "03f-ai-models"),
+        (crate::Core::catalog::CUSTOM, "03g-your-rules"),
+    ] {
+        let header = cleanup
+            .get_rows()
+            .iter()
+            .find(|row| row.title == t(group))
+            .ok_or("Missing development group")?;
+        cleanup.invoke_expand(header.group_id);
+        snapshot(w).map_err(|e| e.to_string())?;
+        cleanup.set_offset(-66. * (header.group_id - 2).max(0) as f32);
+        snap(name)?;
+        cleanup.invoke_expand(header.group_id);
+        cleanup.set_offset(0.);
+    }
     let windows = cleanup
         .get_rows()
         .iter()
@@ -175,9 +193,11 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
         (REGROWTH, "15-regrowth"),
         (FORECAST, "16-forecast"),
         (APPS, "17-app-footprint"),
+        (HEALTH, "17c-drive-health"),
         (INSTALL, "18-installation-tracker"),
         (MONITOR, "19-live-monitor"),
         (DUPLICATES, "20-duplicate-files"),
+        (COMPARE, "21-compare"),
     ] {
         app.open_tool(w, section);
         if section == INSTALL {
@@ -261,10 +281,51 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
             data.invoke_dismiss();
             data.invoke_act(1);
             snap("20c-hard-links")?;
+            data.invoke_act(2);
+            data.invoke_extras();
+            data.invoke_review_selection();
+            snap("20d-symbolic-links")?;
+            data.invoke_dismiss();
             data.invoke_act(0);
             data.invoke_extras();
         }
         snap(name)?;
+        if section == HEALTH {
+            // The tab of the demo's hard disk.
+            let data = w.global::<TimelineData>();
+            data.invoke_action("kind".into(), 1);
+            if !data.get_disk() {
+                return Err("Missing hard disk".into());
+            }
+            snap("17e-hard-disk")?;
+            data.invoke_action("kind".into(), 0);
+        }
+        if section == REWIND {
+            let data = w.global::<TimelineData>();
+            let users = data
+                .get_rows()
+                .iter()
+                .position(|r| r.lookup_path == r"C:\Users" && r.expandable)
+                .ok_or("Missing demo subfolders")?;
+            data.invoke_action("children".into(), users as i32);
+            data.invoke_action("children".into(), 0);
+            snap("12b-rewind-folders")?;
+            data.invoke_action("parent".into(), 0);
+            data.invoke_action("parent".into(), 0);
+        }
+        if section == COMPARE {
+            let data = w.global::<CompareData>();
+            data.invoke_pick_older(1);
+            for folder in ["Users", "Demo"] {
+                let index = data
+                    .get_rows()
+                    .iter()
+                    .position(|row| row.label == folder && row.expandable)
+                    .ok_or("Missing changed folder")?;
+                data.invoke_children(index as i32);
+            }
+            snap("21b-compare-folder")?;
+        }
         if matches!(section, INSTALL | MONITOR) {
             let data = w.global::<ActivityData>();
             data.invoke_inspect(-1);
@@ -286,6 +347,34 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
             }
             snap("17b-skipped-entries")?;
             data.set_show_issues(false);
+            let selected = data
+                .get_apps()
+                .iter()
+                .find(|row| row.selected)
+                .map(|row| row.index);
+            let studio = data
+                .get_apps()
+                .iter()
+                .find(|row| row.title == "Studio Canvas")
+                .ok_or("Missing demo app")?;
+            data.invoke_choose(studio.index);
+            // The app on display and the next one in the list.
+            data.invoke_mark(studio.index);
+            data.invoke_mark(studio.index + 1);
+            snap("17b-apps-marked")?;
+            data.invoke_uninstall(0);
+            snap("17c-uninstall")?;
+            data.invoke_uninstall(1);
+            if data.get_leftovers().row_count() != 6 {
+                return Err("Missing app leftovers".into());
+            }
+            data.invoke_toggle_leftover(0);
+            snap("17d-app-leftovers")?;
+            data.invoke_uninstall(-1);
+            data.invoke_mark(-1);
+            if let Some(index) = selected {
+                data.invoke_choose(index);
+            }
         }
     }
     app.page(w, RESULTS);
@@ -351,6 +440,17 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     snap("05k-treemap-labels")?;
     labels(0);
     map.invoke_show_view(0);
+    for file in [1, 2, 4] {
+        map.invoke_mark(file);
+    }
+    snap("05l-disk-atlas-marked")?;
+    map.invoke_review_marks();
+    if map.get_review().row_count() != 3 {
+        return Err("Missing marked files".into());
+    }
+    snap("05m-review-marked")?;
+    map.invoke_dismiss();
+    map.invoke_clear_marks();
     app.map.borrow_mut().demo_coverage(w);
     snap("05c-scan-details")?;
     map.invoke_filter_notes(1);
@@ -426,8 +526,71 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     w.global::<ReportsData>().invoke_select_tab(4);
     snap("09-scan-reports")?;
     saved_reports_preview(w, &snap)?;
+    let receipts = w.global::<ReportsData>();
+    receipts.invoke_show_cleanups();
+    snap("09d-cleanup-history")?;
+    receipts.set_view_cleanups(false);
+    app.page(w, SYSTEM);
+    let system = w.global::<SystemData>();
+    for (section, name) in [
+        (system::MENU, "22-right-click-menu"),
+        (system::STARTUP, "22b-startup-items"),
+    ] {
+        system.invoke_pick(section);
+        if system.get_rows().row_count() == 0 {
+            return Err("Missing entries".into());
+        }
+        snap(name)?;
+    }
     app.page(w, SETTINGS);
     snap("10-settings")?;
+    {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let click = |x, y| {
+            let button = PointerEventButton::Left;
+            let position = slint::LogicalPosition::new(x, y);
+            for event in [
+                WindowEvent::PointerMoved { position },
+                WindowEvent::PointerPressed { position, button },
+                WindowEvent::PointerReleased { position, button },
+            ] {
+                w.window().dispatch_event(event);
+            }
+        };
+        let settings = w.global::<SettingsData>();
+        let saved = settings.get_project_folders();
+        settings.set_project_folders(slint::ModelRc::new(slint::VecModel::from(vec![
+            slint::SharedString::from(r"D:\Projects"),
+            slint::SharedString::from(r"E:\Development\Rust"),
+        ])));
+        click(495., 176.);
+        snap("10d-project-folders")?;
+        click(1050., 176.);
+        settings.set_project_folders(saved);
+        click(373., 176.);
+        let old_rules = settings.get_rules();
+        settings.set_rules(slint::ModelRc::new(slint::VecModel::from(vec![
+            slint::SharedString::from("*.bak  ·  ≥ 25 MiB  ·  ≥ 30 days\nD:\\Exports"),
+            slint::SharedString::from(format!(
+                "*.log  ·  ≥ 1 MiB  ·  ≥ 90 days  ·  {}\nE:\\Development",
+                t("with subfolders")
+            )),
+        ])));
+        settings.set_rule_folder(r"D:\Exports".into());
+        settings.set_pattern("*.log".into());
+        snap("10e-your-rules")?;
+        click(1050., 176.);
+        settings.set_rules(old_rules);
+        let saved = settings.get_excluded_folders();
+        settings.set_excluded_folders(slint::ModelRc::new(slint::VecModel::from(vec![
+            slint::SharedString::from(r"D:\Virtual Machines"),
+            slint::SharedString::from(r"E:\Archive"),
+        ])));
+        click(790., 104.);
+        snap("10f-excluded-folders")?;
+        click(1050., 176.);
+        settings.set_excluded_folders(saved);
+    }
     // Show the Windows privacy control, then a session-only warning.
     let prefs = w.global::<SettingsData>();
     prefs.set_privacy_review(true);

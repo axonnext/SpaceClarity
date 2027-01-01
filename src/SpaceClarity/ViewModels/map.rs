@@ -1,6 +1,7 @@
 //! Drive exploration. The only paths eligible for scanning come from the drive
 //! chooser. A report can populate the lists but cannot grant shell access.
 mod chart;
+pub(super) mod choice;
 mod find;
 mod layout;
 mod legend;
@@ -11,12 +12,14 @@ mod types;
 use super::{BlockData, MainWindow, MapData, MapDetail, MapDrive, MapFile, MapFolder, ReportsData};
 use crate::Core::localise::diagnostic;
 use crate::Core::{
+    catalog::guarded::Guarded,
     costs::Files,
+    engine::chosen::Item,
     format_bytes,
     localise::{compare, count, file_count, t},
     number, platform,
     spacemap::{
-        self, BigFile, MapNote, SpaceMap,
+        self, BigFile, EXCLUDED, MapNote, SpaceMap,
         kinds::{FileTypes, Kind, kind_of},
     },
     storage::{self, Report},
@@ -36,6 +39,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -152,6 +156,11 @@ pub(super) struct MapState {
     /// The colours that the list of files shares with the view beside it.
     legend: Legend,
     writer: Option<JoinHandle<io::Result<storage::ReportWrite>>>,
+    /// Another map has another number.
+    generation: u64,
+    /// What goes to the Recycle Bin, and what is being reviewed for that.
+    marks: Rc<choice::Marks>,
+    reviewed: Vec<Item>,
     /// The simulator compares what the files of a scanned drive cost.
     scans: super::costs::Scans,
 }
@@ -191,6 +200,9 @@ impl MapState {
             direct: None,
             legend: Legend::default(),
             writer: None,
+            generation: 0,
+            marks: Rc::default(),
+            reviewed: Vec::new(),
             scans,
         }
     }
@@ -223,7 +235,12 @@ impl MapState {
 
     pub(super) fn demo_map(&mut self, w: &MainWindow) {
         if self.demo {
-            self.install(w, IndexedMap::new(example()), false);
+            self.install(
+                w,
+                IndexedMap::live(example(), Vec::new(), true),
+                false,
+                false,
+            );
         }
     }
 
@@ -270,7 +287,7 @@ impl MapState {
             reason,
         })
         .collect();
-        self.install(w, IndexedMap::with_notes(map, notes), false);
+        self.install(w, IndexedMap::live(map, notes, true), false, false);
         w.global::<MapData>().set_show_coverage(true);
     }
 
@@ -283,6 +300,8 @@ impl MapState {
         }
         self.report = None;
         self.notes = Rc::default();
+        self.marks.begin(None);
+        self.count_marks(w);
         self.biggest(w);
         self.index = Arc::default();
         self.current = 0;
@@ -336,23 +355,24 @@ impl MapState {
         self.toolbar(w);
     }
 
-    fn install(&mut self, w: &MainWindow, indexed: IndexedMap, saved: bool) {
+    /// `scanned` is for a map that a scan has just made, which is saved.
+    fn install(&mut self, w: &MainWindow, indexed: IndexedMap, saved: bool, scanned: bool) {
         let IndexedMap {
             map,
             index,
             notes,
             files,
+            guarded,
         } = indexed;
         if !saved && let Some(letter) = drive_letter(&map.root) {
             self.scans.borrow_mut().insert(letter, Rc::new(files));
         }
-        self.install_report(
-            w,
-            Arc::new(Report::new(&[], Some(map))),
-            index,
-            notes,
-            saved,
-        );
+        self.marks.begin(guarded.filter(|_| !saved));
+        let report = Arc::new(Report::new(&[], Some(map)));
+        self.install_report(w, report, index, notes, saved);
+        if scanned && self.live() {
+            self.write(w, true);
+        }
     }
 
     fn install_report(
@@ -373,6 +393,12 @@ impl MapState {
         self.owners = None;
         self.report = Some(report);
         self.saved = saved;
+        self.generation = self.generation.wrapping_add(1);
+        if saved {
+            self.marks.begin(None);
+        }
+        self.close_review(w);
+        self.count_marks(w);
         let ui = w.global::<MapData>();
         close_text(w);
         ui.set_show_coverage(false);
@@ -380,9 +406,6 @@ impl MapState {
         ui.set_note_index(0);
         ui.set_selected_file(0);
         ui.set_revision(ui.get_revision().wrapping_add(1));
-        if self.live() {
-            self.write(w, true);
-        }
         self.refresh(w);
     }
 
@@ -441,12 +464,15 @@ impl MapState {
                         Vec::new(),
                     )
                 } else {
-                    spacemap::scan_watched(&drive, &flag, &seen)?
+                    // If the settings can't be read, Settings says so, and
+                    // the whole drive is mapped.
+                    let without = storage::report_scope().unwrap_or_default().left_out();
+                    spacemap::scan_watched(&drive, &flag, &seen, &without)?
                 };
                 if flag.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                Ok(IndexedMap::with_notes(map, notes))
+                Ok(IndexedMap::live(map, notes, demo))
             }) {
             Ok(task) => {
                 self.scan = Some(Scan {
@@ -531,7 +557,7 @@ impl MapState {
                     if !self.demo {
                         history.borrow_mut().record_map(&map.map);
                     }
-                    return self.install(w, map, false);
+                    return self.install(w, map, false, true);
                 }
                 Ok(Err(e)) => w.set_notice(diagnostic(e).into()),
                 Err(_) => worker_error(w),
@@ -603,6 +629,7 @@ impl MapState {
 
     fn list_files(&self, w: &MainWindow, mut list: FileList) {
         list.legend = self.legend.clone();
+        list.marks = self.marks.clone();
         w.global::<MapData>().set_files(ModelRc::new(list));
     }
 
@@ -646,6 +673,7 @@ impl MapState {
             7 => c.links,
             8 => c.metadata,
             9 => c.compacted,
+            10 => c.excluded.len() as u64,
             _ => map.skipped,
         };
         let caption = match filter {
@@ -659,6 +687,7 @@ impl MapState {
             7 => "Links recorded",
             8 => "File sizes from metadata",
             9 => "Folders grouped into totals",
+            10 => "Excluded folders",
             _ => "Paths and reasons",
         };
         let count = if filter == 0 && !self.saved {
@@ -1079,7 +1108,8 @@ impl MapState {
         };
         let Some(map) = self.map() else { return };
         let ui = w.global::<MapData>();
-        let view = FolderList::new(report.clone(), &self.index, self.current);
+        let mut view = FolderList::new(report.clone(), &self.index, self.current);
+        view.marks = self.marks.clone();
         self.show_totals(w, map, &view);
         let slices = chart::slices(&view);
         ui.set_slices(ModelRc::new(VecModel::from(slices)));
@@ -1364,7 +1394,8 @@ fn matches_filter(note: &MapNote, filter: i32) -> bool {
         2..=6 => note.category == filter,
         7 => note.category == 0 && note.kind == "Link",
         8 => note.category == 0 && note.kind == "File",
-        9 => note.category == 0 && note.kind == "Folder",
+        9 => note.category == 0 && note.kind == "Folder" && note.reason != EXCLUDED,
+        10 => note.category == 0 && note.reason == EXCLUDED,
         _ => false,
     }
 }
@@ -1403,6 +1434,7 @@ impl Model for NoteList {
             _ if note.kind == "Link" => {
                 "This link points elsewhere. Its target was not counted again."
             }
+            _ if note.reason == EXCLUDED => "Its contents aren’t included in the map.",
             _ if note.kind == "Folder" => "Its contents are included in the parent folder.",
             _ => "The listed size is included in the map.",
         };
@@ -1429,7 +1461,8 @@ fn classified(map: &SpaceMap) -> u64 {
 
 fn note_count(map: &SpaceMap, shown: usize) -> String {
     let c = &map.coverage;
-    let total = [map.skipped, c.links, c.metadata, c.compacted]
+    let excluded = c.excluded.len() as u64;
+    let total = [map.skipped, c.links, c.metadata, c.compacted, excluded]
         .into_iter()
         .fold(0, u64::saturating_add);
     count_text(total, shown)
@@ -1463,6 +1496,7 @@ fn coverage_rows(map: &SpaceMap) -> Vec<MapDetail> {
                     "Links recorded" => 7,
                     "File sizes from metadata" => 8,
                     "Folders grouped into totals" => 9,
+                    "Excluded folders" => 10,
                     _ => -1,
                 }
             },
@@ -1474,6 +1508,9 @@ fn coverage_rows(map: &SpaceMap) -> Vec<MapDetail> {
     push("File sizes from metadata", c.metadata);
     if c.compacted > 0 {
         push("Folders grouped into totals", c.compacted);
+    }
+    if !c.excluded.is_empty() {
+        push("Excluded folders", c.excluded.len() as u64);
     }
     // Old documents only reported one number, which could include links,
     // placeholders and even rows omitted for space. Do not call those errors.
@@ -1525,18 +1562,17 @@ fn map_warning(map: &SpaceMap) -> String {
 
 // Index a snapshot only once. Borrow paths in the normal Windows spelling
 // and retain the original strings for display and file actions.
-struct IndexedMap {
+pub(super) struct IndexedMap {
     map: SpaceMap,
     index: FolderIndex,
     notes: Vec<MapNote>,
     files: Files,
+    /// What has to stay, for a map of this PC.
+    guarded: Option<Arc<Guarded>>,
 }
 
 impl IndexedMap {
-    fn new(map: SpaceMap) -> Self {
-        Self::with_notes(map, Vec::new())
-    }
-    fn with_notes(map: SpaceMap, notes: Vec<MapNote>) -> Self {
+    fn new(map: SpaceMap, notes: Vec<MapNote>, guarded: Option<Arc<Guarded>>) -> Self {
         let index = FolderIndex::new(&map);
         let files = Files::new(&map);
         Self {
@@ -1544,7 +1580,20 @@ impl IndexedMap {
             index,
             notes,
             files,
+            guarded,
         }
+    }
+
+    /// A map that was made just now.
+    fn live(map: SpaceMap, notes: Vec<MapNote>, demo: bool) -> Self {
+        let guarded = if demo {
+            Some(crate::Core::demo::guarded())
+        } else {
+            // The folders of the signed-in user, also in an administrator
+            // window.
+            crate::Core::catalog::with_user_access(Guarded::new).ok()
+        };
+        Self::new(map, notes, guarded.map(Arc::new))
     }
 }
 
@@ -1784,6 +1833,7 @@ struct FileList {
     /// The size that fills a whole bar.
     max: u64,
     legend: Legend,
+    marks: Rc<choice::Marks>,
 }
 impl FileList {
     fn of(source: FileSource, max: u64) -> Self {
@@ -1791,6 +1841,7 @@ impl FileList {
             source,
             max: max.max(1),
             legend: Legend::default(),
+            marks: Rc::default(),
         }
     }
     fn new(report: Arc<Report>, max: u64) -> Self {
@@ -1850,7 +1901,7 @@ impl Model for FileList {
         }
     }
     fn model_tracker(&self) -> &dyn ModelTracker {
-        &()
+        &self.marks.notify
     }
     fn row_data(&self, row: usize) -> Option<MapFile> {
         let (path, bytes) = self.entry(row)?;
@@ -1868,6 +1919,8 @@ impl Model for FileList {
             amount: format_bytes(bytes).into(),
             fraction: (bytes as f64 / self.max as f64) as f32,
             tint: self.legend.colour(path, bytes),
+            free: self.marks.free(path, folder),
+            marked: self.marks.has(path),
         })
     }
 }
@@ -1884,6 +1937,7 @@ enum LegendItem {
 }
 
 struct FolderList {
+    marks: Rc<choice::Marks>,
     report: Arc<Report>,
     current: usize,
     entries: Vec<LegendItem>,
@@ -1982,6 +2036,7 @@ impl FolderList {
             0
         };
         Self {
+            marks: Rc::default(),
             report,
             current,
             entries,
@@ -2108,6 +2163,7 @@ impl Model for FolderList {
             ),
         };
         Some(MapFolder {
+            free: entry >= 0 && self.marks.free(&path, true),
             entry,
             title,
             path,
@@ -2163,7 +2219,9 @@ pub(super) fn bind(
     w: &MainWindow,
     state: Rc<RefCell<MapState>>,
     prefs: Rc<RefCell<super::settings::Preferences>>,
+    events: mpsc::Sender<super::Event>,
 ) {
+    choice::bind(w, &state, events);
     let ui = w.global::<MapData>();
     let (s, weak) = (state.clone(), w.as_weak());
     ui.on_segment_at(chart::segment_at);
@@ -2171,7 +2229,7 @@ pub(super) fn bind(
     let (filter_state, filter_window) = (state.clone(), w.as_weak());
     ui.on_filter_notes(move |filter| {
         if let Some(w) = filter_window.upgrade()
-            && (0..=9).contains(&filter)
+            && (0..=10).contains(&filter)
         {
             let map = filter_state.borrow();
             if map.map().is_some() && map.scan.is_none() {
@@ -2316,7 +2374,7 @@ pub(super) fn bind(
             return;
         };
         let when = report.display_date();
-        let rows = super::reports::reader::scan(report, Arc::default(), "", true);
+        let rows = super::reports::reader::scan(report);
         let (body, page, count) = super::reports::reader::plain_page(&rows, requested);
         ui.set_plain_text(format!("{when}\n\n{body}").into());
         ui.set_text_page(page);

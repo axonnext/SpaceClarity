@@ -45,7 +45,7 @@ impl ThreadAccess {
 }
 
 #[cfg(windows)]
-pub(crate) use native::{thread_access, user_access_active, with_user_access};
+pub(crate) use native::{thread_access, user_access_active, with_own_access, with_user_access};
 
 #[cfg(not(windows))]
 pub(crate) fn thread_access() -> ThreadAccess {
@@ -81,7 +81,7 @@ mod native {
         Security::*,
         System::Threading::{
             GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, SetThreadToken,
         },
         UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId},
     };
@@ -311,6 +311,42 @@ mod native {
         let _guard = enter_desktop()?;
         Ok(run())
     }
+
+    /// Takes up the account's access again, also after a panic.
+    struct Resume(OwnedHandle);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            // Never go on with more rights than the caller meant to have.
+            if unsafe { SetThreadToken(std::ptr::null(), self.0.as_raw_handle()) } == 0 {
+                std::process::abort();
+            }
+        }
+    }
+
+    /// Do one thing with the program's own access in the middle of work with
+    /// the account's. Only for what Windows doesn't let the account do by
+    /// itself, in a folder that is held in place.
+    pub(crate) fn with_own_access<T>(run: impl FnOnce() -> T) -> io::Result<T> {
+        let mut raw = null_mut();
+        let access = TOKEN_QUERY | TOKEN_IMPERSONATE;
+        if unsafe { OpenThreadToken(GetCurrentThread(), access, 1, &mut raw) } == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_TOKEN as i32) {
+                Ok(run())
+            } else {
+                Err(error)
+            };
+        }
+        let account = opened(raw)?;
+        if !user_access_active() {
+            return Err(denied());
+        }
+        let _resume = Resume(account);
+        if unsafe { SetThreadToken(std::ptr::null(), null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(run())
+    }
 }
 
 #[cfg(test)]
@@ -382,5 +418,24 @@ mod tests {
         });
         assert!(unwind.is_err());
         assert_eq!(user_access_active(), before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_accounts_access_is_taken_up_again_after_a_step_with_the_programs_own() {
+        assert_eq!(with_own_access(|| 5).unwrap(), 5);
+        if !user_access_available() {
+            return;
+        }
+        with_user_access(|| {
+            let outside = with_own_access(thread_access).unwrap();
+            assert_eq!(outside, ThreadAccess::Program);
+            assert!(user_access_active());
+            let unwind = std::panic::catch_unwind(|| {
+                let _ = with_own_access(|| panic!("exercise the guard"));
+            });
+            assert!(unwind.is_err() && user_access_active());
+        })
+        .unwrap();
     }
 }

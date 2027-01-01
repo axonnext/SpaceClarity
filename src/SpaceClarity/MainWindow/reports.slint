@@ -1,4 +1,4 @@
-import { Ui, Btn, Card, LabelText, FittedText, LineEdit, TextEdit, ListView } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText, LineEdit, TabLine, TextEdit, ListView } from "../Controls/common.slint";
 
 export struct ReportRow {
     label: string, path: string, category: string, files: string, size: string, section: bool,
@@ -30,13 +30,14 @@ export global ReportsData {
     in-out property <string> index-summary;
     in-out property <string> map-caption;
     in-out property <string> map-counts;
-    in-out property <string> baseline;
-    in-out property <bool> compatible;
     in-out property <int> current-tab;
     in-out property <string> query;
     in-out property <[ReportRow]> rows;
     in-out property <string> empty-message;
     in-out property <[string]> history;
+    in-out property <[string]> cleanups;
+    in-out property <bool> view-cleanups;
+    callback show-cleanups();
     in-out property <[bool]> removable;
     in-out property <string> saved-size;
     in-out property <bool> storage-warning;
@@ -53,7 +54,7 @@ export global ReportsData {
     in-out property <bool> show-history;
     in-out property <bool> show-details;
     in-out property <ReportRow> selected;
-    callback pick(bool);
+    callback pick();
     callback export-report();
     callback export-text();
     callback close-report();
@@ -64,7 +65,6 @@ export global ReportsData {
     callback remove-report();
     callback select-tab(int);
     callback filter(string);
-    callback clear-baseline();
     callback copy-text(string);
     callback browse-map();
 }
@@ -216,7 +216,7 @@ component ReportTable inherits Rectangle {
             path: "",
             category: ReportsData.current-tab == 0 ? Ui.tr("Category") : "",
             files: ReportsData.current-tab < 2 ? Ui.tr("Files") : "",
-            size: ReportsData.current-tab == 3 ? Ui.tr("Change") : Ui.tr("Size"),
+            size: Ui.tr("Size"),
         };
     }
     records := ListView {
@@ -588,7 +588,6 @@ export component PlainReader inherits Card {
 }
 
 component ReportContent inherits Rectangle {
-    private property <bool> baseline-bar: !ReportsData.document-view && ReportsData.current-tab == 3;
     private property <bool> map-bar: !ReportsData.document-view && ReportsData.current-tab == 1 && ReportsData.has-map;
     private property <length> body-y: guidance.y + guidance.height + (guidance.visible ? 10px : 0px);
     guidance := Text {
@@ -612,35 +611,31 @@ component ReportContent inherits Rectangle {
     }
     HorizontalLayout {
         y: 0px; width: parent.width; height: 34px;
-        spacing: 6px;
+        spacing: 3px;
         Btn {
             text: Ui.tr("Plain text"); compact: true; flat: true; selected: ReportsData.plain-view;
             clicked => { ReportsData.select-tab(5); }
         }
+        TabLine {}
         Btn {
             text: Ui.tr("Document"); compact: true; flat: true;
             selected: ReportsData.document-view && !ReportsData.plain-view;
             clicked => { ReportsData.select-tab(4); }
         }
+        if ReportsData.has-cleanup : TabLine {}
         if ReportsData.has-cleanup : Btn {
             text: Ui.tr("Cleanup candidates"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 0;
             clicked => { ReportsData.select-tab(0); }
         }
+        if ReportsData.has-map : TabLine {}
         if ReportsData.has-map : Btn {
             text: Ui.tr("Folders"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 1;
             clicked => { ReportsData.select-tab(1); }
         }
+        if ReportsData.has-map : TabLine {}
         if ReportsData.has-map : Btn {
             text: Ui.tr("Largest files"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 2;
             clicked => { ReportsData.select-tab(2); }
-        }
-        Btn {
-            visible: ReportsData.baseline != "";
-            enabled: self.visible;
-            min-width: self.visible ? 32px : 0px;
-            max-width: self.visible ? parent.width : 0px;
-            text: Ui.tr("Changes"); compact: true; flat: true; selected: !ReportsData.document-view && ReportsData.current-tab == 3;
-            clicked => { ReportsData.select-tab(3); }
         }
         Rectangle { horizontal-stretch: 1; }
         Btn {
@@ -655,26 +650,23 @@ component ReportContent inherits Rectangle {
             visible: !ReportsData.document-view;
             min-width: self.visible ? 98px : 0px;
             max-width: self.visible ? parent.width : 0px;
-            enabled: self.visible && (!root.baseline-bar || ReportsData.compatible);
+            enabled: self.visible;
             text <=> ReportsData.query;
             placeholder-text: Ui.tr("Search report");
             preferred-width: min(284px, root.width * 0.32);
             edited(s) => { ReportsData.filter(s); }
         }
     }
-    if root.baseline-bar || root.map-bar : HorizontalLayout {
+    if root.map-bar : HorizontalLayout {
         y: root.body-y + 100px; width: parent.width; height: 34px; spacing: 8px;
         LabelText {
-            text: root.baseline-bar ? ReportsData.baseline : ReportsData.map-info;
+            text: ReportsData.map-info;
             color: Ui.muted; font-size: 13px; horizontal-stretch: 1;
         }
         Btn {
             compact: true;
-            text: root.baseline-bar ? Ui.tr("Clear baseline") : Ui.tr("Browse saved Disk Atlas");
-            clicked => {
-                if root.baseline-bar { ReportsData.clear-baseline(); }
-                else { ReportsData.browse-map(); }
-            }
+            text: Ui.tr("Browse saved Disk Atlas");
+            clicked => { ReportsData.browse-map(); }
         }
     }
     if ReportsData.plain-view : PlainReader {
@@ -688,12 +680,12 @@ component ReportContent inherits Rectangle {
         width: parent.width; height: parent.height - self.y;
     }
     if !ReportsData.document-view : ReportTable {
-        y: root.body-y + (root.baseline-bar || root.map-bar ? 143px : 103px);
+        y: root.body-y + (root.map-bar ? 143px : 103px);
         width: parent.width; height: parent.height - self.y;
     }
 }
 
-export component ReportsPage inherits Rectangle {
+component ReportBrowser inherits Rectangle {
     private property <bool> available: !ReportsData.working && !ReportsData.show-history && !ReportsData.show-details;
     HorizontalLayout {
         width: parent.width; height: 39px; y: 0px; spacing: 17px;
@@ -707,12 +699,15 @@ export component ReportsPage inherits Rectangle {
         LabelText {
             text: ReportsData.document-view ? "" : ReportsData.scan-time; font-size: 13px; color: Ui.muted; horizontal-stretch: 0;
         }
-        Btn {
-            visible: ReportsData.history.length > 0;
-            enabled: self.visible && root.available;
-            min-width: self.visible ? 32px : 0px;
-            max-width: self.visible ? parent.width : 0px;
-            text: Ui.tr("Saved reports") + "  ·  " + ReportsData.saved-size; compact: true;
+        // A hidden button would still keep its distance from the edge.
+        if !ReportsData.standalone : Btn {
+            min-width: 50px; max-width: root.width * 0.26;
+            text: Ui.tr("Cleanup history"); compact: true; enabled: root.available;
+            clicked => { ReportsData.show-cleanups(); }
+        }
+        if ReportsData.history.length > 0 : Btn {
+            min-width: 32px;
+            text: Ui.tr("Saved reports") + "  ·  " + ReportsData.saved-size; compact: true; enabled: root.available;
             clicked => { ReportsData.show-saved(); }
         }
     }
@@ -721,14 +716,7 @@ export component ReportsPage inherits Rectangle {
         Btn {
             text: Ui.tr("Open report"); primary: true; compact: true;
             enabled: ReportsData.dialogs && root.available;
-            clicked => { ReportsData.pick(false); }
-        }
-        Btn {
-            visible: ReportsData.loaded && !ReportsData.other-document;
-            min-width: self.visible ? 32px : 0px;
-            max-width: self.visible ? parent.width : 0px;
-            text: Ui.tr("Choose baseline"); compact: true; enabled: self.visible && ReportsData.dialogs && root.available;
-            clicked => { ReportsData.pick(true); }
+            clicked => { ReportsData.pick(); }
         }
         Btn {
             visible: ReportsData.loaded && !ReportsData.other-document;
@@ -775,4 +763,48 @@ export component ReportsPage inherits Rectangle {
     if ReportsData.loaded : ReportContent {
         y: ReportsData.storage-warning ? 139px : 97px; width: root.width; height: root.height - self.y;
     }
+}
+
+component CleanupHistory inherits FocusScope {
+    // The button that opened this list is gone. Escape needs a focus here.
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape { ReportsData.view-cleanups = false; return accept; }
+        return reject;
+    }
+    Card {
+        LabelText {
+            x: 22px; y: 16px; width: close.x - 34px; height: 36px;
+            text: Ui.tr("Cleanup history"); font-size: 25px; font-weight: 700;
+        }
+        close := Btn {
+            x: parent.width - 172px; y: 16px; width: 150px; compact: true; text: Ui.tr("Close");
+            clicked => { ReportsData.view-cleanups = false; }
+        }
+        Text {
+            x: 22px; y: 63px; width: parent.width - 44px; height: 42px;
+            color: Ui.muted; font-size: 14px; wrap: word-wrap;
+            text: Ui.tr("The last 500 cleanups. Recycled files and requests sent to other apps do not count as space freed.");
+        }
+        if ReportsData.cleanups.length == 0 : LabelText {
+            text: Ui.tr("No cleanups recorded yet."); color: Ui.muted; horizontal-alignment: center;
+        }
+        list := ListView {
+            x: 20px; y: 110px; width: parent.width - 40px; height: parent.height - 130px;
+            horizontal-scrollbar-policy: always-off;
+            for item[i] in ReportsData.cleanups : Rectangle {
+                height: max(74px, body.preferred-height + 24px); width: list.visible-width - 16px;
+                background: mod(i, 2) == 0 ? Ui.stripe : Ui.surface;
+                body := Text {
+                    x: 14px; width: parent.width - 28px; height: parent.height;
+                    color: Ui.ink; font-size: 15px; wrap: word-wrap; vertical-alignment: center; text: item;
+                }
+            }
+        }
+    }
+}
+
+export component ReportsPage inherits Rectangle {
+    if !ReportsData.view-cleanups : ReportBrowser { width: parent.width; height: parent.height; }
+    if ReportsData.view-cleanups : CleanupHistory { width: parent.width; height: parent.height; }
 }

@@ -113,7 +113,7 @@ component Summary inherits Rectangle {
     caption := LabelText {
         width: parent.width; height: 24px; y: number.y + number.height;
         text: DoneData.task == 1 ? Ui.tr("Freed by compression") : DoneData.task == 2 ? Ui.tr("Space taken up again")
-            : DoneData.task == 3 ? Ui.tr("Freed by hard links")
+            : DoneData.task == 3 ? Ui.tr("Freed by links")
             : DoneData.recycled-only ? Ui.tr("Moved to the Recycle Bin") : Ui.tr("Permanently removed");
         color: Ui.muted;
         font-size: 16px; horizontal-alignment: center;
@@ -194,7 +194,7 @@ component Details inherits Card {
             height: DoneData.task > 0 ? 96px : 192px;
             if DoneData.task > 0 : Stat {
                 label: DoneData.task == 1 ? Ui.tr("Freed by compression") : DoneData.task == 2 ? Ui.tr("Space taken up again")
-                    : Ui.tr("Freed by hard links");
+                    : Ui.tr("Freed by links");
                 value: DoneData.repacked-amount;
             }
             if DoneData.task > 0 : Stat {

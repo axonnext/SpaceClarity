@@ -170,6 +170,7 @@ impl Model for TypeList {
     fn row_data(&self, row: usize) -> Option<MapFolder> {
         let row = self.rows.get(row)?;
         Some(MapFolder {
+            free: false,
             entry: row.entry,
             title: row.title.as_str().into(),
             path: row.note.as_str().into(),

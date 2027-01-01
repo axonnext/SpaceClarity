@@ -7,6 +7,7 @@ pub(super) fn sample(now: u64) -> Journal {
         days: 365,
         ..Default::default()
     };
+    data.devices = crate::Core::health::demo(now);
     let findings = crate::Core::demo::findings();
     let gib = 1u64 << 30;
     let mib = 1u64 << 20;
@@ -75,6 +76,42 @@ pub(super) fn sample(now: u64) -> Journal {
                 bytes,
                 mapped: true,
                 literal: false,
+            });
+        }
+        if day <= 30 || matches!(day, 90 | 365) {
+            let users = 105_000_000_000u64
+                .saturating_sub(day.min(30) * 600 * mib + day.saturating_sub(30) * 140 * mib);
+            let games = 24_000_000_000 - if day >= 4 { 8 * gib } else { 0 };
+            data.frames.push(super::branches::Frame {
+                at,
+                root: r"C:\".into(),
+                nodes: [
+                    (r"C:\Users", users),
+                    (r"C:\Users\Demo", users.saturating_sub(2 * gib)),
+                    (
+                        r"C:\Users\Demo\Projects",
+                        46 * gib - day.min(30) * 450 * mib,
+                    ),
+                    (
+                        r"C:\Users\Demo\Projects\DemoProject",
+                        30 * gib - day.min(30) * 450 * mib,
+                    ),
+                    (
+                        r"C:\Users\Demo\Projects\DemoProject\target",
+                        25 * gib - day.min(30) * 450 * mib,
+                    ),
+                    (r"C:\Users\Demo\Videos", 22 * gib - day.min(30) * 150 * mib),
+                    (r"C:\Games", games),
+                    (r"C:\Games\Racing", games - 4 * gib),
+                    (r"C:\Games\Racing\Maps", games - 9 * gib),
+                ]
+                .into_iter()
+                .map(|(path, bytes)| super::branches::Branch {
+                    path: path.into(),
+                    bytes,
+                    complete: true,
+                })
+                .collect(),
             });
         }
         for (i, item) in findings.iter().take(5).enumerate() {

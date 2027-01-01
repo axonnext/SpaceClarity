@@ -1,8 +1,9 @@
 //! The selected reading is an observation. No path from this screen enters cleanup.
-use super::{MainWindow, Shared, TimelineData, TimelinePoint, TimelineRow};
+use super::{HealthFact, MainWindow, Shared, TimelineData, TimelinePoint, TimelineRow};
 use crate::Core::{
     catalog::display_label,
     format_bytes,
+    health::{Condition, Device, Kind, Verdict},
     history::{Delta, Forecast, History, Point, Regrowth},
     localise::{count, t},
     number,
@@ -31,12 +32,14 @@ pub(super) struct TimelineState {
     options: bool,
     pending: Option<Pending>,
     demo: bool,
+    folders: Vec<String>,
+    device: String,
 }
 
 fn bytes(n: u128) -> String {
     format_bytes(n.min(u128::from(u64::MAX)) as u64)
 }
-fn signed(n: i128) -> String {
+pub(super) fn signed(n: i128) -> String {
     let sign = if n < 0 {
         "−"
     } else if n > 0 {
@@ -49,7 +52,7 @@ fn signed(n: i128) -> String {
 fn rate(r: f64) -> String {
     format!("{}/{}", signed(r.round() as i128), t("day"))
 }
-fn scale(x: u128, max: u128) -> f32 {
+pub(super) fn scale(x: u128, max: u128) -> f32 {
     x.min(max) as f32 / max.max(1) as f32
 }
 fn day(at: u64) -> String {
@@ -264,6 +267,7 @@ fn movers(changes: Vec<Delta>) -> Vec<TimelineRow> {
                 path: Default::default(),
                 lookup_path: d.path.into(),
                 scope: d.scope.into(),
+                expandable: false,
                 fraction: scale(d.delta.unsigned_abs(), peak),
                 warm: d.delta > 0,
             }
@@ -282,7 +286,13 @@ fn nothing_changed(readings: usize, cursor: usize) -> &'static str {
     }
 }
 
-fn rewind(h: &History, data: &TimelineData, points: &[Point], cursor: usize) -> Vec<TimelineRow> {
+fn rewind(
+    h: &History,
+    data: &TimelineData,
+    points: &[Point],
+    cursor: usize,
+    parent: Option<&String>,
+) -> Vec<TimelineRow> {
     data.set_title(t("Free space by reading").into());
     data.set_summary(t("What changed?").into());
     data.set_footnote(t("Changes since the first reading shown. Scan locations and mapped folders may overlap. Select a row for details.").into());
@@ -315,7 +325,19 @@ fn rewind(h: &History, data: &TimelineData, points: &[Point], cursor: usize) -> 
     );
     data.set_empty(t(nothing_changed(points.len(), cursor)).into());
     if cursor > 0 {
-        movers(h.changes(first.at, p.at))
+        let tree = h.folder_tree(first.at, p.at);
+        let mut rows = if let Some(path) = parent {
+            data.set_summary(safe_display(path).into());
+            data.set_footnote(t("Only recorded subfolders are compared. Files directly in this folder can also affect the total.").into());
+            data.set_empty(t("No comparable changes found.").into());
+            movers(tree.children(path))
+        } else {
+            movers(h.changes(first.at, p.at))
+        };
+        for row in &mut rows {
+            row.expandable = row.scope == "Map" && tree.expandable(row.lookup_path.as_str());
+        }
+        rows
     } else {
         vec![]
     }
@@ -359,6 +381,7 @@ fn regrowth(h: &History, data: &TimelineData) -> Vec<TimelineRow> {
                     t("Scan again")
                 }
                 .into(),
+                expandable: false,
                 scope: Default::default(),
                 lookup_path: Default::default(),
                 path: if measured {
@@ -498,6 +521,7 @@ fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Ve
             .into(),
             value: rate(f.rate).into(),
             note: crate::Core::localise::confidence(&f.confidence).into(),
+            expandable: false,
             scope: Default::default(),
             lookup_path: Default::default(),
             path: format!(
@@ -517,6 +541,183 @@ fn forecast(h: &History, data: &TimelineData, days: u32, points: &[Point]) -> Ve
     rows
 }
 
+/// The drives of each type, by their place in the list. The type of the main
+/// drive comes first, and that drive is the first of its type. These are the
+/// tabs of the page. A drive that wasn't there at the last reading is left
+/// out. Its readings are kept for when it comes back.
+fn shelves(devices: &[Device], main: char) -> Vec<(Kind, Vec<usize>)> {
+    let last = devices.iter().map(Device::latest).max();
+    let there = |device: &Device| Some(device.latest()) == last;
+    let first = devices
+        .iter()
+        .position(|device| there(device) && device.holds(main));
+    let own = first.map(|index| devices[index].kind);
+    let mut kinds = vec![Kind::Solid, Kind::Disk, Kind::Unknown];
+    kinds.sort_by_key(|&kind| Some(kind) != own);
+    let drives = |kind| {
+        let mut drives: Vec<_> = (0..devices.len())
+            .filter(|&index| there(&devices[index]) && devices[index].kind == kind)
+            .collect();
+        drives.sort_by_key(|&index| (Some(index) != first, &devices[index].label));
+        drives
+    };
+    let shelves = kinds.into_iter().map(|kind| (kind, drives(kind)));
+    shelves.filter(|(_, drives)| !drives.is_empty()).collect()
+}
+
+/// Which tab a drive is on, and its place there. Without a drive, it is the
+/// main one.
+fn place(shelves: &[(Kind, Vec<usize>)], devices: &[Device], key: &str) -> (usize, usize) {
+    let found = shelves.iter().enumerate().find_map(|(tab, (_, drives))| {
+        let place = drives.iter().position(|&index| devices[index].id == key)?;
+        Some((tab, place))
+    });
+    found.unwrap_or_default()
+}
+
+fn show_condition(data: &TimelineData, kind: Kind, condition: &Condition) {
+    let count = |value: Option<u64>| value.map_or("—".into(), |value| number(value.into()));
+    let fact = |caption: &str, result: String, warm: bool| HealthFact {
+        caption: t(caption).into(),
+        result: result.into(),
+        warm,
+    };
+    let counted = |caption: &str, value: Option<u64>| {
+        fact(caption, count(value), value.is_some_and(|value| value > 0))
+    };
+    let or_dash = |value: Option<String>| value.unwrap_or_else(|| "—".into());
+    let unit = |text: &str, value: String| t(text).replacen("{}", &value, 1);
+    let mut facts = vec![
+        fact(
+            "Temperature",
+            or_dash(condition.temperature.map(|degrees| format!("{degrees} °C"))),
+            condition.verdict == Verdict::Hot,
+        ),
+        counted("Errors", condition.errors),
+        fact(
+            "Power-on time",
+            or_dash(
+                condition
+                    .hours
+                    .map(|hours| unit("{} h", number(hours.into()))),
+            ),
+            false,
+        ),
+        fact("Power cycles", count(condition.starts), false),
+    ];
+    let sectors = [
+        counted("Replaced sectors", condition.replaced),
+        counted("Sectors waiting to be replaced", condition.waiting),
+        counted("Unreadable sectors", condition.unreadable),
+    ];
+    if let Some(spare) = condition.spare {
+        let low = condition.verdict == Verdict::Spare;
+        facts.push(fact("Available spare", format!("{spare}%"), low));
+    } else if kind == Kind::Solid {
+        facts.push(counted("Replaced sectors", condition.replaced));
+    }
+    data.set_facts(ModelRc::new(VecModel::from(facts)));
+    data.set_sectors(ModelRc::new(VecModel::from(sectors.to_vec())));
+    data.set_verdict(t(condition.verdict.label()).into());
+    data.set_verdict_note(t(condition.verdict.note()).into());
+    data.set_verdict_level(condition.verdict.level());
+    data.set_lifetime_read(condition.read.map(format_bytes).unwrap_or_default().into());
+}
+
+fn health_page(h: &History, data: &TimelineData, key: &str, main: char) {
+    let now = crate::Core::now();
+    let names = |names: Vec<String>| {
+        let names: Vec<SharedString> = names.into_iter().map(SharedString::from).collect();
+        ModelRc::new(VecModel::from(names))
+    };
+    let devices = h.devices();
+    let shelves = shelves(devices, main);
+    let (tab, place) = place(&shelves, devices, key);
+    let label = |kind: Kind| match kind {
+        Kind::Solid => t("SSD endurance"),
+        Kind::Disk => t("HDD endurance"),
+        Kind::Unknown => t("Other drives"),
+    };
+    data.set_kinds(names(
+        shelves.iter().map(|&(kind, _)| label(kind)).collect(),
+    ));
+    data.set_kind(tab as i32);
+    let drives = shelves.get(tab).map_or(&[][..], |(_, drives)| drives);
+    let labels = drives
+        .iter()
+        .map(|&index| safe_display(&devices[index].label));
+    data.set_devices(names(labels.collect()));
+    data.set_physical(place as i32);
+    data.set_sampling(h.saving());
+    let item = drives.get(place).and_then(|&index| devices.get(index));
+    data.set_has_health(item.is_some() && h.retention() > 0);
+    data.set_health_message(
+        t(if h.retention() == 0 {
+            "Enable local history to record drive writes."
+        } else if h.saving() {
+            "Checking drive counters…"
+        } else {
+            "No supported physical drive reported write counters."
+        })
+        .into(),
+    );
+    let Some(disk) = item else {
+        return;
+    };
+    data.set_disk(disk.kind == Kind::Disk);
+    data.set_unknown(disk.kind == Kind::Unknown && !h.saving());
+    data.set_endurance_title(
+        match disk.kind {
+            Kind::Unknown => t("Drive endurance"),
+            kind => label(kind),
+        }
+        .into(),
+    );
+    let condition = disk.condition.clone().unwrap_or_default();
+    show_condition(data, disk.kind, &condition);
+    let Some(reading) = disk.summary(now) else {
+        return;
+    };
+    data.set_last_reading(local_date(reading.last).into());
+    data.set_write_totals(ModelRc::new(VecModel::from(
+        reading
+            .windows
+            .into_iter()
+            .map(|v| SharedString::from(v.map(format_bytes).unwrap_or_else(|| "—".to_owned())))
+            .collect::<Vec<_>>(),
+    )));
+    data.set_lifetime_written(
+        reading
+            .lifetime
+            .map(format_bytes)
+            .unwrap_or_else(|| t("Unavailable"))
+            .into(),
+    );
+    data.set_source(if reading.lifetime.is_some() {
+        "SMART".into()
+    } else {
+        t("Windows disk counters").into()
+    });
+    data.set_counted(reading.lifetime.is_some());
+    data.set_tbw(disk.tbw as i32);
+    data.set_wear(
+        reading
+            .used
+            .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| t("Unavailable"))
+            .into(),
+    );
+    data.set_days_left(
+        match reading.days {
+            Some(v) if v > 3652.5 => t("Over 10 years"),
+            Some(v) => format!("{} {}", number(v.ceil() as u128), t("days")),
+            None => t("Unavailable"),
+        }
+        .into(),
+    );
+    data.set_coverage(format!("{:.1} {}", reading.coverage as f64 / 86400., t("days")).into());
+}
+
 impl TimelineState {
     pub(super) fn new(demo: bool, history: Shared<History>) -> Self {
         Self {
@@ -528,15 +729,37 @@ impl TimelineState {
             next: Instant::now(),
             options: false,
             pending: None,
+            folders: vec![],
+            device: String::new(),
             demo,
         }
     }
+    /// The letter of the drive with Windows on it.
+    fn main_drive(&self) -> char {
+        let root = crate::Core::platform::system_drive();
+        let letter = root.to_string_lossy().chars().next();
+        let letter = letter.filter(|letter| letter.is_ascii_alphabetic() && !self.demo);
+        letter.unwrap_or('C')
+    }
+
+    /// The drive in this place on a tab of Drive Health.
+    fn drive_at(&self, tab: usize, place: usize) -> Option<String> {
+        let history = self.history.borrow();
+        let shelves = shelves(history.devices(), self.main_drive());
+        let index = *shelves.get(tab)?.1.get(place)?;
+        Some(history.devices()[index].id.clone())
+    }
+
     pub(super) fn select_system_history(&mut self) {
         self.history.borrow_mut().select_drive(0);
         self.days = super::HOME_HISTORY_DAYS;
     }
 
     pub(super) fn refresh(&mut self, w: &MainWindow, section: i32) {
+        self.folders.clear();
+        if section == super::HEALTH {
+            self.history.borrow_mut().sample_health();
+        }
         self.section = section;
         self.cursor = LATEST;
         self.playing = false;
@@ -594,17 +817,23 @@ impl TimelineState {
         if self.options {
             return;
         }
+        data.set_inside_folder(!self.folders.is_empty());
+        if self.section == super::HEALTH {
+            health_page(&h, &data, &self.device, self.main_drive());
+            return;
+        }
         let points = h.points(self.days);
         let cursor = self.cursor.min(points.len().saturating_sub(1));
         plot(&data, &points, cursor, self.section == 0);
         let rows = match self.section {
             3 => regrowth(&h, &data),
             4 => forecast(&h, &data, self.days, &points),
-            _ => rewind(&h, &data, &points, cursor),
+            _ => rewind(&h, &data, &points, cursor, self.folders.last()),
         };
         if self.demo && !h.error.is_empty() {
             data.set_error(format!("{}  ·  {}", t("Demo session"), h.error).into());
         }
+        data.set_openable(rows.iter().any(|row| row.expandable));
         data.set_rows(ModelRc::new(VecModel::from(rows)));
     }
     fn action(&mut self, w: &MainWindow, action: &str, value: i32) {
@@ -612,9 +841,46 @@ impl TimelineState {
         let last = data.get_count().saturating_sub(1).max(0) as usize;
         let n = value.max(0) as usize;
         let current = self.cursor.min(last);
+        if matches!(
+            action,
+            "range" | "seek" | "step" | "play" | "drive" | "confirm"
+        ) {
+            self.folders.clear();
+        }
         let was_playing = self.playing;
         self.playing = false;
         match action {
+            "children" if self.section == super::REWIND && value >= 0 => {
+                let Some(row) = data
+                    .get_rows()
+                    .row_data(n)
+                    .filter(|r| r.expandable && r.scope == "Map")
+                else {
+                    return;
+                };
+                self.folders.push(row.lookup_path.to_string());
+            }
+            "parent" if self.section == super::REWIND => {
+                self.folders.pop();
+            }
+            "sample" if self.section == super::HEALTH => self.history.borrow_mut().sample_health(),
+            "kind" | "physical" if self.section == super::HEALTH => {
+                let (tab, place) = if action == "kind" {
+                    (n, 0)
+                } else {
+                    (data.get_kind().max(0) as usize, n)
+                };
+                if let Some(id) = self.drive_at(tab, place) {
+                    self.device = id;
+                }
+            }
+            "rating" if self.section == super::HEALTH && value >= 0 => {
+                let place = |number: i32| number.max(0) as usize;
+                let shown = self.drive_at(place(data.get_kind()), place(data.get_physical()));
+                if let Some(id) = shown {
+                    self.history.borrow_mut().set_tbw(id, value as u32);
+                }
+            }
             "inspect" => {
                 // A playback tick must not replace the selected record while it is open.
                 data.set_playing(false);
@@ -625,12 +891,16 @@ impl TimelineState {
                     let h = self.history.borrow();
                     let points = h.points(self.days);
                     if let (Some(first), Some(selected)) = (points.first(), points.get(current)) {
-                        let samples = h.trail(
-                            row.lookup_path.as_str(),
-                            row.scope.as_str(),
-                            first.at,
-                            selected.at,
-                        );
+                        let samples = if !self.folders.is_empty() {
+                            h.branch_trail(row.lookup_path.as_str(), first.at, selected.at)
+                        } else {
+                            h.trail(
+                                row.lookup_path.as_str(),
+                                row.scope.as_str(),
+                                first.at,
+                                selected.at,
+                            )
+                        };
                         let mut trail =
                             format!("{}  ·  {}", t(row.scope.as_str()), t("Latest 20 readings"));
                         for (at, size) in samples {
@@ -771,6 +1041,69 @@ mod tests {
                 ("C:\\Downloads\\a\u{fffd}b", "C:\\Downloads\\a\u{fffd}b"),
             ]
         );
+    }
+
+    #[test]
+    fn the_type_of_the_main_drive_is_the_first_tab() {
+        let now = crate::Core::now();
+        let drive = |label: &str, kind: Kind, age: u64| {
+            let mut device = crate::Core::health::demo(now - age).remove(0);
+            device.id = label.into();
+            device.label = format!("{label}   ·   Drive");
+            device.kind = kind;
+            device
+        };
+        let tabs = |devices: &[Device], main: char| -> Vec<(Kind, Vec<String>)> {
+            let shelves = shelves(devices, main).into_iter();
+            let names = |drives: Vec<usize>| drives.into_iter().map(|i| devices[i].id.clone());
+            shelves
+                .map(|(kind, all)| (kind, names(all).collect()))
+                .collect()
+        };
+        let own = |names: &[&str]| {
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut devices = vec![
+            drive("D:", Kind::Disk, 0),
+            drive("B: E:", Kind::Solid, 0),
+            drive("C: F:", Kind::Solid, 0),
+            drive("G:", Kind::Disk, 0),
+        ];
+        // The main drive is an SSD, or a hard disk.
+        let solid = (Kind::Solid, own(&["C: F:", "B: E:"]));
+        assert_eq!(
+            tabs(&devices, 'C'),
+            [solid, (Kind::Disk, own(&["D:", "G:"]))]
+        );
+        let disk = (Kind::Disk, own(&["G:", "D:"]));
+        assert_eq!(
+            tabs(&devices, 'G'),
+            [disk, (Kind::Solid, own(&["B: E:", "C: F:"]))]
+        );
+        // Nothing chosen yet means the main drive. A choice is kept wherever
+        // the drive ends up.
+        let shown = |devices: &[Device], key: &str| place(&shelves(devices, 'G'), devices, key);
+        assert_eq!(shown(&devices, ""), (0, 0));
+        assert_eq!(shown(&devices, "D:"), (0, 1));
+        assert_eq!(shown(&devices, "C: F:"), (1, 1));
+        // Windows can't always tell.
+        devices[0].kind = Kind::Unknown;
+        let kinds = |devices: &[Device]| -> Vec<Kind> {
+            tabs(devices, 'C')
+                .into_iter()
+                .map(|(kind, _)| kind)
+                .collect()
+        };
+        assert_eq!(kinds(&devices), [Kind::Solid, Kind::Disk, Kind::Unknown]);
+        // Without other drives, there is one kind, and no tab for a drive that
+        // was unplugged before the last reading.
+        let old = [drive("C:", Kind::Disk, 0), drive("H:", Kind::Solid, 3600)];
+        assert_eq!(kinds(&old), [Kind::Disk]);
+        assert_eq!(place(&shelves(&old, 'C'), &old, "H:"), (0, 0));
+        assert!(shelves(&[], 'C').is_empty());
     }
 
     #[test]

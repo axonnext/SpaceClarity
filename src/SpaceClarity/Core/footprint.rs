@@ -52,6 +52,20 @@ pub(crate) struct Profile {
     pub bytes: u64,
     pub files: u64,
     pub parts: Vec<Part>,
+    /// None for a folder that no installed app was found for.
+    pub removal: Option<Removal>,
+}
+
+/// What helps to uninstall an app. None of it says how, or which files go.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Removal {
+    /// Steam's number for a game, and the file that is there while it is
+    /// installed.
+    pub game: Option<(u32, PathBuf)>,
+    /// The folder that an app from the Microsoft Store has for its data.
+    pub package: Option<PathBuf>,
+    /// The app's program folders.
+    pub programs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -191,6 +205,10 @@ struct Plan<'a> {
     stop: &'a AtomicBool,
     roots: BTreeMap<PathBuf, Root>,
     aliases: HashMap<String, String>,
+    /// Steam games and apps from the Microsoft Store, by their names.
+    removals: HashMap<String, Removal>,
+    /// The names of the apps that Windows lists, with where they are.
+    installed: Vec<(String, Vec<PathBuf>)>,
     remaining: usize,
     /// Manifests are read on several threads, which share this allowance.
     manifest_bytes: AtomicU64,
@@ -204,6 +222,8 @@ impl<'a> Plan<'a> {
             stop,
             roots: BTreeMap::new(),
             aliases: HashMap::new(),
+            removals: HashMap::new(),
+            installed: Vec::new(),
             remaining: MAX_DISCOVERY,
             manifest_bytes: AtomicU64::new(MAX_MANIFEST_BYTES),
             manifests_limited: AtomicBool::new(false),
@@ -524,6 +544,10 @@ impl<'a> Plan<'a> {
                 }
                 self.remember(name, dir);
                 games.insert(id.to_string(), name.to_owned());
+                if id != 228980 {
+                    self.removals.entry(name.to_lowercase()).or_default().game =
+                        Some((id, file.clone()));
+                }
                 self.insert(
                     apps.join("common").join(dir),
                     name,
@@ -552,6 +576,35 @@ impl<'a> Plan<'a> {
             }
         }
         Ok(())
+    }
+
+    /// What was found for uninstalling the app with this name.
+    fn removal(&self, name: &str) -> Option<Removal> {
+        if name == SHARED {
+            return None;
+        }
+        let name = name.to_lowercase();
+        let mut removal = self.removals.get(&name).cloned().unwrap_or_default();
+        removal.programs = self
+            .roots
+            .values()
+            .filter(|root| root.kind == Essential && root.name.to_lowercase() == name)
+            .map(|root| root.path.clone())
+            .collect();
+        let inside = |path: &PathBuf| {
+            let path = key(path);
+            removal
+                .programs
+                .iter()
+                .any(|folder| path.starts_with(key(folder)))
+        };
+        let known = removal.game.is_some()
+            || removal.package.is_some()
+            || self
+                .installed
+                .iter()
+                .any(|(app, paths)| app.to_lowercase() == name || paths.iter().any(inside));
+        known.then_some(removal)
     }
 
     fn game_data(
@@ -592,7 +645,7 @@ fn installed(
     shown: &Path,
     programs: &[PathBuf],
 ) -> io::Result<()> {
-    use crate::Core::catalog::system::{inventory_string, open_key, subkey_name};
+    use crate::Core::catalog::system::{inventory_string, open_key, string, subkey_name};
     let root = match open_key(hive, list, view) {
         Ok(Some(k)) => k,
         Ok(None) => return Ok(()),
@@ -641,6 +694,11 @@ fn installed(
             }
         };
         plan.remember(&name, &name);
+        let uninstaller = string(&k, "UninstallString")
+            .and_then(|line| crate::Core::engine::uninstalled::command(&line))
+            .map(|(program, _)| program);
+        plan.installed
+            .push((name.clone(), uninstaller.into_iter().collect()));
         let path = match inventory_string(&k, "InstallLocation") {
             Ok(Some(path)) => path,
             Ok(None) => continue,
@@ -662,6 +720,9 @@ fn installed(
         {
             if let Some(leaf) = path.file_name().and_then(|s| s.to_str()) {
                 plan.remember(&name, leaf);
+            }
+            if let Some((_, paths)) = plan.installed.last_mut() {
+                paths.push(path.clone());
             }
             plan.insert(path, &name, Essential, Source::Installed);
         }
@@ -748,6 +809,10 @@ fn discover(plan: &mut Plan<'_>) -> io::Result<()> {
                 .rsplit_once('_')
                 .map_or(folder, |(prefix, _)| prefix)
                 .to_owned();
+            plan.removals
+                .entry(name.to_lowercase())
+                .or_default()
+                .package = Some(package.clone());
             plan.insert(package, &name, User, Source::Folder);
         }
     }
@@ -1038,6 +1103,7 @@ impl Count {
                     bytes: 0,
                     files: 0,
                     parts: vec![],
+                    removal: None,
                 });
             app.bytes = app.bytes.saturating_add(bytes);
             app.files += files;
@@ -1091,7 +1157,11 @@ fn measure(plan: &Plan<'_>, limit: usize) -> io::Result<Inventory> {
     })?;
     check(plan.stop)?;
     count.limited |= meter.limited.load(Ordering::Relaxed);
-    Ok(count.finish())
+    let mut inventory = count.finish();
+    for app in &mut inventory.apps {
+        app.removal = plan.removal(&app.name);
+    }
+    Ok(inventory)
 }
 
 pub(crate) fn scan(stop: &AtomicBool) -> io::Result<Inventory> {
@@ -1281,7 +1351,11 @@ pub(crate) fn demo() -> Inventory {
             .parts
             .insert((name.into(), kind, path.into()), (mib * 1024 * 1024, files));
     }
-    count.finish()
+    let mut inventory = count.finish();
+    for app in &mut inventory.apps {
+        app.removal = Some(Removal::default());
+    }
+    inventory
 }
 
 #[cfg(test)]
@@ -1311,6 +1385,44 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn only_an_app_that_something_can_uninstall_has_the_button() {
+        let fixture = Fixture::new();
+        for file in [
+            "Programs/Git/git.exe",
+            "Programs/Canvas/canvas.exe",
+            "Programs/Loose/tool.exe",
+            "Data/Canvas/settings.ini",
+            "Data/cache-of-something/a.bin",
+        ] {
+            fixture.write(file, b"123");
+        }
+        let programs = fixture.0.join("Programs");
+        let stop = AtomicBool::new(false);
+        let mut plan = Plan::new(&stop);
+        plan.folders(&programs, Essential).unwrap();
+        plan.folders(&fixture.0.join("Data"), User).unwrap();
+        plan.installed = vec![
+            (
+                "Git version 2.52".into(),
+                vec![programs.join("Git/unins000.exe")],
+            ),
+            ("Canvas".into(), vec![]),
+        ];
+        let data = measure(&plan, 100).unwrap();
+        let removal = |name: &str| {
+            let app = data.apps.iter().find(|app| app.name == name).unwrap();
+            app.removal.as_ref()
+        };
+        assert_eq!(removal("Git").unwrap().programs, [programs.join("Git")]);
+        assert_eq!(
+            removal("Canvas").unwrap().programs,
+            [programs.join("Canvas")]
+        );
+        assert!(removal("Loose").is_none());
+        assert!(removal("cache-of-something").is_none());
     }
 
     #[test]
@@ -1567,6 +1679,11 @@ mod tests {
         assert_eq!(
             app.parts.iter().map(|p| p.kind).collect::<Vec<_>>(),
             [Essential, Workshop, Cache, User]
+        );
+        // Steam uninstalls it by its number. The manifest is gone afterwards.
+        assert_eq!(
+            app.removal.as_ref().unwrap().game,
+            Some((77, lib.join("steamapps/appmanifest_77.acf")))
         );
     }
 

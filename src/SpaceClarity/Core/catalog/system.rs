@@ -59,6 +59,54 @@ const OWN_FILES: &[GUID] = &[
     FOLDERID_Videos,
 ];
 
+/// Folders that Windows has a name for. Programs look for them there.
+const FIXED_PLACES: &[GUID] = &[
+    FOLDERID_CameraRoll,
+    FOLDERID_Contacts,
+    FOLDERID_Desktop,
+    FOLDERID_Documents,
+    FOLDERID_Downloads,
+    FOLDERID_Favorites,
+    FOLDERID_Links,
+    FOLDERID_LocalAppData,
+    FOLDERID_LocalAppDataLow,
+    FOLDERID_Music,
+    FOLDERID_Objects3D,
+    FOLDERID_Pictures,
+    FOLDERID_Playlists,
+    FOLDERID_Profile,
+    FOLDERID_Public,
+    FOLDERID_PublicDesktop,
+    FOLDERID_PublicDocuments,
+    FOLDERID_PublicDownloads,
+    FOLDERID_PublicMusic,
+    FOLDERID_PublicPictures,
+    FOLDERID_PublicVideos,
+    FOLDERID_RoamingAppData,
+    FOLDERID_SavedGames,
+    FOLDERID_SavedPictures,
+    FOLDERID_SavedSearches,
+    FOLDERID_Screenshots,
+    FOLDERID_SkyDrive,
+    FOLDERID_SkyDriveDocuments,
+    FOLDERID_SkyDrivePictures,
+    FOLDERID_UserProfiles,
+    FOLDERID_Videos,
+];
+
+pub(super) fn fixed_places() -> Vec<PathBuf> {
+    FIXED_PLACES.iter().filter_map(folder).collect()
+}
+
+/// Windows, and what is installed for every account.
+pub(super) fn installed_places() -> Vec<PathBuf> {
+    let Some(places) = locations() else {
+        return PROGRAM_FOLDERS.iter().filter_map(folder).collect();
+    };
+    let shared = [places.windows, places.common];
+    shared.into_iter().chain(places.programs).collect()
+}
+
 pub(super) fn own_files() -> Vec<PathBuf> {
     OWN_FILES.iter().filter_map(folder).collect()
 }
@@ -107,10 +155,12 @@ pub(super) fn locations() -> Option<Locations> {
         roaming: folder(&FOLDERID_RoamingAppData)?,
         low: folder(&FOLDERID_LocalAppDataLow),
         downloads: folder(&FOLDERID_Downloads),
+        documents: folder(&FOLDERID_Documents),
         windows,
         common,
         programs: PROGRAM_FOLDERS.iter().filter_map(folder).collect(),
         personal: PERSONAL_FOLDERS.iter().filter_map(folder).collect(),
+        own: own_files(),
     })
 }
 
@@ -159,6 +209,25 @@ pub(crate) fn open_key(parent: HKEY, path: &str, view: u32) -> Result<Option<Key
 
 pub(crate) fn string(key: &Key, name: &str) -> Option<String> {
     inventory_string(key, name).ok().flatten()
+}
+
+/// Whether a number that stands for yes or no is there and says yes.
+pub(crate) fn switched_on(key: &Key, name: &str) -> bool {
+    let name = wide(name);
+    let mut value = 0u32;
+    let mut bytes = size_of::<u32>() as u32;
+    let code = unsafe {
+        RegGetValueW(
+            key.0,
+            null(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut value).cast(),
+            &mut bytes,
+        )
+    };
+    code == ERROR_SUCCESS && value != 0
 }
 
 // Missing optional fields are common. A present field that we cannot read
@@ -351,11 +420,8 @@ fn collect_uninstall_names(
     Ok(())
 }
 
-pub(super) fn installed_names(
-    loc: &Locations,
-    stop: &AtomicBool,
-    access: Discovery,
-) -> Option<InstalledApps> {
+/// The apps in Windows' lists of installed apps.
+pub(super) fn registered_names(loc: &Locations, stop: &AtomicBool) -> Option<InstalledApps> {
     // Missing shell-folder paths leave gaps in both installation detection
     // and redirected personal-folder protection. Flag these results for explicit review.
     let mut installed = InstalledApps {
@@ -404,6 +470,16 @@ pub(super) fn installed_names(
         }
     }
     installed.partial |= !machine;
+    Some(installed)
+}
+
+/// Those, and what is in the folders for programs.
+pub(super) fn installed_names(
+    loc: &Locations,
+    stop: &AtomicBool,
+    access: Discovery,
+) -> Option<InstalledApps> {
+    let mut installed = registered_names(loc, stop)?;
     let programs = loc.local.join("Programs");
     let packages = loc.local.join("Packages");
     for root in loc.programs.iter().chain([&programs, &packages]) {
@@ -425,63 +501,56 @@ pub(super) fn installed_names(
 
 /// Snapshot executable names once per foreground scan. Never opens or terminates a process.
 pub(super) fn mark_running(rows: &mut [Rule]) {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if handle == INVALID_HANDLE_VALUE {
+    let Ok(running) = crate::Core::platform::running() else {
         return;
-    }
-    let mut names = HashSet::new();
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    let mut ok = unsafe { Process32FirstW(handle, &mut entry) };
-    while ok != 0 {
-        let end = entry
-            .szExeFile
-            .iter()
-            .position(|v| *v == 0)
-            .unwrap_or(entry.szExeFile.len());
-        names.insert(String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase());
-        ok = unsafe { Process32NextW(handle, &mut entry) };
-    }
-    unsafe {
-        CloseHandle(handle);
-    }
-    mark_running_names(rows, &names);
+    };
+    let names = running.into_iter().map(|mut process| {
+        process.name.make_ascii_lowercase();
+        process.name
+    });
+    mark_running_names(rows, &names.collect());
 }
 
 fn mark_running_names(rows: &mut [Rule], names: &HashSet<String>) {
     for rule in rows {
-        if !matches!(rule.group.as_str(), "Applications" | "Browsers") {
+        if !matches!(
+            rule.group.as_str(),
+            "Applications" | "Browsers" | DEVELOPERS | MODELS
+        ) {
             continue;
         }
-        let exe = match rule.label.as_str() {
-            "Google Chrome" | "Chromium" => "chrome.exe",
-            "Microsoft Edge" => "msedge.exe",
-            "Brave" => "brave.exe",
-            "Mozilla Firefox" => "firefox.exe",
-            "Vivaldi" => "vivaldi.exe",
-            "Opera" | "Opera GX" => "opera.exe",
-            "Discord" => "discord.exe",
-            "Discord PTB" => "discordptb.exe",
-            "Discord Canary" => "discordcanary.exe",
-            "Microsoft Teams" => "ms-teams.exe",
-            "Microsoft Teams Classic" => "teams.exe",
-            "Spotify" | "Spotify streaming cache" => "spotify.exe",
-            "Slack" => "slack.exe",
+        // An AI model has the name of the app before its own.
+        let label = rule
+            .label
+            .split_once(" — ")
+            .map_or(&*rule.label, |(app, _)| app);
+        let exe = match label {
             "Visual Studio Code" => "code.exe",
+            "Visual Studio" => "devenv.exe",
+            "Android Studio" => "studio64.exe",
+            "IntelliJ IDEA" => "idea64.exe",
+            "PyCharm" => "pycharm64.exe",
+            "WebStorm" => "webstorm64.exe",
+            "PhpStorm" => "phpstorm64.exe",
+            "GoLand" => "goland64.exe",
+            "Rider" => "rider64.exe",
+            "CLion" => "clion64.exe",
+            "RustRover" => "rustrover64.exe",
+            "DataGrip" => "datagrip64.exe",
+            "RubyMine" => "rubymine64.exe",
+            "DataSpell" => "dataspell64.exe",
+            "LM Studio" => "lm studio.exe",
+            "GPT4All" => "chat.exe",
+            "ComfyUI" => "comfyui.exe",
+            "Docker Desktop" => "docker desktop.exe",
+            "VSCodium" => "vscodium.exe",
+            "Cursor" => "cursor.exe",
+            "Windsurf" => "windsurf.exe",
             "Visual Studio Code Insiders" => "code-insiders.exe",
-            "Epic Games Launcher" => "epicgameslauncher.exe",
-            "Steam browser cache" => "steam.exe",
-            "Battle.net" => "battle.net.exe",
-            "EA app" => "eadesktop.exe",
-            "Ubisoft Connect" => "upc.exe",
-            "Riot Client" => "riotclientservices.exe",
-            "GOG Galaxy" => "galaxyclient.exe",
-            _ => continue,
+            _ => match programs::process(label) {
+                Some(exe) => exe,
+                None => continue,
+            },
         };
         rule.running = names.contains(exe);
     }

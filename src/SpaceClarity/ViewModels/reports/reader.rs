@@ -1,6 +1,6 @@
 //! A continuous, read-only document. Each section stores only a heading and
 //! a range. Even the full folder list is formatted one visible row at a time.
-use super::{Document, Report, ReportRow, Tab, map_info, number, storage::Change, t, table};
+use super::{Document, Report, ReportRow, Tab, map_info, number, t, table};
 use crate::Core::spacemap::safe_display;
 use slint::{Model, ModelExt, ModelRc, SharedString};
 #[cfg(test)]
@@ -86,12 +86,7 @@ struct Section {
     len: usize,
 }
 
-pub(in crate::ViewModels) fn scan(
-    report: Arc<Report>,
-    changes: Arc<Vec<Change>>,
-    baseline: &str,
-    compatible: bool,
-) -> ModelRc<ReportRow> {
+pub(in crate::ViewModels) fn scan(report: Arc<Report>) -> ModelRc<ReportRow> {
     let mut sections = Vec::new();
     let mut add = |title: &str, detail: String, contents: Contents, len: usize| {
         sections.push(Section {
@@ -106,23 +101,6 @@ pub(in crate::ViewModels) fn scan(
             len,
         });
     };
-    if !baseline.is_empty() {
-        let mut note = baseline.to_owned();
-        if changes.is_empty() {
-            note.push_str("  ·  ");
-            note.push_str(&t(if compatible {
-                Tab::Changes.empty_message()
-            } else {
-                "The selected scans cannot be compared."
-            }));
-        }
-        add(
-            "Changes",
-            note,
-            Contents::Records(Tab::Changes),
-            changes.len(),
-        );
-    }
     if crate::Core::document::has_cleanup(&report) {
         add(
             "Cleanup candidates",
@@ -196,7 +174,7 @@ pub(in crate::ViewModels) fn scan(
             }
             let mut row = match section.contents {
                 Contents::Summary => unreachable!("a summary has no data rows"),
-                Contents::Records(tab) => table::entry(&report, &changes, tab, index),
+                Contents::Records(tab) => table::entry(&report, tab, index),
                 Contents::System => {
                     let file = &report.space_map.as_ref().unwrap().system_files[index];
                     ReportRow {
@@ -280,7 +258,7 @@ mod tests {
             crate::Core::format_bytes(candidate.bytes),
             format!("{}  {}", t("Files"), number(candidate.files.into())),
         ];
-        let model = scan(Arc::new(report), Arc::default(), "", true);
+        let model = scan(Arc::new(report));
         let (body, page, pages) = plain_page(&model, 0);
         assert_eq!((page, pages), (0, 1));
         assert!(body.starts_with(&format!("{}  (7)", t("Cleanup candidates"))));
@@ -306,7 +284,7 @@ mod tests {
         let mut report = crate::Core::storage::sample_report().unwrap();
         let path = format!(r"C:\{}\Archive.zip", "Some long folder\\".repeat(100));
         report.findings[0].path.clone_from(&path);
-        let model = scan(Arc::new(report), Arc::default(), "", true);
+        let model = scan(Arc::new(report));
         let titles: Vec<_> = model
             .iter()
             .filter(|r| r.section)
@@ -353,7 +331,7 @@ mod tests {
         for report in [report, Report::new(&[], None)] {
             let exported = crate::Core::document::report_text(&report).unwrap();
             let expected_rows = report.findings.len() + 1;
-            let model = scan(Arc::new(report), Arc::default(), "", true);
+            let model = scan(Arc::new(report));
             let (plain, _, _) = plain_page(&model, 0);
             for text in [plain.as_str(), exported.as_str()] {
                 assert!(text.contains(&t("Cleanup candidates")));
@@ -365,24 +343,17 @@ mod tests {
     }
 
     #[test]
-    fn map_only_reports_and_comparisons_have_readable_headings() {
+    fn map_only_reports_have_readable_headings() {
         let mut report = crate::Core::storage::sample_report().unwrap();
         report.findings.clear();
         let exported = crate::Core::document::report_text(&report).unwrap();
-        let model = scan(Arc::new(report), Arc::default(), "earlier.axn2", false);
+        let model = scan(Arc::new(report));
         let (plain, _, _) = plain_page(&model, 0);
         for text in [plain.as_str(), exported.as_str()] {
             assert!(text.contains(&t("Disk Atlas")));
             assert!(!text.contains(&t("Cleanup candidates")));
         }
         let first = model.row_data(0).unwrap();
-        assert_eq!(first.label.as_str(), t("Changes"));
-        assert!(first.path.contains("earlier.axn2"));
-        assert!(
-            first
-                .path
-                .contains(&t("The selected scans cannot be compared."))
-        );
-        assert_eq!(model.row_data(1).unwrap().label.as_str(), t("Disk Atlas"));
+        assert_eq!(first.label.as_str(), t("Disk Atlas"));
     }
 }

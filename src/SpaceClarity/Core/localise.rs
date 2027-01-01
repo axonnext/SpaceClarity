@@ -220,7 +220,7 @@ impl Pack {
 }
 
 /// The largest language file SpaceClarity reads. Each shipped file is
-/// under 100 KiB. A larger file is reported and skipped before it is read in
+/// under 120 KiB. A larger file is reported and skipped before it is read in
 /// full, so it never slows a launch, and every other language still loads.
 const PACK_LIMIT: u64 = 1024 * 1024;
 const TOO_LARGE: &str = "Language file too large";
@@ -655,6 +655,21 @@ pub fn set_language(tag: &str) {
 pub fn t(key: &str) -> String {
     catalogue().translate(key, ACTIVE.read().unwrap().index)
 }
+/// The code of the language shown, in small letters.
+pub(crate) fn language() -> String {
+    normalise(&catalogue().packs[ACTIVE.read().unwrap().index].code)
+}
+/// The font that Windows itself uses for the language shown, if the usual one
+/// doesn't have its characters. Japanese and Chinese write many of the same
+/// characters differently, so they can't share a substitute.
+pub(crate) fn font() -> &'static str {
+    match language().as_str() {
+        "ja" => "Yu Gothic UI",
+        "ko" => "Malgun Gothic",
+        "zh-cn" => "Microsoft YaHei UI",
+        _ => "",
+    }
+}
 /// A text from the language before, in the one shown now. `None` if it isn't
 /// one of SpaceClarity's own texts, or has something else in it.
 pub(crate) fn again(text: &str) -> Option<String> {
@@ -789,6 +804,15 @@ pub fn details() -> Vec<String> {
         rows.push(tr("No issues found"));
     }
     rows
+}
+
+/// What a text is in every language, if it is one of SpaceClarity's own.
+#[cfg(test)]
+pub(crate) fn in_every_language(text: &str) -> Option<Vec<(String, String)>> {
+    let c = catalogue();
+    let known = KEYS.iter().any(|&(key, _)| key == text);
+    let shown = |index: usize| (c.packs[index].code.clone(), c.translate(text, index));
+    known.then(|| (0..c.packs.len()).map(shown).collect())
 }
 
 /// Every dictionary Setup installs, from its manifest (see build.rs).
@@ -972,7 +996,9 @@ mod tests {
         // Canadian French comes first after English. The rest follow by name.
         assert_eq!(
             tags,
-            ["auto", "en", "fr-CA", "pt-BR", "vi", "ru", "zh-CN"]
+            [
+                "auto", "en", "fr-CA", "de", "es", "pt-BR", "vi", "tr", "ru", "ja", "zh-CN", "ko"
+            ]
         );
     }
 
@@ -1028,6 +1054,11 @@ mod tests {
             ("vi_VN", "vi"),
             ("pt-BR", "pt-BR"),
             ("zh-Hans", "zh-CN"),
+            ("de-AT", "de"),
+            ("es-MX", "es"),
+            ("ja-JP", "ja"),
+            ("ko-KR", "ko"),
+            ("tr_TR.UTF-8", "tr"),
         ] {
             assert_eq!(auto(system), c.find(code).unwrap());
         }
@@ -1174,13 +1205,13 @@ mod tests {
     }
 
     #[test]
-    fn a_seventh_language_loads_with_every_check_the_shipped_ones_get() {
-        let seventh = renamed("eo", "Esperanto");
+    fn another_language_loads_with_every_check_the_shipped_ones_get() {
+        let another = renamed("eo", "Esperanto");
         let c = Catalogue::load(
             SHIPPED
                 .iter()
                 .map(|&(name, text)| (name.to_owned(), Ok(text.to_owned())))
-                .chain([("eo.axn2".to_owned(), Ok(seventh))]),
+                .chain([("eo.axn2".to_owned(), Ok(another))]),
         );
         assert!(c.errors.is_empty(), "{:?}", c.errors);
         assert_eq!(c.packs.len(), SHIPPED.len() + 1);

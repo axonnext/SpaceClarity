@@ -1,14 +1,17 @@
-//! Find files with the same contents. Chosen copies move to the Recycle Bin,
-//! or become another name for one that stays. The search only reads. Before a
-//! copy goes, it is compared byte for byte with one that stays, while neither
-//! of them can be changed.
+//! Find files with the same contents, and folders with the same files. Chosen
+//! copies move to the Recycle Bin, or files become another name for one that
+//! stays. The search only reads. Before a copy goes, it is compared byte for
+//! byte with one that stays, while neither of them can be changed.
 use super::*;
 use crate::Core::threads::{self, Lanes, Medium};
-use recycling::request;
+
+mod folders;
+use folders::within;
 use std::{
     io::{Read, Seek, SeekFrom},
     sync::atomic::AtomicU64,
 };
+use whole::{Retired, retire_file};
 
 /// Read at a time. A multiple of 16, which `Digest` depends on.
 const CHUNK: usize = 1 << 20;
@@ -49,6 +52,8 @@ pub(crate) struct Search {
     pub(crate) least: u64,
     /// Read only samples of the largest files.
     pub(crate) samples: bool,
+    /// Folders that Settings leaves out.
+    pub(crate) without: catalog::LeftOut,
 }
 
 /// What a search has done so far, for the window to show.
@@ -134,13 +139,17 @@ impl Twin {
     }
 }
 
-/// Files with the same contents, the oldest first.
+/// Files or folders with the same contents, the oldest first.
 #[derive(Clone, Debug)]
 pub(crate) struct Group {
     pub(crate) bytes: u64,
+    /// How many files each of these folders has in it. Zero for files.
+    pub(crate) inside: u64,
     /// Only samples of these files were compared.
     pub(crate) probable: bool,
     pub(crate) twins: Vec<Twin>,
+    /// Copies that aren't listed, because they are in the copy of a folder.
+    pub(crate) covered: Vec<Twin>,
 }
 
 impl Group {
@@ -151,9 +160,22 @@ impl Group {
         });
         Self {
             bytes,
+            inside: 0,
             probable,
             twins,
+            covered: Vec::new(),
         }
+    }
+
+    /// The number of files that one copy is.
+    pub(crate) fn files(&self) -> u64 {
+        self.inside.max(1)
+    }
+
+    /// The copy that stays if every other one goes: the first that can't be
+    /// chosen, or the oldest.
+    fn keeper(&self) -> usize {
+        self.twins.iter().position(Twin::stays).unwrap_or(0)
     }
 
     /// What all copies but one take up.
@@ -187,6 +209,9 @@ pub(crate) type Copied<'a> = (&'a str, u64, bool);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Found {
     pub(crate) groups: Vec<Group>,
+    /// Folders that are equal as a whole, each before the ones inside it.
+    /// Their files are in `groups` too.
+    pub(crate) folders: Vec<Group>,
     /// Files looked at.
     pub(crate) files: u64,
     /// Files and folders that couldn't be compared.
@@ -194,24 +219,47 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    fn new(mut groups: Vec<Group>, files: u64, missed: u64) -> Self {
-        groups.retain(|group| group.twins.len() > 1);
-        groups.sort_by(|a, b| {
-            b.extra()
-                .cmp(&a.extra())
-                .then_with(|| a.twins[0].path.cmp(&b.twins[0].path))
-        });
+    fn new(groups: Vec<Group>, mut folders: Vec<Group>, files: u64, missed: u64) -> Self {
+        folders.retain(|group| group.twins.len() > 1);
         Self {
-            groups,
+            groups: sorted(groups),
+            folders,
             files,
             missed,
         }
     }
 
-    pub(crate) fn extra(&self) -> u64 {
-        self.groups
-            .iter()
-            .fold(0, |sum, group| sum.saturating_add(group.extra()))
+    /// The list for copies that go: equal folders as a whole, and what isn't
+    /// in a copy of one of them. Only files can become links.
+    pub(crate) fn listed(&self, links: bool) -> Vec<Group> {
+        if links || self.folders.is_empty() {
+            return self.groups.clone();
+        }
+        let mut copies: HashSet<PathBuf> = HashSet::new();
+        let mut listed = Vec::new();
+        for group in self.folders.iter().chain(&self.groups) {
+            let twins = group.twins.iter().cloned();
+            let (covered, twins) = twins.partition(|twin| within(&twin.path, &copies));
+            let group = Group {
+                twins,
+                covered,
+                ..*group
+            };
+            if group.twins.len() < 2 {
+                continue;
+            }
+            if group.inside > 0 {
+                if group.twins.iter().all(Twin::stays) {
+                    continue;
+                }
+                let keeper = group.keeper();
+                let others = group.twins.iter().enumerate();
+                let others = others.filter(|&(index, _)| index != keeper);
+                copies.extend(others.map(|(_, twin)| twin.path.clone()));
+            }
+            listed.push(group);
+        }
+        sorted(listed)
     }
 
     /// What is left of the list after these files have gone.
@@ -225,31 +273,46 @@ impl Found {
     }
 
     fn left(&self, gone: &HashSet<PathBuf>, linked: &HashMap<PathBuf, Option<Stamp>>) -> Self {
-        let left = |twin: &Twin| {
-            let stays = !gone.contains(&twin.path);
+        let file = |twin: &Twin| {
+            let stays = !within(&twin.path, gone);
             stays.then(|| match linked.get(&twin.path) {
                 Some(stamp) => twin.linked(stamp.clone()),
                 None => twin.clone(),
             })
         };
-        let groups = self
-            .groups
-            .iter()
-            .map(|group| Group {
-                bytes: group.bytes,
-                probable: group.probable,
+        let left = |groups: &[Group], left: &dyn Fn(&Twin) -> Option<Twin>| {
+            let group = |group: &Group| Group {
                 twins: group.twins.iter().filter_map(left).collect(),
-            })
-            .collect();
-        Self::new(groups, self.files, self.missed)
+                covered: Vec::new(),
+                ..*group
+            };
+            groups.iter().map(group).collect()
+        };
+        // A folder that has lost one of its files isn't equal to the others.
+        let changed: HashSet<&Path> = if self.folders.is_empty() {
+            HashSet::new()
+        } else {
+            let files = gone.iter().chain(linked.keys());
+            files.flat_map(|path| path.ancestors()).collect()
+        };
+        let folder = |twin: &Twin| {
+            let stays = !changed.contains(twin.path.as_path()) && !within(&twin.path, gone);
+            stays.then(|| twin.clone())
+        };
+        Self::new(
+            left(&self.groups, &file),
+            left(&self.folders, &folder),
+            self.files,
+            self.missed,
+        )
     }
 
     /// Fictional files. Nothing about them can lead to a real one.
-    pub(crate) fn demo(groups: Vec<(u64, Vec<Copied>)>, files: u64, samples: bool) -> Self {
+    pub(crate) fn demo(groups: Vec<(u64, u64, Vec<Copied>)>, files: u64, samples: bool) -> Self {
         let now = SystemTime::now();
-        let groups = groups
+        let groups: Vec<Group> = groups
             .into_iter()
-            .map(|(bytes, twins)| {
+            .map(|(inside, bytes, twins)| {
                 let twins = twins
                     .into_iter()
                     .map(|(path, days, fixed)| Twin {
@@ -260,19 +323,45 @@ impl Found {
                         stamp: None,
                     })
                     .collect();
-                Group::new(bytes, samples && bytes > SAMPLED, twins)
+                Group {
+                    inside,
+                    ..Group::new(bytes, samples && bytes > SAMPLED * inside.max(1), twins)
+                }
             })
             .collect();
-        Self::new(groups, files, 0)
+        let (folders, groups) = groups.into_iter().partition(|group| group.inside > 0);
+        Self::new(groups, folders, files, 0)
     }
+}
+
+/// Leave out what is alone. The groups that waste the most come first.
+fn sorted(mut groups: Vec<Group>) -> Vec<Group> {
+    groups.retain(|group| group.twins.len() > 1);
+    groups.sort_by(|a, b| {
+        b.extra()
+            .cmp(&a.extra())
+            .then_with(|| a.twins[0].path.cmp(&b.twins[0].path))
+    });
+    groups
 }
 
 /// Copies to move to the Recycle Bin or to replace, and the ones that stay.
 #[derive(Clone, Debug)]
 pub(crate) struct Choice {
+    /// Only the target displayed for this choice may be used for symbolic links.
+    pub(crate) symbolic: bool,
     pub(crate) bytes: u64,
+    /// How many files each of these folders has in it. Zero for files.
+    pub(crate) inside: u64,
     pub(crate) going: Vec<Twin>,
     pub(crate) staying: Vec<Twin>,
+}
+
+impl Choice {
+    /// The number of files that one copy is.
+    pub(crate) fn files(&self) -> u64 {
+        self.inside.max(1)
+    }
 }
 
 /// Places that belong to Windows, to programs or to games. Two of their files
@@ -331,7 +420,7 @@ impl Private {
 /// public domain. It tells files apart and protects nothing: `keeper` looks
 /// at every byte again before a copy goes.
 #[derive(Default)]
-struct Digest(u64, u64, u64);
+pub(super) struct Digest(u64, u64, u64);
 
 impl Digest {
     const C1: u64 = 0x87c3_7b91_1142_53d5;
@@ -352,7 +441,7 @@ impl Digest {
     }
 
     /// Only the last part may have a length that isn't a multiple of 16.
-    fn add(&mut self, data: &[u8]) {
+    pub(super) fn add(&mut self, data: &[u8]) {
         let word = |bytes: &[u8]| {
             let mut word = [0; 8];
             word[..bytes.len()].copy_from_slice(bytes);
@@ -384,7 +473,7 @@ impl Digest {
         }
     }
 
-    fn finish(self) -> u128 {
+    pub(super) fn finish(self) -> u128 {
         fn mix(mut k: u64) -> u64 {
             k = (k ^ (k >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
             k = (k ^ (k >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
@@ -447,11 +536,17 @@ impl Candidate {
     /// Open the file that was listed. Other programs may go on using it.
     fn open(&self) -> io::Result<(fs::File, Stamp, bool)> {
         let (file, stamp, linked) = fs_guard::open_twin(&self.entry)?;
-        if stamp.cleanup_allowed() {
+        if stamp.cleanup_allowed() || stamp.explorer_file(self.path()) {
             Ok((file, stamp, linked))
         } else {
             Err(changed())
         }
+    }
+
+    /// How long it takes to look at the edges. Opening a file takes about as
+    /// long as reading 64 KiB.
+    fn effort(&self) -> u64 {
+        2 * EDGE as u64 + self.bytes.min(2 * EDGE as u64)
     }
 
     /// Whether the edges are the whole file.
@@ -614,23 +709,54 @@ pub(crate) fn search(
     cancel: &AtomicBool,
     watch: &Watch,
 ) -> Option<Found> {
+    let least = search.least.max(1);
     let wanted = listing::Wanted {
         folders: &search.folders,
-        least: search.least,
-        skip: &|path| private.named(path),
+        least,
+        shapes: true,
+        movable: None,
+        skip: &|path| private.named(path) || search.without.is(path),
     };
     let listing::Listing {
         trees,
+        shapes,
         drives,
-        lanes,
+        mut lanes,
         mut missed,
+        ..
     } = listing::list(&wanted, &watch.files, cancel)?;
+    // In folders that can be equal every file counts, also the small ones.
+    let protected = protected_directories().ok();
+    let likely = match protected {
+        Some(_) => folders::likely(&shapes, &search.folders),
+        None => Vec::new(),
+    };
+    let inside = listing::Wanted {
+        folders: &likely,
+        least: 0,
+        shapes: false,
+        movable: protected.as_ref(),
+        skip: &|_| false,
+    };
+    let inside = listing::list(&inside, &AtomicU64::new(0), cancel)?;
+    let mut small = Vec::new();
+    for (folder, files) in likely.iter().zip(&inside.trees) {
+        let lane = lanes.drive(folder);
+        for file in files {
+            if let &ScanEntry::File(ref path, bytes, id, modified) = file
+                && bytes < least
+            {
+                small.push((ScanEntry::File(path.clone(), bytes, id, modified), lane));
+            }
+        }
+    }
     let mut listed = Vec::new();
     let mut ids = HashSet::new();
-    for (entry, &lane) in trees
+    for (entry, lane) in trees
         .into_iter()
         .zip(&drives)
-        .flat_map(|(files, lane)| files.into_iter().map(move |file| (file, lane)))
+        .flat_map(|(files, &lane)| files.into_iter().map(move |file| (file, lane)))
+        .chain(small)
     {
         // Another name for the same file isn't a second copy.
         if let ScanEntry::File(_, bytes, id, _) = entry
@@ -651,13 +777,27 @@ pub(crate) fn search(
     let mut files = shared(listed, |file| file.bytes);
     // Neighbours on the drive come one after the other.
     files.sort_by(|a, b| a.path().cmp(b.path()));
-    if !read(
-        &mut files,
-        &lanes.media,
-        &mut missed,
-        cancel,
-        Candidate::edges,
-    ) {
+    let length = |file: &Candidate| {
+        if file.sampled(search.samples) {
+            SAMPLES * CHUNK as u64
+        } else {
+            file.bytes
+        }
+    };
+    // How much there is to read. Few of the larger files need more than their
+    // edges, but which ones do isn't known yet.
+    let edges: u64 = files.iter().map(Candidate::effort).sum();
+    let rest = |files: &[Candidate]| -> u64 {
+        let large = files.iter().filter(|file| !file.small());
+        large.fold(0, |sum, file| sum.saturating_add(length(file)))
+    };
+    let whole = edges.saturating_add(rest(&files));
+    watch.total.store(whole, Ordering::Relaxed);
+    if !read(&mut files, &lanes.media, &mut missed, cancel, |file| {
+        let look = file.edges();
+        watch.done.fetch_add(file.effort(), Ordering::Relaxed);
+        look
+    }) {
         return None;
     }
     let digest = |file: &Candidate| (file.bytes, file.read.as_ref().map(|look| look.digest));
@@ -667,14 +807,7 @@ pub(crate) fn search(
         shared(files, digest)
     };
     let (small, mut large): (Vec<_>, Vec<_>) = same(files).into_iter().partition(Candidate::small);
-    let length = |file: &Candidate| {
-        if file.sampled(search.samples) {
-            SAMPLES * CHUNK as u64
-        } else {
-            file.bytes
-        }
-    };
-    let total = large.iter().fold(0, |sum, file| sum + length(file));
+    let total = edges.saturating_add(rest(&large));
     watch.total.store(total, Ordering::Relaxed);
     large.sort_by(|a, b| a.path().cmp(b.path()));
     if !read(&mut large, &lanes.media, &mut missed, cancel, |file| {
@@ -687,21 +820,30 @@ pub(crate) fn search(
         return None;
     }
     let mut groups: Vec<Group> = Vec::new();
+    let mut known = HashMap::new();
     let mut last = None;
     for file in small.into_iter().chain(same(large)) {
         let key = digest(&file);
         let probable = file.sampled(search.samples);
-        let (ScanEntry::File(path, ..), Some(look)) = (file.entry, file.read) else {
+        let (ScanEntry::File(path, _, id, _), Some(look)) = (file.entry, file.read) else {
             continue;
         };
+        known.insert(
+            id,
+            folders::Known {
+                digest: look.digest,
+                probable,
+                linked: look.linked,
+            },
+        );
+        // What Explorer keeps in a folder only goes with that.
+        if file.bytes < least || !look.stamp.cleanup_allowed() {
+            continue;
+        }
         let twin = Twin::new(path, look.stamp, look.linked);
         match groups.last_mut() {
             Some(group) if last == Some(key) => group.twins.push(twin),
-            _ => groups.push(Group {
-                bytes: file.bytes,
-                probable,
-                twins: vec![twin],
-            }),
+            _ => groups.push(Group::new(file.bytes, probable, vec![twin])),
         }
         last = Some(key);
     }
@@ -709,7 +851,15 @@ pub(crate) fn search(
         .into_iter()
         .map(|group| Group::new(group.bytes, group.probable, group.twins))
         .collect();
-    Some(Found::new(groups, watch.files(), missed))
+    let folders = folders::Folders {
+        chosen: &search.folders,
+        shapes: &shapes,
+        likely: &likely,
+        files: &inside.trees,
+        fixed: &inside.fixed,
+    };
+    let folders = folders.equal(&known);
+    Some(Found::new(groups, folders, watch.files(), missed))
 }
 
 /// Compare two open files to the last byte.
@@ -810,31 +960,12 @@ fn retire(
     cancel: &AtomicBool,
     transfer: impl FnOnce(&Path, &fs::File) -> io::Result<()>,
     ask: impl FnOnce(&io::Error) -> bool,
-) -> Result<Destination, Explanation> {
-    let failed = |error: io::Error| {
-        if stopped(cancel) {
-            CANCELLED
-        } else if platform::recycle_too_large(&error) {
-            (
-                "The item was too large for the Recycle Bin.",
-                "Nothing was deleted. Scan again to review your options.",
-            )
-        } else {
-            file_failure(&error)
-        }
-    };
+) -> Result<Retired, Explanation> {
+    let failed = |error: io::Error| recycling::failure(&error, cancel);
     let (_above, file, now) = hold(twin, failed)?;
     let _kept = keeper(&file, &now, staying, false, cancel).map_err(failed)??;
-    let destination = request(cancel, || transfer(&twin.path, &file), ask).map_err(failed)?;
-    if destination == Destination::ConfirmedPermanent {
-        // The handles above still keep both files as they were compared.
-        let (file, again) = open(&twin.path, Access::Delete).map_err(failed)?;
-        if again != now {
-            return Err(CHANGED);
-        }
-        fs_guard::remove(&file, &twin.path, false).map_err(failed)?;
-    }
-    Ok(destination)
+    // The handles above keep both files as they were compared.
+    retire_file(&twin.path, &file, &now, cancel, transfer, ask).map_err(failed)
 }
 
 /// Give the file that stays another name in place of the one at `path`. That
@@ -867,9 +998,73 @@ fn put_link(kept: &Kept, path: &Path) -> io::Result<()> {
     })
 }
 
+const SYMBOLIC_FAILED: Explanation = (
+    "Windows could not create the symbolic link.",
+    "Check link permissions and drive support. The copy was kept.",
+);
+/// Why Windows makes no symbolic links, and what to do about it.
+pub(crate) const SYMBOLIC_REFUSED: Explanation = (
+    "Windows only lets administrators make symbolic links, unless Developer Mode is on.",
+    "Restart SpaceClarity as administrator from Home, or turn on Developer Mode in Windows Settings.",
+);
+
+/// The target stays pinned by its original name. Stage the link in the
+/// destination directory so a failed creation or rename leaves the copy intact.
+/// No untrusted target is followed while verifying or discarding the staged link.
+fn put_symbolic(kept: &Kept, path: &Path, expected: &Stamp, cancel: &AtomicBool) -> io::Result<()> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let folder = path.parent().ok_or_else(changed)?;
+    if !catalog::local_volume(kept.path) || !catalog::local_volume(path) {
+        return Err(changed());
+    }
+    let mut tries = 0;
+    let new = loop {
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let new = folder.join(format!(
+            "~SpaceClarity-{:x}-{serial:x}.link",
+            std::process::id()
+        ));
+        match platform::symbolic_link(kept.path, &new) {
+            Ok(()) => break new,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 20 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let our_link = || {
+        fs::read_link(&new).is_ok_and(|target| {
+            #[cfg(windows)]
+            {
+                catalog::same_path(&target, kept.path)
+            }
+            #[cfg(not(windows))]
+            {
+                target == kept.path
+            }
+        })
+    };
+    let commit = || {
+        let (_copy, current) = open(path, Access::Recycle)?;
+        if current != *expected || !our_link() || stopped(cancel) {
+            return Err(changed());
+        }
+        // Atomic replacement only. Never unlink the destination first.
+        fs::rename(&new, path)
+    };
+    commit().inspect_err(|_| {
+        if our_link() {
+            let _ = fs::remove_file(&new);
+        }
+    })
+}
+
 /// Replace one copy with a hard link to one that stays. Returns that one as it
 /// is now.
-fn merge(twin: &Twin, staying: &[Twin], cancel: &AtomicBool) -> Result<Twin, Explanation> {
+fn merge(
+    twin: &Twin,
+    staying: &[Twin],
+    symbolic: bool,
+    cancel: &AtomicBool,
+) -> Result<Twin, Explanation> {
     let failed = |error: io::Error| {
         if stopped(cancel) {
             CANCELLED
@@ -884,9 +1079,29 @@ fn merge(twin: &Twin, staying: &[Twin], cancel: &AtomicBool) -> Result<Twin, Exp
         }
     };
     let (_above, file, now) = hold(twin, failed)?;
-    let kept = keeper(&file, &now, staying, true, cancel).map_err(failed)??;
+    // A symbolic link must point at the exact reviewed target, even if
+    // another matching copy remains. Hard links may use any keeper on-volume.
+    let targets = if symbolic {
+        staying.get(..1).ok_or(GONE)?
+    } else {
+        staying
+    };
+    let kept = keeper(&file, &now, targets, !symbolic, cancel).map_err(failed)??;
     if stopped(cancel) {
         return Err(CANCELLED);
+    }
+    if symbolic {
+        put_symbolic(&kept, &twin.path, &now, cancel).map_err(|error| {
+            if stopped(cancel) {
+                CANCELLED
+            } else if platform::links_refused(&error) {
+                SYMBOLIC_REFUSED
+            } else {
+                SYMBOLIC_FAILED
+            }
+        })?;
+        // Keep this file out of subsequent selections in the current session.
+        return Ok(targets[0].linked(Some(kept.stamp.clone())));
     }
     put_link(&kept, &twin.path).map_err(failed)?;
     fs_guard::keep_birth(&kept.file, kept.path, &kept.stamp);
@@ -898,9 +1113,10 @@ fn merge(twin: &Twin, staying: &[Twin], cancel: &AtomicBool) -> Result<Twin, Exp
     Ok(stays.linked(stamp))
 }
 
-/// Tell the window how many copies there are to work on.
+/// Tell the window how many files there are to work on.
 fn prepare(choices: &[Choice], progress: &Progress) -> u64 {
-    let total = choices.iter().map(|choice| choice.going.len() as u64).sum();
+    let files = |choice: &Choice| choice.going.len() as u64 * choice.files();
+    let total = choices.iter().map(files).sum();
     progress.prepare([(GROUP, total)]);
     total
 }
@@ -927,12 +1143,12 @@ fn refused(choices: &[Choice]) -> Outcome {
 /// are no longer where they were.
 pub(crate) fn recycle(
     choices: &[Choice],
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &Progress,
     confirm: fn(&str) -> bool,
 ) -> (Outcome, HashSet<PathBuf>) {
-    let ask = |twin: &Twin, bytes, error: &io::Error| {
-        platform::ask_oversized(error, &twin.path, bytes, false, confirm)
+    let ask = |twin: &Twin, choice: &Choice, error: &io::Error| {
+        platform::ask_oversized(error, &twin.path, choice.bytes, choice.inside > 0, confirm)
     };
     // The signed-in user's own access applies, also in an administrator window.
     catalog::with_user_access(|| {
@@ -941,6 +1157,7 @@ pub(crate) fn recycle(
             cancel,
             progress,
             platform::recycle_file_checked,
+            &platform::recycle_folder_checked,
             ask,
         )
     })
@@ -949,10 +1166,11 @@ pub(crate) fn recycle(
 
 fn recycle_with(
     choices: &[Choice],
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &Progress,
     transfer: impl Fn(&Path, &fs::File) -> io::Result<()>,
-    ask: impl Fn(&Twin, u64, &io::Error) -> bool,
+    transfer_folder: whole::Transfer<'_>,
+    ask: impl Fn(&Twin, &Choice, &io::Error) -> bool,
 ) -> (Outcome, HashSet<PathBuf>) {
     let mut out = Outcome::default();
     let mut gone = HashSet::new();
@@ -969,23 +1187,18 @@ fn recycle_with(
             continue;
         }
         begin(twin, progress);
-        let moved = retire(twin, &choice.staying, cancel, &transfer, |error| {
-            ask(twin, choice.bytes, error)
-        });
-        match moved {
-            Ok(destination) => {
-                out.removed += 1;
-                if destination == Destination::Recycled {
-                    out.recycled_files += 1;
-                    out.recycled_bytes = out.recycled_bytes.saturating_add(choice.bytes);
-                } else {
-                    out.bytes = out.bytes.saturating_add(choice.bytes);
-                }
-                gone.insert(twin.path.clone());
-            }
+        let ask = |error: &io::Error| ask(twin, choice, error);
+        let retired = if choice.inside > 0 {
+            let watch = (cancel, progress);
+            folders::retire(twin, &choice.staying, watch, transfer_folder, ask)
+        } else {
+            retire(twin, &choice.staying, cancel, &transfer, ask)
+        };
+        match retired {
+            Ok(retired) => retired.record(&twin.path, &mut out, &mut gone),
             Err(explanation) => out.skip(name(), explanation),
         }
-        finished += 1;
+        finished += choice.files();
         if !stopped(cancel) {
             progress.finish_location(finished, 0);
         }
@@ -1104,7 +1317,7 @@ fn link_one(
                     None => twin.clone(),
                 })
                 .collect();
-            let result = merge(twin, &staying, cancel);
+            let result = merge(twin, &staying, choice.symbolic, cancel);
             if !stopped(cancel) {
                 progress.advance(1);
             }
@@ -1135,6 +1348,7 @@ mod tests {
             folders,
             least,
             samples,
+            without: Default::default(),
         };
         search(
             &search_for,
@@ -1143,6 +1357,10 @@ mod tests {
             &Watch::default(),
         )
         .unwrap()
+    }
+
+    fn extra(groups: &[Group]) -> u64 {
+        groups.iter().map(Group::extra).sum()
     }
 
     fn names(found: &Found) -> Vec<Vec<String>> {
@@ -1224,7 +1442,7 @@ mod tests {
                     [vec!["one.bin", "two.bin"], vec!["small", "small copy"]]
                 );
                 assert_eq!((found.files, found.missed), (8, 0));
-                assert_eq!(found.extra(), large as u64 + 900);
+                assert_eq!(extra(&found.listed(false)), large as u64 + 900);
                 assert_eq!(names(&find(vec![root.clone()], 1000)).len(), 1);
             });
         }
@@ -1261,7 +1479,7 @@ mod tests {
     fn places_of_programs_are_never_searched() {
         let fixture = Fixture::new();
         let root = &fixture.0;
-        for folder in ["AppData/Local", "steamapps", "Kept", "Mine"] {
+        for folder in ["AppData/Local", "steamapps", "Kept", "Mine", "Mine/Out"] {
             fs::create_dir_all(root.join(folder)).unwrap();
             fs::write(root.join(folder).join("file"), data(1, 5000)).unwrap();
         }
@@ -1272,6 +1490,7 @@ mod tests {
                 folders: vec![root.clone()],
                 least: 0,
                 samples: false,
+                without: catalog::LeftOut::new(&[root.join("Mine/Out").display().to_string()]),
             },
             &private,
             &AtomicBool::new(false),
@@ -1302,6 +1521,7 @@ mod tests {
             folders: vec![fixture.0.clone()],
             least: 0,
             samples: false,
+            without: Default::default(),
         };
         let stop = AtomicBool::new(true);
         assert!(search(&place, &nothing_private(), &stop, &Watch::default()).is_none());
@@ -1311,11 +1531,15 @@ mod tests {
     fn suggestions_always_leave_a_copy_and_never_touch_a_read_only_one() {
         let found = Found::demo(
             vec![
-                (10, vec![("b", 5, false), ("a", 9, false), ("c", 1, false)]),
-                (7, vec![("d", 5, false), ("e", 1, true), ("f", 3, false)]),
-                (1, vec![("g", 5, true), ("h", 1, true)]),
-                (99, vec![("alone", 1, false)]),
-                (50, Vec::new()),
+                (
+                    0,
+                    10,
+                    vec![("b", 5, false), ("a", 9, false), ("c", 1, false)],
+                ),
+                (0, 7, vec![("d", 5, false), ("e", 1, true), ("f", 3, false)]),
+                (0, 1, vec![("g", 5, true), ("h", 1, true)]),
+                (0, 99, vec![("alone", 1, false)]),
+                (0, 50, Vec::new()),
             ],
             9,
             false,
@@ -1331,7 +1555,7 @@ mod tests {
         assert_eq!(picked(0), ["b", "c"]);
         assert_eq!(picked(1), ["d", "f"]);
         assert!(picked(2).is_empty());
-        assert_eq!(found.extra(), 20 + 14 + 1);
+        assert_eq!(extra(&found.groups), 20 + 14 + 1);
         let left = found.without(&["b", "c", "d"].map(PathBuf::from).into());
         assert_eq!(left.groups.len(), 2);
         assert_eq!(left.groups[0].twins.len(), 2);
@@ -1348,7 +1572,9 @@ mod tests {
             .into_iter()
             .partition(|twin| twin.path.ends_with("goes"));
         Choice {
+            symbolic: false,
             bytes: group.bytes,
+            inside: group.inside,
             going,
             staying,
         }
@@ -1366,14 +1592,15 @@ mod tests {
     fn run(
         choice: &Choice,
         transfer: impl Fn(&Path, &fs::File) -> io::Result<()>,
-        ask: impl Fn(&Twin, u64, &io::Error) -> bool,
+        ask: impl Fn(&Twin, &Choice, &io::Error) -> bool,
     ) -> (Outcome, HashSet<PathBuf>) {
         let choices = std::slice::from_ref(choice);
-        let stop = AtomicBool::new(false);
-        recycle_with(choices, &stop, &Progress::default(), transfer, ask)
+        let stop = Arc::new(AtomicBool::new(false));
+        let folder: whole::Transfer<'_> = &|_, _, _| panic!("no folder was chosen");
+        recycle_with(choices, &stop, &Progress::default(), transfer, folder, ask)
     }
 
-    fn unasked(_: &Twin, _: u64, _: &io::Error) -> bool {
+    fn unasked(_: &Twin, _: &Choice, _: &io::Error) -> bool {
         panic!("nothing to ask")
     }
 
@@ -1444,8 +1671,8 @@ mod tests {
             let fixture = Fixture::new();
             let root = &fixture.0;
             let choice = pair(root, 9000);
-            let (out, gone) = run(&choice, too_large, |twin, bytes, _| {
-                assert!(twin.path.ends_with("goes") && bytes == 9000);
+            let (out, gone) = run(&choice, too_large, |twin, choice, _| {
+                assert!(twin.path.ends_with("goes") && choice.bytes == 9000);
                 consent
             });
             assert_eq!(out.recycled_files, 0);
@@ -1460,10 +1687,12 @@ mod tests {
     fn a_stop_accounts_for_every_chosen_copy() {
         let fixture = Fixture::new();
         let choice = pair(&fixture.0, 9000);
-        let stop = AtomicBool::new(true);
+        let stop = Arc::new(AtomicBool::new(true));
         let never = |_: &Path, _: &fs::File| panic!("must not be moved");
+        let folder: whole::Transfer<'_> = &|_, _, _| panic!("must not be moved");
         let choices = std::slice::from_ref(&choice);
-        let (out, gone) = recycle_with(choices, &stop, &Progress::default(), never, unasked);
+        let progress = Progress::default();
+        let (out, gone) = recycle_with(choices, &stop, &progress, never, folder, unasked);
         assert_eq!((out.removed, out.skipped), (0, 1));
         assert_eq!(out.skips[0].reason, CANCELLED.0);
         assert!(gone.is_empty());
@@ -1482,7 +1711,9 @@ mod tests {
             stamp: None,
         };
         let choice = Choice {
+            symbolic: false,
             bytes: 100,
+            inside: 0,
             going: vec![twin.clone()],
             staying: vec![twin],
         };
@@ -1501,7 +1732,9 @@ mod tests {
             .cloned()
             .partition(|twin| twin.path.ends_with(stays));
         Choice {
+            symbolic: false,
             bytes: group.bytes,
+            inside: group.inside,
             going,
             staying,
         }
@@ -1563,7 +1796,9 @@ mod tests {
         let going = new.groups[0].extras(true);
         assert_eq!(going.len(), 1);
         let choice = Choice {
+            symbolic: false,
             bytes: new.groups[0].bytes,
+            inside: 0,
             going: vec![new.groups[0].twins[going[0]].clone()],
             staying: vec![new.groups[0].twins[1 - going[0]].clone()],
         };
@@ -1589,7 +1824,9 @@ mod tests {
                 .map(|group| {
                     let twins = &found.groups[group].twins;
                     Choice {
+                        symbolic: false,
                         bytes: found.groups[group].bytes,
+                        inside: 0,
                         going: twins[1..].to_vec(),
                         staying: twins[..1].to_vec(),
                     }
@@ -1684,6 +1921,7 @@ mod tests {
             folders: vec![root.clone()],
             least: 0,
             samples: true,
+            without: Default::default(),
         };
         let stop = AtomicBool::new(false);
         let found = search(&search_for, &nothing_private(), &stop, &watch).unwrap();
@@ -1691,7 +1929,7 @@ mod tests {
         assert!(found.groups[0].probable);
         assert_eq!(
             watch.total.load(Ordering::Relaxed),
-            3 * SAMPLES * CHUNK as u64
+            3 * (4 * EDGE as u64 + SAMPLES * CHUNK as u64)
         );
         assert_eq!(watch.share(), Some(1.0));
         assert!(find(vec![root.clone()], 0).groups.is_empty());
@@ -1701,5 +1939,106 @@ mod tests {
         let never = |_: &Path, _: &fs::File| panic!("must not be moved");
         assert_eq!(run(&choice, never, unasked).0.skips[0].reason, DIFFERENT.0);
         assert_eq!(files(root), 3);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symbolic_replacement_across_two_local_volumes_keeps_the_original() {
+        use std::os::unix::fs::MetadataExt;
+        let local = Fixture::new();
+        let second = Path::new("/dev/shm");
+        if !second.is_dir()
+            || fs::metadata(second).unwrap().dev() == fs::metadata(&local.0).unwrap().dev()
+        {
+            return;
+        }
+        let name = format!(
+            "spaceclarity-link-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = second.join(name);
+        if fs::create_dir(&path).is_err() {
+            return;
+        }
+        let remote = Fixture(path);
+        let mut choice = pair(&local.0, 200);
+        let target = remote.0.join("keeper");
+        fs::write(&target, data(1, 200)).unwrap();
+        let (_, stamp) = open(&target, Access::Twin).unwrap();
+        choice.staying = vec![Twin::new(target.clone(), stamp, false)];
+        let going = local.0.join("goes");
+        let refused = merge_all(&choice);
+        assert_eq!(refused.outcome.skipped, 1);
+        assert!(!going.is_symlink());
+        choice.symbolic = true;
+        let linked = merge_all(&choice);
+        assert_eq!(linked.outcome.repacked.unwrap().files, 1);
+        assert_eq!(fs::read_link(&going).unwrap(), target);
+        assert_eq!(fs::read(&going).unwrap(), data(1, 200));
+        assert_eq!(fs::read(&target).unwrap(), data(1, 200));
+    }
+
+    #[test]
+    fn cancelled_symbolic_staging_discards_the_temporary_link_only() {
+        let fixture = Fixture::new();
+        let choice = pair(&fixture.0, 100);
+        let going = &choice.going[0];
+        let (_pins, file, now) = hold(going, |_| CHANGED).unwrap();
+        let stop = AtomicBool::new(false);
+        let kept = keeper(&file, &now, &choice.staying, false, &stop)
+            .unwrap()
+            .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        assert!(put_symbolic(&kept, &going.path, &now, &stop).is_err());
+        assert!(!going.path.is_symlink());
+        assert_eq!(fs::read(&going.path).unwrap(), data(1, 100));
+        assert_eq!(files(&fixture.0), 2);
+    }
+
+    #[test]
+    fn a_symbolic_link_uses_only_the_reviewed_target() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let mut choice = pair(root, 100);
+        choice.symbolic = true;
+        let gone = root.join("goes");
+        let kept = root.join("stays");
+        let merged = merge_all(&choice);
+        if cfg!(windows) && merged.outcome.skipped == 1 {
+            // Neither an administrator nor Developer Mode.
+            assert_eq!(merged.outcome.skips[0].reason, SYMBOLIC_REFUSED.0);
+            assert!(!platform::symbolic_links());
+            assert!(!gone.is_symlink());
+            assert_eq!(fs::read(&gone).unwrap(), data(1, 100));
+        } else {
+            assert_eq!(merged.outcome.repacked.unwrap().files, 1);
+            assert!(gone.is_symlink());
+            assert_eq!(
+                fs::canonicalize(&gone).unwrap(),
+                fs::canonicalize(&kept).unwrap()
+            );
+            assert_eq!(fs::read(&gone).unwrap(), data(1, 100));
+        }
+        assert_eq!(files(root), 2);
+    }
+
+    #[test]
+    fn symbolic_links_never_fall_back_when_the_reviewed_target_changed() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let mut choice = pair(root, 100);
+        choice.symbolic = true;
+        let other = Fixture::new();
+        choice.staying.push(pair(&other.0, 100).staying.remove(0));
+        edit(&root.join("stays"), b"changed");
+        let result = merge_all(&choice);
+        assert_eq!(result.outcome.skipped, 1);
+        assert!(!root.join("goes").is_symlink());
+        assert_eq!(fs::read(root.join("goes")).unwrap(), data(1, 100));
+        assert_eq!(files(root), 2);
     }
 }

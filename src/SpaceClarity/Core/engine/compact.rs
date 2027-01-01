@@ -245,6 +245,8 @@ fn suitable(folders: &[PathBuf], seen: &AtomicU64, cancel: &AtomicBool) -> Optio
     let wanted = listing::Wanted {
         folders,
         least: 1,
+        shapes: false,
+        movable: None,
         skip: &|_| false,
     };
     let listing::Listing {

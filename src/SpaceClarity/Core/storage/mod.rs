@@ -1,19 +1,27 @@
 mod automatic;
+pub(crate) mod compare;
 mod migration;
 mod user_data;
+#[cfg(test)]
+use compare::Change;
+pub use compare::compare;
+pub(crate) use compare::{Uncertainty, comparable_maps, comparison_uncertainty};
 pub(crate) use migration::Moving;
-#[cfg(windows)]
-pub(crate) use privacy::ACCOUNT_FOLDER_RECOVERY;
 pub(crate) use migration::defer as defer_old_documents;
 pub(crate) use migration::installed_pending as data_migration_pending;
 pub(crate) use migration::pending as migration_pending;
 pub(crate) use migration::start as start_moving_old_documents;
 pub(crate) use migration::unresolved_pending as unresolved_migration;
+#[cfg(windows)]
+pub(crate) use privacy::ACCOUNT_FOLDER_RECOVERY;
 mod pretty;
+pub(crate) mod receipts;
 mod saved;
+mod scans;
 #[cfg(windows)]
 pub(crate) use saved::remove_saved;
 pub(crate) use saved::{SavedReport, saved_reports};
+pub(crate) use scans::{Scan, read_scans, saved_scans, scan_in};
 #[cfg(windows)]
 mod private;
 
@@ -82,7 +90,7 @@ fn privacy_candidate(path: &Path) -> bool {
     };
     if matches!(
         name,
-        "settings.axn2" | "history.axn2" | "installations.axn2" | PROVISIONAL
+        "settings.axn2" | "history.axn2" | "installations.axn2" | "cleanups.axn2" | PROVISIONAL
     ) {
         return true;
     }
@@ -132,7 +140,7 @@ use crate::Core::spacemap::{
 use crate::Core::threads;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -147,8 +155,12 @@ const SETTINGS_TYPE: &str = "spaceclarity/settings";
 const PROVISIONAL: &str = "settings.provisional.axn2";
 /// Documents a previous version keeps in its own folder. A new copy here
 /// would stop that one from moving, so none is created while it waits.
-pub(crate) const STATE_DOCUMENTS: [&str; 3] =
-    ["settings.axn2", "history.axn2", "installations.axn2"];
+pub(crate) const STATE_DOCUMENTS: [&str; 4] = [
+    "settings.axn2",
+    "history.axn2",
+    "installations.axn2",
+    "cleanups.axn2",
+];
 // Held documents for each account folder resolved in this process.
 static HELD: std::sync::Mutex<Vec<(PathBuf, u8)>> = std::sync::Mutex::new(Vec::new());
 // Every read-modify-write of the account's documents, and of its automatic
@@ -186,6 +198,9 @@ pub struct Settings {
     pub weekly: bool,
     pub recycle_downloads: bool,
     pub include_readonly_caches: bool,
+    pub project_folders: Vec<String>,
+    pub cleanup_rules: Vec<super::catalog::CleanupRule>,
+    pub excluded_folders: Vec<String>,
     pub interval_minutes: u32,
     pub threshold_gb: u64,
     pub automatic_report_limit: u32,
@@ -213,6 +228,9 @@ impl Default for Settings {
             weekly: false,
             recycle_downloads: true,
             include_readonly_caches: false,
+            project_folders: Vec::new(),
+            cleanup_rules: Vec::new(),
+            excluded_folders: Vec::new(),
             interval_minutes: 30,
             threshold_gb: 10,
             automatic_report_limit: 50,
@@ -231,6 +249,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(crate) fn scope(&self) -> super::catalog::ScanScope {
+        super::catalog::ScanScope {
+            projects: self.project_folders.clone(),
+            rules: self.cleanup_rules.clone(),
+            excluded: self.excluded_folders.clone(),
+        }
+    }
     /// The layouts of the treemap, in the order that they are listed.
     pub(crate) const LAYOUTS: [&str; 4] = ["rows", "squarified", "hilbert", "moore"];
 
@@ -425,14 +450,13 @@ pub(crate) fn read_doc<T: DeserializeOwned>(
     decode_doc(&read_source(path, limit)?, kind, limit)
 }
 
-/// Use the same bounded, handle-checked reader for the neutral document viewer.
-pub(crate) fn read_source(path: &Path, limit: usize) -> io::Result<String> {
+/// Open a document of no more than this size. The second value is its length.
+fn open_source(path: &Path, limit: usize) -> io::Result<(File, u64)> {
     let path = axon_path(path)?;
     let parent = path
         .parent()
         .ok_or_else(|| invalid("missing document directory"))?;
     let guards = hold_read_directories(parent)?;
-    let mut text = String::new();
     let file = open_document(&path)?;
     #[cfg(windows)]
     crate::Core::spacemap::verify_read_path(&file, &path)?;
@@ -442,6 +466,13 @@ pub(crate) fn read_source(path: &Path, limit: usize) -> io::Result<String> {
     if length > limit as u64 {
         return Err(invalid("AXON document exceeds the supported file size"));
     }
+    Ok((file, length))
+}
+
+/// Use the same bounded, handle-checked reader for the neutral document viewer.
+pub(crate) fn read_source(path: &Path, limit: usize) -> io::Result<String> {
+    let (file, length) = open_source(path, limit)?;
+    let mut text = String::new();
     text.try_reserve_exact(length as usize)
         .map_err(io::Error::other)?;
     file.take(length + 1).read_to_string(&mut text)?;
@@ -490,6 +521,10 @@ pub(crate) fn decode_doc<T: DeserializeOwned>(
         // Its writer and reader share one bound, and the writer checks it.
         settings.limits.max_values = if kind == crate::Core::activity::DOC_TYPE {
             crate::Core::activity::DOC_VALUES
+        } else if kind == "spaceclarity/history" {
+            // Drive write counters and nested Disk Atlas snapshots have
+            // their own independent caps in the journal validator.
+            160 * 1024
         } else {
             64 * 1024
         };
@@ -711,6 +746,8 @@ fn report_history_orders_offsets_and_repeated_hours_by_instant() {
 
 // If storage itself is unavailable, keep preferences editable in memory.
 // A damaged or inaccessible document still requires explicit replacement.
+// Made once, when the app starts, so the size of the settings is no matter.
+#[allow(clippy::large_enum_variant)]
 pub enum SettingsLoad {
     Ready(Settings),
     SessionOnly(io::Error),
@@ -802,6 +839,9 @@ fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
         weekly: _,
         recycle_downloads: _,
         include_readonly_caches: _,
+        project_folders: _,
+        cleanup_rules: _,
+        excluded_folders: _,
         interval_minutes: _,
         threshold_gb: _,
         automatic_report_limit: _,
@@ -832,6 +872,9 @@ fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
         weekly,
         recycle_downloads,
         include_readonly_caches,
+        project_folders,
+        cleanup_rules,
+        excluded_folders,
         interval_minutes,
         threshold_gb,
         automatic_report_limit,
@@ -914,6 +957,12 @@ fn read_settings_at(path: &Path) -> io::Result<Settings> {
     }
     settings.validate()?;
     Ok(settings)
+}
+
+/// Read the same search scope for a command-line report without initiating
+/// migration or publishing a default settings file.
+pub(crate) fn report_scope() -> io::Result<super::catalog::ScanScope> {
+    in_user_scope(|| Ok(settings_from(&app_dir()?)?.scope()))
 }
 
 fn settings_from(root: &Path) -> io::Result<Settings> {
@@ -1450,7 +1499,9 @@ pub(crate) fn atomic_stream(
         let mut buffer = vec![0u8; COPY_BUFFER];
         let mut left = length;
         while left > 0 {
-            let want = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            let want = buffer
+                .len()
+                .min(usize::try_from(left).unwrap_or(usize::MAX));
             let read = source.read(&mut buffer[..want])?;
             if read == 0 {
                 return Err(invalid("Document changed during migration"));
@@ -1616,12 +1667,6 @@ fn move_file(temp: &Path, dest: &Path, replace: bool) -> io::Result<()> {
     fs::remove_file(temp)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change {
-    pub path: String,
-    pub delta: i128,
-}
-
 /// Whether this is a full path on a drive with a letter.
 fn on_a_drive(path: &str) -> bool {
     matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
@@ -1664,117 +1709,6 @@ pub(crate) fn map_key(path: &str) -> String {
     }
 }
 
-pub(crate) fn comparable_maps(a: &SpaceMap, b: &SpaceMap) -> bool {
-    !a.truncated && !b.truncated && !a.root.is_empty() && map_key(&a.root) == map_key(&b.root)
-}
-
-/// What a folder comparison leaves out when a map could not read everything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Uncertainty {
-    /// Both maps read every entry.
-    None,
-    /// Folders that contain an unreadable entry in either map are left out,
-    /// with every folder above them, and so are folders found in only one.
-    Excluded,
-    /// A report from an earlier version does not say which folders could not
-    /// be read. Only its root and folders found in one map are left out.
-    Unlocated,
-}
-
-pub(crate) fn comparison_uncertainty(a: &SpaceMap, b: &SpaceMap) -> Uncertainty {
-    if a.skipped == 0 && b.skipped == 0 {
-        Uncertainty::None
-    } else if a.gaps_located() && b.gaps_located() {
-        Uncertainty::Excluded
-    } else {
-        Uncertainty::Unlocated
-    }
-}
-
-/// Folder totals describe the same subtree at two times, so ancestor and descendant
-/// deltas overlap. Category-only scans use the rule ID and path as the stable identity,
-/// in small or capital letters, and show the newer path.
-pub fn compare(older: &Report, newer: &Report) -> Vec<Change> {
-    let mut totals: BTreeMap<(String, String), (String, i128)> = BTreeMap::new();
-    match (&older.space_map, &newer.space_map) {
-        (Some(a), Some(b)) if comparable_maps(a, b) => {
-            // Missing data on a partial walk is not proof that a folder was
-            // added or removed. Keep the last original spelling for display.
-            let partial = a.skipped != 0 || b.skipped != 0;
-            // A folder that contains an entry either map could not read, and
-            // every folder above it, may only seem to have shrunk or grown.
-            let (gaps_a, gaps_b) = (a.gaps(), b.gaps());
-            let keys = |map: &SpaceMap| {
-                let mut keys = Vec::with_capacity(map.folders.len());
-                let key = |rows: &[Folder]| rows.iter().map(|row| map_key(&row.path)).collect();
-                let Ok(()) = threads::batches(&map.folders, 4096, key, |found: Vec<String>| {
-                    keys.extend(found);
-                    Ok::<_, std::convert::Infallible>(())
-                });
-                keys.into_iter().enumerate()
-            };
-            // Each folder's key, the map it is in and its row there.
-            let mut folders: Vec<_> = (keys(a).map(|(row, key)| (key, 1u8, row)))
-                .chain(keys(b).map(|(row, key)| (key, 2, row)))
-                .collect();
-            threads::sort(&mut folders, Ord::cmp);
-            let mut changes: Vec<_> = folders
-                .chunk_by(|a, b| a.0 == b.0)
-                .filter_map(|same| {
-                    // The folder index uses the first observation per path.
-                    let first = |side| Some(same.iter().find(|row| row.1 == side)?.2);
-                    let older = first(1).map(|row| &a.folders[row]);
-                    let newer = first(2).map(|row| &b.folders[row]);
-                    let both = older.is_some() && newer.is_some();
-                    let bytes = |row: Option<&Folder>| row.map_or(0, |row| i128::from(row.bytes));
-                    let delta = bytes(newer) - bytes(older);
-                    let path = &newer.or(older)?.path;
-                    (delta != 0
-                        && (!partial
-                            || (both && !gaps_a.contains(path) && !gaps_b.contains(path))))
-                    .then(|| Change {
-                        path: path.clone(),
-                        delta,
-                    })
-                })
-                .collect();
-            threads::sort(&mut changes, |a, b| {
-                b.delta.abs().cmp(&a.delta.abs()).then(a.path.cmp(&b.path))
-            });
-            return changes;
-        }
-        (Some(_), Some(_)) => return Vec::new(),
-        (Some(_), None) | (None, Some(_))
-            if older.findings.is_empty() || newer.findings.is_empty() =>
-        {
-            return Vec::new();
-        }
-        _ => {
-            for (sign, report) in [(-1i128, older), (1i128, newer)] {
-                for item in &report.findings {
-                    let display = if item.path.is_empty() {
-                        &item.label
-                    } else {
-                        &item.path
-                    };
-                    let row = totals
-                        .entry((item.id.clone(), display.to_lowercase()))
-                        .or_default();
-                    row.0.clone_from(display);
-                    row.1 += sign * i128::from(item.bytes);
-                }
-            }
-        }
-    }
-    let mut result: Vec<_> = totals
-        .into_values()
-        .filter(|(_, delta)| *delta != 0)
-        .map(|(path, delta)| Change { path, delta })
-        .collect();
-    result.sort_unstable_by(|a, b| b.delta.abs().cmp(&a.delta.abs()).then(a.path.cmp(&b.path)));
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1799,8 +1733,14 @@ mod tests {
 
     /// Every folder in one map, looked for in the other, one after the other.
     fn compared_one_by_one(a: &SpaceMap, b: &SpaceMap) -> Vec<Change> {
-        let partial = a.skipped != 0 || b.skipped != 0;
         let (gaps_a, gaps_b) = (a.gaps(), b.gaps());
+        // Whether this map could not have found the folder.
+        let blind = |map: &SpaceMap, path: &str| {
+            map.unread().any(|gap| {
+                let (path, gap) = (map_key(path), map_key(gap));
+                path == gap || path.starts_with(&format!("{gap}/"))
+            })
+        };
         let mut rows = BTreeMap::<String, [Option<&Folder>; 2]>::new();
         for (side, map) in [a, b].into_iter().enumerate() {
             for folder in &map.folders {
@@ -1812,11 +1752,11 @@ mod tests {
             let path = &newer.or(older).unwrap().path;
             let bytes = |row: Option<&Folder>| row.map_or(0, |row| i128::from(row.bytes));
             let delta = bytes(newer) - bytes(older);
-            let certain = older.is_some()
-                && newer.is_some()
+            let certain = (older.is_some() || !blind(a, path))
+                && (newer.is_some() || !blind(b, path))
                 && !gaps_a.contains(path)
                 && !gaps_b.contains(path);
-            if delta != 0 && (!partial || certain) {
+            if delta != 0 && certain {
                 changes.push(Change {
                     path: path.clone(),
                     delta,
@@ -1938,6 +1878,15 @@ mod tests {
             startup_path: r"C:\Мои файлы\SpaceClarity.exe".into(),
             weekly: true,
             include_readonly_caches: true,
+            project_folders: vec![r"D:\Développement".into(), r"E:\Rust Projects".into()],
+            cleanup_rules: vec![crate::Core::catalog::CleanupRule {
+                folder: r"D:\Exports".into(),
+                pattern: "copie-??.bak".into(),
+                minimum_mib: 12,
+                days: 40,
+                subfolders: true,
+            }],
+            excluded_folders: vec![r"E:\Архив".into()],
             language: "pt-BR".into(),
             lifetime_bytes: u64::MAX,
             ..Default::default()
@@ -2903,7 +2852,15 @@ mod tests {
                 }),
             )
         };
-        let older = snapshot(r"\\?\c:\Data\", r"c:\Data\Files", 20, 0);
+        let mut older = snapshot(r"\\?\c:\Data\", r"c:\Data\Files", 20, 0);
+        // The second scan doesn't have this folder, and doesn't say what it
+        // could not read.
+        older.space_map.as_mut().unwrap().folders.push(Folder {
+            path: r"C:\Data\Kept".to_owned(),
+            bytes: 500,
+            files: 1,
+            ..Default::default()
+        });
         let mut newer = snapshot("C:/Data", "C://Data/Files/", 10, 2);
         newer.space_map.as_mut().unwrap().folders.push(Folder {
             path: "C:/Data/files".to_owned(),
@@ -2917,19 +2874,18 @@ mod tests {
             files: 1,
             ..Default::default()
         });
+        // The first scan read everything, so `files` wasn't there.
+        let change = |path: &str, delta| Change {
+            path: path.into(),
+            delta,
+        };
         assert_eq!(
             compare(&older, &newer),
-            [Change {
-                path: "C://Data/Files/".into(),
-                delta: -10
-            }]
+            [change("C:/Data/files", 80), change("C://Data/Files/", -10)]
         );
         assert_eq!(
             compare(&newer, &older),
-            [Change {
-                path: r"c:\Data\Files".into(),
-                delta: 10
-            }]
+            [change("C:/Data/files", -80), change(r"c:\Data\Files", 10)]
         );
         assert_ne!(map_key("C:/Data/../Files"), map_key("C:/Files"));
         assert_eq!(map_key(r"c:\"), "C:/");
@@ -3024,6 +2980,81 @@ mod tests {
     }
 
     #[test]
+    fn folders_around_one_that_a_single_map_leaves_out_are_not_changes() {
+        let map = |rows: &[(&str, u64)], excluded: &[&str]| {
+            let folder = |&(path, bytes): &(&str, u64)| Folder {
+                path: path.into(),
+                bytes,
+                files: 1,
+                ..Default::default()
+            };
+            let mut map = SpaceMap {
+                root: r"C:\".into(),
+                folders: rows.iter().map(folder).collect(),
+                ..Default::default()
+            };
+            map.coverage.excluded = excluded.iter().map(|&path| path.into()).collect();
+            Report::new(&[], Some(map))
+        };
+        let whole = map(
+            &[
+                (r"C:\", 1_700),
+                (r"C:\Ann", 1_600),
+                (r"C:\Ann\Machines", 1_000),
+                (r"C:\Ann\Machines\Old", 400),
+                (r"C:\Ann\Machines 2", 200),
+                (r"C:\Games", 100),
+            ],
+            &[],
+        );
+        let less = |machines: u64, games: u64| {
+            map(
+                &[
+                    (r"C:\", 400 + machines + games),
+                    (r"C:\Ann", 400 + machines),
+                    (r"C:\Ann\Machines 2", machines),
+                    (r"C:\Games", games),
+                ],
+                &[r"C:\Ann\Machines"],
+            )
+        };
+        let paths = |older: &Report, newer: &Report| -> Vec<(String, i128)> {
+            let changes = compare(older, newer).into_iter();
+            changes.map(|change| (change.path, change.delta)).collect()
+        };
+        let uncertain = |older: &Report, newer: &Report| {
+            let (Some(a), Some(b)) = (&older.space_map, &newer.space_map) else {
+                unreachable!()
+            };
+            comparison_uncertainty(a, b)
+        };
+        let (first, second) = (less(200, 100), less(230, 0));
+        assert!(paths(&whole, &first).is_empty() && paths(&first, &whole).is_empty());
+        assert_eq!(uncertain(&whole, &first), Uncertainty::Excluded);
+        // What is beside it can still be compared, and is a change if it's gone.
+        let beside = |machines, games| {
+            [(r"C:\Games", games), (r"C:\Ann\Machines 2", machines)]
+                .map(|(path, delta): (&str, i128)| (path.to_owned(), delta))
+        };
+        assert_eq!(paths(&whole, &second), beside(30, -100));
+        assert_eq!(paths(&second, &whole), beside(-30, 100));
+        // If both leave it out, the folders around it are like any other.
+        assert_eq!(uncertain(&first, &second), Uncertainty::None);
+        let all = paths(&first, &second);
+        assert_eq!(all.len(), 4);
+        assert!(all.contains(&(r"C:\Ann".into(), 30)));
+        // A saved report knows it, too.
+        let text = pretty::report(&first).unwrap();
+        assert!(text.contains("excluded") && !pretty::report(&whole).unwrap().contains("excluded"));
+        assert_eq!(pretty::read(&text).unwrap(), first);
+        assert_eq!(decode_report(&text).unwrap(), first);
+        let mut many = first;
+        let excluded = &mut many.space_map.as_mut().unwrap().coverage.excluded;
+        excluded.resize(51, r"C:\x".into());
+        assert!(validate_report(many).is_err());
+    }
+
+    #[test]
     fn a_location_is_the_same_in_reports_from_every_version() {
         let row = |id: &str, path: &str, bytes| ReportItem {
             id: id.into(),
@@ -3052,7 +3083,11 @@ mod tests {
         let shown: Vec<_> = earlier.findings.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             shown,
-            [chrome, r"c:\games\steam\steamapps\common\Old Quest", "/home/alex/tmp"]
+            [
+                chrome,
+                r"c:\games\steam\steamapps\common\Old Quest",
+                "/home/alex/tmp"
+            ]
         );
         let mut now = Report::new(&[], None);
         now.findings = vec![

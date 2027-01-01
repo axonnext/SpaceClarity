@@ -66,6 +66,9 @@ pub struct Status {
     /// The account's own folders couldn't be looked for. A category without
     /// any locations may have some.
     pub restricted: bool,
+    /// Categories for which some folders from Settings couldn't be searched.
+    /// The rest of the scan is complete all the same.
+    pub gaps: Vec<&'static str>,
     pub readonly_leftovers: bool,
     pub excluded_drives: std::collections::BTreeSet<char>,
     /// A setup failure is distinct from a completed scan with no locations.
@@ -156,6 +159,11 @@ impl Progress {
         self.current_bytes.store(0, Ordering::Relaxed);
         state.location.clear();
         state.location.push_str(location);
+    }
+
+    /// Call this after `prepare`.
+    pub(crate) fn note_gaps(&self, gaps: &[&'static str]) {
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).gaps = gaps.to_vec();
     }
 
     pub fn account_unavailable(&self) {

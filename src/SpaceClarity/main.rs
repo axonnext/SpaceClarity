@@ -23,10 +23,14 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
+/// Opens the page with what starts with Windows. A window that restarts as
+/// administrator from there comes back to it.
+pub(crate) const STARTUP_ITEMS: &str = "--startup-items";
 const HELP: &str = "SpaceClarity — Windows disk analyser and cleaner\n\n\
 spaceclarity                        Open the desktop app\n\
 spaceclarity --demo                 Open the app with fictional data\n\
 spaceclarity --background           Start in the tray if enabled\n\
+spaceclarity --startup-items        Open the list of what starts with Windows\n\
 spaceclarity --scan-report NAME.axn2 [--map DIRECTORY] [--demo]  Save in your account data folder\n\
 spaceclarity --scan-report NAME.txt [--map DIRECTORY] [--demo]  Save a readable report\n\
     Reports map the system drive unless --map specifies a directory.\n\
@@ -37,33 +41,43 @@ spaceclarity --sample-report         View the bundled example report\n\
 spaceclarity --compare OLDER.axn2 NEWER.axn2\n\
 spaceclarity --shots DIRECTORY      Save screenshots of the demo screens\n\
 spaceclarity --export-icon FILE.ico\n\
-spaceclarity --version\n\nReports are read-only. All cleanup is reviewed in the desktop app.";
+spaceclarity --version\n\nspaceclarity --clean --preview [--category NAME] [--demo]\n\
+spaceclarity --clean --apply --category NAME [--yes]\n\
+Categories include safe, temporary, applications, browsers, shaders, crashes, projects, developers, models and rules.\n\
+Preview removes nothing. Apply permanently deletes matching files after confirmation.\n\
+The --yes switch is only available for routine categories. Reports remain read-only.";
 
 fn report(path: PathBuf, map: Option<PathBuf>, demo_mode: bool) -> Result<(), String> {
     let stop = AtomicBool::new(false);
+    let mut without = Core::catalog::LeftOut::default();
     let findings = if demo_mode {
         demo::findings()
     } else {
         if !cfg!(windows) {
             return Err("A live cleanup scan requires Windows.".into());
         }
-        scanned(engine::scan(&stop))?
+        let scope = storage::report_scope().map_err(|e| e.to_string())?;
+        without = scope.left_out();
+        let scan = engine::scan(&stop, &scope);
+        if !scan.gaps.is_empty() {
+            eprintln!("{}", Core::cli::GAPS);
+        }
+        scanned(scan)?
     };
     let mut report = storage::Report::new(&findings, None);
     drop(findings);
-    report.space_map = match (demo_mode, map) {
-        (true, Some(root)) => Some(
-            demo::map_for(&root).ok_or_else(|| "The demo has two drives, C: and D:.".to_owned())?,
-        ),
-        (true, None) => Some(demo::map()),
-        // %TEMP% in a command can be the folder's short form.
-        (_, Some(root)) => Some(
-            spacemap::scan(&platform::long_path(&root), &stop).map_err(|e| e.to_string())?,
-        ),
-        (false, None) => {
-            Some(spacemap::scan(&platform::system_drive(), &stop).map_err(|e| e.to_string())?)
-        }
+    let map_of = |root: &Path| {
+        spacemap::scan_for_report(root, &stop, &without).map_err(|error| error.to_string())
     };
+    report.space_map = Some(match (demo_mode, map) {
+        (true, Some(root)) => {
+            demo::map_for(&root).ok_or_else(|| "The demo has two drives, C: and D:.".to_owned())?
+        }
+        (true, None) => demo::map(),
+        // %TEMP% in a command can be the folder's short form.
+        (_, Some(root)) => map_of(&platform::long_path(&root))?,
+        (false, None) => map_of(&platform::system_drive())?,
+    });
     let saved = storage::write_cli_report(&path, &report).map_err(|e| e.to_string())?;
     if saved.detail == storage::ReportDetail::SizeLimited {
         eprintln!(
@@ -148,7 +162,12 @@ fn open_report(source: ReportInput) -> Result<(), String> {
     ViewModels::run_report(report, path, display)
 }
 
-fn desktop(demo: bool, background: bool, shots: Option<PathBuf>) -> Result<(), String> {
+fn desktop(
+    demo: bool,
+    background: bool,
+    startup_items: bool,
+    shots: Option<PathBuf>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         // Independent demo instances never signal, read settings from, or activate a live session.
@@ -170,12 +189,12 @@ fn desktop(demo: bool, background: bool, shots: Option<PathBuf>) -> Result<(), S
         if !demo {
             std::panic::set_hook(Box::new(|p| log_error(&p.to_string())));
         }
-        ViewModels::run(demo, background, shots)
+        ViewModels::run(demo, background, startup_items, shots)
     }
     #[cfg(not(windows))]
     {
         if demo {
-            return ViewModels::run(true, false, shots);
+            return ViewModels::run(true, false, startup_items, shots);
         }
         let _ = background;
         Err("The desktop app runs on Windows 10 and 11.".into())
@@ -264,6 +283,7 @@ fn only_a_complete_cleanup_scan_becomes_a_report() {
         findings: findings.clone(),
         status,
         empty: vec![],
+        gaps: vec![],
     };
     assert_eq!(
         scanned(scan(engine::ScanStatus::Complete)).unwrap().len(),
@@ -274,6 +294,7 @@ fn only_a_complete_cleanup_scan_becomes_a_report() {
             findings: vec![],
             status: engine::ScanStatus::Complete,
             empty: vec![],
+            gaps: vec![],
         })
         .unwrap()
         .is_empty()
@@ -317,14 +338,18 @@ fn cli_distinguishes_incompatible_and_partial_maps_from_identical_scans() {
 }
 
 fn run(args: Vec<OsString>) -> Result<(), String> {
+    if args.first().is_some_and(|v| v == "--clean") {
+        return Core::cli::clean(&args[1..]);
+    }
     if let Some(source) = ReportInput::from_args(&args) {
         return open_report(source);
     }
     let is = |i: usize, s: &str| args.get(i).is_some_and(|a| a == s);
     match args.len() {
-        0 => desktop(false, false, None),
-        1 if is(0, "--demo") => desktop(true, false, None),
-        1 if is(0, "--background") => desktop(false, true, None),
+        0 => desktop(false, false, false, None),
+        1 if is(0, "--demo") => desktop(true, false, false, None),
+        1 if is(0, "--background") => desktop(false, true, false, None),
+        1 if is(0, STARTUP_ITEMS) => desktop(false, false, true, None),
         1 if is(0, "--help") || is(0, "-h") => {
             println!("{HELP}");
             Ok(())
@@ -333,7 +358,7 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
             println!("SpaceClarity {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        2 if is(0, "--shots") => desktop(true, false, Some((&args[1]).into())),
+        2 if is(0, "--shots") => desktop(true, false, false, Some((&args[1]).into())),
         2 if is(0, "--export-icon") => {
             card::save_icon(Path::new(&args[1])).map_err(|e| e.to_string())
         }
@@ -402,7 +427,9 @@ fn main() {
         };
     #[cfg(windows)]
     let desktop_launch = args.is_empty()
-        || args.as_slice() == [OsString::from("--demo")]
+        || ["--demo", STARTUP_ITEMS]
+            .iter()
+            .any(|flag| args == [OsString::from(flag)])
         || (!has_console && ReportInput::from_args(&args).is_some());
     if let Err(err) = run(args) {
         eprintln!("{err}");

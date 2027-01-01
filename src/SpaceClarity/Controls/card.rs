@@ -114,6 +114,9 @@ pub fn valid_space(reading: Option<(u64, u64)>) -> Option<(u64, u64)> {
 struct Fonts {
     headings: FontRef<'static>,
     text: FontRef<'static>,
+    /// Japanese writes many of the same characters in another way.
+    japanese: FontRef<'static>,
+    korean: FontRef<'static>,
 }
 
 fn fonts() -> &'static Fonts {
@@ -125,17 +128,28 @@ fn fonts() -> &'static Fonts {
         .expect("bundled SpaceClarity Display font"),
         text: FontRef::try_from_slice(include_bytes!("../../../assets/interface.otf"))
             .expect("bundled SpaceClarity interface font"),
+        japanese: FontRef::try_from_slice(include_bytes!("../../../assets/interface-ja.otf"))
+            .expect("bundled Japanese font"),
+        korean: FontRef::try_from_slice(include_bytes!("../../../assets/interface-ko.otf"))
+            .expect("bundled Korean font"),
     })
 }
 
+/// The first font with this character, in the order for the language shown.
 fn font_for(character: char, bold: bool) -> &'static FontRef<'static> {
     let fonts = fonts();
-    if (bold && fonts.headings.glyph_id(character).0 != 0) || fonts.text.glyph_id(character).0 == 0
-    {
-        &fonts.headings
-    } else {
-        &fonts.text
-    }
+    let own = match crate::Core::localise::language().as_str() {
+        "ja" => Some(&fonts.japanese),
+        "ko" => Some(&fonts.korean),
+        _ => None,
+    };
+    let latin = [&fonts.headings, &fonts.text];
+    let mut order = own
+        .into_iter()
+        .chain([latin[usize::from(!bold)], latin[usize::from(bold)]]);
+    order
+        .find(|font| font.glyph_id(character).0 != 0)
+        .unwrap_or(&fonts.headings)
 }
 
 fn blend(pixel: &mut Rgba<u8>, ink: Rgba<u8>, opacity: f32) {
@@ -419,6 +433,31 @@ mod tests {
                     .any(|p| (0..3).all(|i| p[i].abs_diff(expected[i]) < 12)),
                 "Missing ring colour {expected:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_card_has_every_letter_in_every_language() {
+        // All that can be on a card, whichever cleanup it is for.
+        let source = include_str!("card.rs").split("mod tests {").next().unwrap();
+        let mut texts: Vec<_> = source.split('"').skip(1).step_by(2).collect();
+        texts.retain(|text| crate::Core::localise::in_every_language(text).is_some());
+        assert!(texts.len() >= 19, "{texts:?}");
+        for text in texts {
+            for (language, shown) in crate::Core::localise::in_every_language(text).unwrap() {
+                let fonts = fonts();
+                let own = match language.as_str() {
+                    "ja" => &fonts.japanese,
+                    "ko" => &fonts.korean,
+                    _ => &fonts.text,
+                };
+                for letter in shown.chars() {
+                    let known = [own, &fonts.text, &fonts.headings]
+                        .iter()
+                        .any(|font| font.glyph_id(letter).0 != 0);
+                    assert!(known, "{language}: {letter} in {shown}");
+                }
+            }
         }
     }
 

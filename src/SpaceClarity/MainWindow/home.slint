@@ -38,14 +38,14 @@ export component HomePage inherits Rectangle {
             y: max(12px, (view.visible-height - self.height) / 2 - 6px);
             title-measure := Text {
                 visible: false; text: Ui.tr("Make room on your PC.");
-                font-size: 41px; font-weight: 800; font-family: "SpaceClarity Display";
+                font-size: 41px; font-weight: 800; font-family: Ui.heading-font();
             }
             LabelText {
                 x: 0px; y: 0px; height: 57px;
                 width: parent.width - (Drives.lifetime == "" ? 0px : 218px);
                 text: title-measure.text; font-weight: 800;
                 font-size: min(41px, 41px * (self.width / max(1px, title-measure.preferred-width)));
-                font-family: "SpaceClarity Display";
+                font-family: Ui.heading-font();
             }
             if Drives.lifetime != "" : Rectangle {
                 x: parent.width - self.width; y: 1px; height: 56px; width: 200px;

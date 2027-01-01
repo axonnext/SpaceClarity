@@ -3,17 +3,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) mod activity;
 pub(crate) mod catalog;
+pub(crate) mod cli;
 pub(crate) mod costs;
 pub(crate) mod demo;
 pub(crate) mod document;
 pub(crate) mod engine;
 pub(crate) mod footprint;
+pub(crate) mod health;
 pub(crate) mod history;
 pub(crate) mod localise;
 pub(crate) mod planner;
 pub(crate) mod platform;
 pub(crate) mod spacemap;
 pub(crate) mod storage;
+pub(crate) mod system;
 pub(crate) mod threads;
 
 pub(crate) fn now() -> u64 {

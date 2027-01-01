@@ -5,7 +5,12 @@ use super::{CleanupData, CleanupRow, ConfirmRow, MainWindow};
 use crate::Controls::symbol;
 use crate::Core::localise::diagnostic;
 use crate::Core::{
-    catalog::Action, engine::Finding, format_bytes, localise::t, number, platform, spacemap::safe_display,
+    catalog::{Action, CUSTOM, DEVELOPERS, MODELS, PROJECTS},
+    engine::Finding,
+    format_bytes,
+    localise::t,
+    number, platform,
+    spacemap::safe_display,
 };
 use slint::{ComponentHandle, Image, Model, VecModel};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
@@ -23,6 +28,22 @@ pub(super) fn caption(group: &str) -> (&str, &str) {
         "Applications" => (
             "App caches",
             "Cached files that applications can rebuild when you next use them.",
+        ),
+        MODELS => (
+            MODELS,
+            "Check each local model. You may need to download it again.",
+        ),
+        CUSTOM => (
+            CUSTOM,
+            "Review files matching the rules you saved in Settings.",
+        ),
+        DEVELOPERS => (
+            DEVELOPERS,
+            "Close your development tools first. Some files may need to be downloaded again.",
+        ),
+        PROJECTS => (
+            PROJECTS,
+            "Review each project before deleting its build files. The next build may take longer.",
         ),
         "Crash reports" => (
             "Crash reports",
@@ -87,12 +108,12 @@ fn groups_for(findings: &[Finding]) -> Vec<Group> {
         let category = categories.entry(&f.rule.group).or_insert_with(|| Group {
             name: f.rule.group.clone(),
             caution: false,
-            inspect_only: false,
+            inspect_only: true,
             readonly_count: 0,
             ids: Vec::new(),
             size: 0,
         });
-        category.inspect_only |= f.rule.action.inspect_only();
+        category.inspect_only &= f.rule.action.inspect_only();
         category.readonly_count = category.readonly_count.saturating_add(f.readonly_files());
         category.caution |= f.rule.requires_review() || f.readonly_files() != 0;
         category.ids.push(id);
@@ -119,11 +140,12 @@ fn groups_for(findings: &[Finding]) -> Vec<Group> {
 fn operation(f: &Finding, recycle: bool) -> &'static str {
     match f.rule.action {
         Action::RecycleBin => "Delete selected items",
-        action if recycle && action.can_recycle() => "Send to Recycle Bin",
+        action if action.recycles(recycle) => "Send to Recycle Bin",
         action if action.inspect_only() => "Inspect only",
         _ if f.readonly_files() != 0 => "Delete including read-only cache files",
         Action::Steam(_) => "Open Steam uninstaller",
         Action::WindowsOld => "Open Windows storage settings",
+        Action::DockerCache => "Prune Docker build cache",
         Action::Hibernate => "Turn off hibernation and Fast Startup",
         _ => "Permanently delete",
     }
@@ -137,11 +159,14 @@ fn folder(f: &Finding) -> Option<&Path> {
         | Action::LauncherProfile
         | Action::InspectOnly
         | Action::Leftover
+        | Action::OwnFiles
         | Action::Steam(_)
         | Action::WindowsOld => Some(&f.rule.path),
-        Action::Installer | Action::LargeDownload | Action::File | Action::Hibernate => {
-            f.rule.path.parent()
-        }
+        Action::Installer
+        | Action::LargeDownload
+        | Action::File
+        | Action::Hibernate
+        | Action::DockerCache => f.rule.path.parent(),
         Action::RecycleBin => None,
     }
 }
@@ -168,6 +193,15 @@ fn display_path(f: &Finding) -> String {
     safe_display(&f.rule.path.to_string_lossy())
 }
 
+/// Whether the note about a location has its path in front of it. The
+/// confirmation leaves the note out, so that the path has all the room.
+fn noted(f: &Finding) -> bool {
+    matches!(
+        f.rule.group.as_str(),
+        DEVELOPERS | PROJECTS | MODELS | CUSTOM
+    )
+}
+
 fn detail(f: &Finding) -> slint::SharedString {
     if f.rule.action == Action::RecycleBin {
         format!(
@@ -187,6 +221,9 @@ fn detail(f: &Finding) -> slint::SharedString {
         .into()
     } else if f.rule.path.as_os_str().is_empty() {
         t(&f.rule.detail).into()
+    } else if noted(f) && !f.rule.detail.is_empty() {
+        // Projects can have identical names. Keep the location first.
+        format!("{} · {}", display_path(f), t(&f.rule.detail)).into()
     } else if (matches!(f.rule.action, Action::Steam(_) | Action::InspectOnly)
         || clears_launcher_profile(f)
         || f.rule.action.can_recycle()
@@ -279,11 +316,10 @@ impl CleanupState {
             || ids.iter().any(|&id| {
                 self.findings.get(id).is_none_or(|f| {
                     !f.rule.action.removes_files()
-                        || f.rule.action.windows_cleanup()
-                        || matches!(f.rule.action, Action::Leftover | Action::LauncherProfile)
+                        || (f.rule.requires_review() && !f.rule.action.is_download())
                         || f.readonly_files() != 0
                         || f.allocated_bytes().is_none_or(|bytes| bytes == 0)
-                        || (w.get_recycle_downloads() && f.rule.action.can_recycle())
+                        || f.rule.action.recycles(w.get_recycle_downloads())
                 })
             })
         {
@@ -306,7 +342,15 @@ impl CleanupState {
             if g.inspect_only {
                 (safe, review)
             } else if g.caution {
-                (safe, review.saturating_add(g.size))
+                (
+                    safe,
+                    g.ids
+                        .iter()
+                        .filter(|&&id| !self.findings[id].rule.action.inspect_only())
+                        .fold(review, |sum, &id| {
+                            sum.saturating_add(self.findings[id].bytes)
+                        }),
+                )
             } else {
                 (safe.saturating_add(g.size), review)
             }
@@ -365,9 +409,14 @@ impl CleanupState {
             return (n > 0 && n == len, n > 0 && n < len);
         }
         let checked = group.ids.iter().filter(|&&id| self.chosen[id]).count();
+        let count = group
+            .ids
+            .iter()
+            .filter(|&&id| !self.findings[id].rule.action.inspect_only())
+            .count();
         (
-            checked == group.ids.len(),
-            checked > 0 && checked < group.ids.len(),
+            checked > 0 && checked == count,
+            checked > 0 && checked < count,
         )
     }
 
@@ -418,7 +467,7 @@ impl CleanupState {
                         item_id: id as i32,
                         title: item_title(f),
                         detail: detail(f),
-                        inspect_only: g.inspect_only,
+                        inspect_only: f.rule.action.inspect_only(),
                         amount: format_bytes(f.bytes).into(),
                         checked: self.chosen[id],
                         browse: !self.demo && folder(f).is_some(),
@@ -551,9 +600,12 @@ impl CleanupState {
         if item == -1 {
             let enable = !self.checks(g).0;
             for &id in &g.ids {
-                self.chosen[id] = enable;
+                self.chosen[id] = enable && !self.findings[id].rule.action.inspect_only();
             }
         } else if self.expanded == Some(i) && g.ids.contains(&(item as usize)) {
+            if self.findings[item as usize].rule.action.inspect_only() {
+                return false;
+            }
             self.chosen[item as usize] ^= true;
         } else {
             return false;
@@ -630,7 +682,11 @@ impl CleanupState {
         let rows: Vec<_> = crate::Core::engine::cleanup_order(&selection)
             .map(|f| ConfirmRow {
                 title: item_title(f),
-                detail: detail(f),
+                detail: if noted(f) {
+                    display_path(f).into()
+                } else {
+                    detail(f)
+                },
                 amount: format_bytes(f.bytes).into(),
                 operation: t(operation(f, recycle)).into(),
             })
@@ -812,7 +868,7 @@ fn category_index(name: &str) -> usize {
     match name {
         "Recycle Bin" => 4,
         "Browsers" => 5,
-        "Applications" => 6,
+        "Applications" | DEVELOPERS => 6,
         "Shader caches" => 7,
         "Crash reports" => 8,
         "Old installers" | "Large downloads" | "Downloads" => 9,
@@ -907,6 +963,57 @@ mod tests {
         assert!(state.change(i, -1));
         assert_eq!(state.selected().len(), original);
         assert_eq!(state.totals(), (safe, review));
+    }
+
+    #[test]
+    fn shared_models_never_disable_or_join_independent_model_cleanup() {
+        let model = crate::Core::demo::findings()
+            .into_iter()
+            .find(|r| r.rule.group == MODELS)
+            .unwrap();
+        let mut shared = model.clone();
+        shared.rule.action = Action::InspectOnly;
+        shared.rule.label = "Ollama".into();
+        let mut state = CleanupState::new(false);
+        state.initialise_selection(vec![model.clone(), shared], true);
+        assert_eq!(state.totals(), (0, model.bytes));
+        assert!(state.change(0, -1));
+        assert_eq!(state.selected().len(), 1);
+        assert_eq!(state.checks(&state.groups[0]), (true, false));
+        assert!(!state.chosen[1]);
+    }
+
+    #[test]
+    fn developer_locations_require_a_choice_even_when_elevated() {
+        for group in [
+            "Developer caches",
+            "Project build files",
+            "AI models",
+            "Your rules",
+        ] {
+            let mut item = crate::Core::demo::findings()
+                .into_iter()
+                .find(|f| f.rule.group == group)
+                .unwrap();
+            assert!(!item.rule.default_selected && item.rule.requires_review());
+            assert_eq!(operation(&item, true), "Permanently delete");
+            assert!(detail(&item).starts_with(&display_path(&item)));
+            assert!(detail(&item).ends_with(&t(&item.rule.detail)));
+            // Even a stale default must not turn a reviewed rule into a safe one.
+            item.rule.default_selected = true;
+            for elevated in [false, true] {
+                let mut state = CleanupState::new(false);
+                state.initialise_selection(vec![item.clone()], elevated);
+                assert_eq!(state.totals(), (0, item.bytes));
+                assert!(state.selected().is_empty());
+                assert!(state.groups[0].caution && !state.groups[0].inspect_only);
+                state.expanded = Some(0);
+                assert!(state.change(0, 0));
+                assert_eq!(state.selected()[0].rule.path, item.rule.path);
+                assert!(state.change(0, -1));
+                assert!(state.selected().is_empty());
+            }
+        }
     }
 
     #[test]
@@ -1102,7 +1209,11 @@ mod tests {
         // Names that differ only in an invisible character look alike but
         // stay separate, and each keeps its own path for the cleanup.
         let mut rows = Vec::new();
-        for name in ["notes\u{200e}.zip", "notes\u{200f}.zip", "notes\u{202e}piz.exe"] {
+        for name in [
+            "notes\u{200e}.zip",
+            "notes\u{200f}.zip",
+            "notes\u{202e}piz.exe",
+        ] {
             let mut f = found(|a| a == Action::LargeDownload);
             f.rule.label = name.into();
             f.rule.path = format!(r"C:\Users\Demo\Downloads\{name}").into();
@@ -1114,7 +1225,10 @@ mod tests {
         assert_eq!(item_title(&rows[2]), "notes\u{fffd}piz.exe");
         for f in &rows {
             let text = detail(f);
-            assert!(!text.contains(['\u{200e}', '\u{200f}', '\u{202e}']), "{text}");
+            assert!(
+                !text.contains(['\u{200e}', '\u{200f}', '\u{202e}']),
+                "{text}"
+            );
             assert!(text.ends_with(&safe_display(&f.rule.path.to_string_lossy())));
         }
         let mut state = CleanupState::new(false);
@@ -1124,7 +1238,11 @@ mod tests {
         for id in 0..3 {
             assert!(state.change(0, id));
         }
-        let mut chosen: Vec<_> = state.selected().iter().map(|f| f.rule.path.clone()).collect();
+        let mut chosen: Vec<_> = state
+            .selected()
+            .iter()
+            .map(|f| f.rule.path.clone())
+            .collect();
         chosen.sort();
         let mut expected: Vec<_> = rows.iter().map(|f| f.rule.path.clone()).collect();
         expected.sort();

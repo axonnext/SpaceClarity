@@ -50,6 +50,16 @@ pub(crate) fn native(path: &std::path::Path) -> std::path::PathBuf {
     path.components().collect()
 }
 
+/// A program that runs, with the number of the one that started it.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Running {
+    pub id: u32,
+    pub parent: u32,
+    /// The name of its file.
+    pub name: String,
+}
+
 /// How the computer is powered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
@@ -142,7 +152,7 @@ mod other {
     pub fn inconclusive_without_standard_session() -> bool {
         false
     }
-    pub fn restart_as_admin() -> io::Result<()> {
+    pub fn restart_as_admin(_: bool) -> io::Result<()> {
         unsupported()
     }
     pub fn local_capacity_drive(_: &Path) -> bool {
@@ -182,10 +192,22 @@ mod other {
     pub fn hard_links(_: char) -> bool {
         true
     }
+    pub(crate) fn symbolic_link(target: &Path, link: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+    pub(crate) fn symbolic_links() -> bool {
+        true
+    }
 }
 
 #[cfg(not(windows))]
 pub use other::*;
+
+/// Whether Windows refused a symbolic link because the account isn't allowed
+/// to make any, rather than because of the file or its drive.
+pub(crate) fn links_refused(error: &std::io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(1314)
+}
 
 /// A Win32 error string, quota warning or generic "file too large" result
 /// is never sufficient to ask for destructive fallback. Only the Shell

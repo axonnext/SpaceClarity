@@ -81,12 +81,11 @@ pub(crate) fn candidates(
         }
         let bytes = finding.allocated_bytes().unwrap_or(0);
         let exclusion = if !r.action.removes_files()
-            || matches!(r.action, Action::Leftover | Action::LauncherProfile)
-            || r.action.windows_cleanup()
+            || (r.requires_review() && !r.action.is_download())
             || finding.readonly_files() > 0
         {
             Some(Exclusion::ReviewOnly)
-        } else if r.action.can_recycle() && recycle {
+        } else if r.action.recycles(recycle) {
             Some(Exclusion::Recycling)
         } else if bytes == 0 || bytes > drive.total.saturating_sub(drive.free) {
             Some(Exclusion::Unknown)
@@ -363,7 +362,17 @@ mod tests {
                 assert_eq!(row.exclusion, Some(Exclusion::Protected));
             }
         }
-        assert!(candidates(&items, &disk('D', 0), false, &BTreeSet::new()).is_empty());
+        // The demo now has one saved rule on D:. Its matches must never
+        // contribute to a suggested cleanup, even with recycling disabled.
+        let manual = candidates(&items, &disk('D', 0), false, &BTreeSet::new());
+        assert_eq!(manual.len(), 1);
+        assert_eq!(
+            items[manual[0].index].rule.group,
+            crate::Core::catalog::CUSTOM
+        );
+        assert_eq!(manual[0].exclusion, Some(Exclusion::ReviewOnly));
+        assert!(!manual[0].automatic);
+        assert!(candidates(&items, &disk('E', 0), false, &BTreeSet::new()).is_empty());
         assert_eq!(letter(std::path::Path::new(r"\\?\d:\data")), Some('D'));
         assert_eq!(letter(std::path::Path::new(r"\\server\share")), None);
     }

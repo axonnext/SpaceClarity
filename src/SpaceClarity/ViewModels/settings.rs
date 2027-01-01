@@ -3,8 +3,9 @@ use crate::Core::localise::diagnostic;
 use crate::MainWindow::tray::Tray;
 use crate::{
     Core::{
-        format_bytes, number,
+        format_bytes,
         localise::{self, set_language, t},
+        number,
         platform::{self, startup},
         storage::{self, Settings},
     },
@@ -26,7 +27,8 @@ pub(super) fn apply_theme(w: &MainWindow, name: &str) {
     w.global::<Ui>().invoke_apply_theme(index as i32);
 }
 
-pub(super) const SESSION_NOTICE: &str = "Changes last until you exit. Check that you can write to {}.";
+pub(super) const SESSION_NOTICE: &str =
+    "Changes last until you exit. Check that you can write to {}.";
 
 /// The session-only warning, naming the account's actual data folder.
 pub(super) fn session_notice() -> String {
@@ -92,6 +94,8 @@ pub(super) struct Preferences {
     demo: bool,
     pub(super) elevated: bool,
     hibernation: Option<thread::JoinHandle<io::Result<()>>>,
+    picking: Folder,
+    project_picker: Option<thread::JoinHandle<Result<Option<String>, &'static str>>>,
     #[cfg(windows)]
     protection: Option<thread::JoinHandle<io::Result<storage::PrivacyReport>>>,
     save_state: SettingsSave,
@@ -121,6 +125,8 @@ impl Preferences {
             session_only: false,
             elevated: matches!(role, Ok(true)),
             hibernation: None,
+            picking: Folder::Project,
+            project_picker: None,
             #[cfg(windows)]
             protection: None,
             save_state: SettingsSave::default(),
@@ -201,6 +207,32 @@ impl Preferences {
         ui.set_shared_folder(normal && !storage::private_storage());
         ui.set_recycle(s.recycle_downloads);
         ui.set_readonly_caches(s.include_readonly_caches);
+        ui.set_rules(string_model(s.cleanup_rules.iter().map(|r| {
+            let subfolders = if r.subfolders {
+                format!("  ·  {}", t("with subfolders"))
+            } else {
+                String::new()
+            };
+            format!(
+                "{}  ·  ≥ {} MiB  ·  ≥ {} {}{subfolders}\n{}",
+                crate::Core::spacemap::safe_display(&r.pattern),
+                r.minimum_mib,
+                r.days,
+                t("days"),
+                crate::Core::spacemap::safe_display(&r.folder)
+            )
+        })));
+        ui.set_project_folders(string_model(
+            s.project_folders
+                .iter()
+                .map(|path| crate::Core::spacemap::safe_display(path)),
+        ));
+        ui.set_excluded_folders(string_model(
+            s.excluded_folders
+                .iter()
+                .map(|path| crate::Core::spacemap::safe_display(path)),
+        ));
+        ui.set_choosing_project(self.project_picker.is_some());
         ui.set_lifetime(format_bytes(s.lifetime_bytes.saturating_add(self.removed_pending)).into());
         ui.set_tray(s.tray);
         ui.set_low_space(s.low_space);
@@ -412,7 +444,61 @@ impl Preferences {
         )
     }
 
+    /// The folders to leave out of scans, or those with projects, and how
+    /// many there can be.
+    fn folders(&mut self, excluded: bool) -> (&mut Vec<String>, usize) {
+        if excluded {
+            (
+                &mut self.settings.excluded_folders,
+                crate::Core::catalog::MAX_LEFT_OUT,
+            )
+        } else {
+            (&mut self.settings.project_folders, 16)
+        }
+    }
+
+    fn projects_changed(&mut self, w: &MainWindow) {
+        if w.get_scanned() {
+            w.set_scanned(false);
+            w.set_notice(t("Scan again from Home to apply the folder settings.").into());
+        }
+        self.save(w);
+    }
+
     pub(super) fn tick(&mut self, w: &MainWindow) {
+        if self
+            .project_picker
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+            && let Some(job) = self.project_picker.take()
+        {
+            w.global::<SettingsData>().set_choosing_project(false);
+            let selected = job.join().unwrap_or(Err(INVALID_PROJECT));
+            if !self.blocked && !w.get_busy() && w.get_page() == super::SETTINGS {
+                let excluding = self.picking == Folder::Excluded;
+                match selected {
+                    Ok(Some(folder)) if self.picking == Folder::Rule => {
+                        w.global::<SettingsData>().set_rule_folder(folder.into());
+                    }
+                    Ok(Some(folder)) => {
+                        let path = std::path::Path::new(&folder);
+                        let (list, most) = self.folders(excluding);
+                        if list.iter().any(|p| {
+                            let other = std::path::Path::new(p);
+                            crate::Core::catalog::same_path(other, path)
+                                || (excluding && crate::Core::catalog::underneath(path, other))
+                        }) {
+                            w.set_notice(t("This folder is already covered.").into());
+                        } else if list.len() < most {
+                            list.push(folder);
+                            self.projects_changed(w);
+                        }
+                    }
+                    Ok(None) => (),
+                    Err(message) => w.set_notice(t(message).into()),
+                }
+            }
+        }
         if w.get_page() == super::SETTINGS
             && self.startup_available()
             && self.last_startup_check.elapsed() >= Duration::from_secs(3)
@@ -620,9 +706,212 @@ fn string_model(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString
     ))
 }
 
+const INVALID_PROJECT: &str = "Choose a local development folder outside protected locations.";
+
+/// What a folder is chosen for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Folder {
+    #[default]
+    Project,
+    Rule,
+    Excluded,
+}
+
+fn pick_project(demo: bool, purpose: Folder) -> Result<Option<String>, &'static str> {
+    if demo {
+        return Ok(Some(
+            match purpose {
+                Folder::Project => r"D:\Projects",
+                Folder::Rule => r"D:\Exports",
+                Folder::Excluded => r"E:\Archive",
+            }
+            .into(),
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use crate::Core::catalog;
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title(t(match purpose {
+                Folder::Project => "Project folders",
+                Folder::Rule => "Your rules",
+                Folder::Excluded => "Excluded folders",
+            }))
+            .pick_folder()
+        else {
+            return Ok(None);
+        };
+        catalog::with_user_access(|| {
+            if !catalog::local_volume(&folder) {
+                return Err(INVALID_PROJECT);
+            }
+            let path = platform::long_path(&folder);
+            if purpose != Folder::Project {
+                if purpose == Folder::Rule && !catalog::valid_rule_folder(&path) {
+                    return Err("Choose a folder on a local drive, outside Windows, Program Files, AppData, OneDrive and Dropbox.");
+                }
+                return path
+                    .to_str()
+                    .map(|s| Some(s.to_owned()))
+                    .ok_or(INVALID_PROJECT);
+            }
+            if !catalog::valid_project_folder(&path) {
+                return Err(INVALID_PROJECT);
+            }
+            if catalog::standard_project_folder(&path) {
+                return Err("This folder is already covered.");
+            }
+            path.to_str()
+                .map(|s| Some(s.to_owned()))
+                .ok_or(INVALID_PROJECT)
+        })
+        .map_err(|_| INVALID_PROJECT)?
+    }
+    #[cfg(not(windows))]
+    Err(INVALID_PROJECT)
+}
+
 pub(super) fn bind(w: &MainWindow, state: Rc<RefCell<Preferences>>) {
     state.borrow_mut().refresh(w);
     let ui = w.global::<SettingsData>();
+    let project_window = w.as_weak();
+    let project_state = state.clone();
+    let browse = move |purpose: Folder| {
+        let Some(w) = project_window.upgrade() else {
+            return;
+        };
+        let mut prefs = project_state.borrow_mut();
+        if w.get_busy() || prefs.blocked || prefs.project_picker.is_some() {
+            return;
+        }
+        let full = match purpose {
+            Folder::Project if prefs.settings.project_folders.len() >= 16 => {
+                Some("You can add up to 16 project folders.")
+            }
+            Folder::Excluded
+                if prefs.settings.excluded_folders.len() >= crate::Core::catalog::MAX_LEFT_OUT =>
+            {
+                Some("You can exclude up to 50 folders.")
+            }
+            _ => None,
+        };
+        if let Some(full) = full {
+            w.set_notice(t(full).into());
+            return;
+        }
+        let demo = prefs.demo;
+        match thread::Builder::new()
+            .name("Project folder".into())
+            .spawn(move || pick_project(demo, purpose))
+        {
+            Ok(job) => {
+                prefs.picking = purpose;
+                prefs.project_picker = Some(job);
+                w.global::<SettingsData>().set_choosing_project(true);
+            }
+            Err(e) => w.set_notice(diagnostic(e).into()),
+        }
+    };
+    let (browse_rule, browse_excluded) = (browse.clone(), browse.clone());
+    ui.on_add_project(move || browse(Folder::Project));
+    ui.on_browse_rule(move || browse_rule(Folder::Rule));
+    ui.on_add_excluded(move || browse_excluded(Folder::Excluded));
+    let weak = w.as_weak();
+    let rules = state.clone();
+    ui.on_edit_rule(move |i| {
+        let Some(w) = weak.upgrade() else { return };
+        let data = w.global::<SettingsData>();
+        let prefs = rules.borrow();
+        let item = usize::try_from(i)
+            .ok()
+            .and_then(|i| prefs.settings.cleanup_rules.get(i));
+        data.set_edit_index(if item.is_some() { i } else { -1 });
+        data.set_rule_folder(item.map_or("", |r| &r.folder).into());
+        data.set_pattern(item.map_or("*.bak", |r| &r.pattern).into());
+        data.set_age_days(item.map_or(30, |r| r.days as i32));
+        data.set_size_mib(item.map_or(1, |r| r.minimum_mib as i32));
+        data.set_subfolders(item.is_some_and(|r| r.subfolders));
+    });
+    let weak = w.as_weak();
+    let rules = state.clone();
+    ui.on_save_rule(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let data = w.global::<SettingsData>();
+        let mut prefs = rules.borrow_mut();
+        if w.get_busy() || prefs.blocked || prefs.project_picker.is_some() {
+            return;
+        }
+        let item = crate::Core::catalog::CleanupRule {
+            folder: data.get_rule_folder().to_string(),
+            pattern: data.get_pattern().trim().to_owned(),
+            minimum_mib: data.get_size_mib() as u64,
+            days: data.get_age_days() as u64,
+            subfolders: data.get_subfolders(),
+        };
+        let edit = data.get_edit_index();
+        let list = &mut prefs.settings.cleanup_rules;
+        if !item.valid()
+            || list
+                .iter()
+                .enumerate()
+                .any(|(i, r)| r == &item && edit != i as i32)
+        {
+            w.set_notice(t("Enter a unique rule with a specific file name or pattern.").into());
+            return;
+        }
+        if edit < 0 && list.len() < 32 {
+            list.push(item);
+        } else if let Some(old) = list.get_mut(edit as usize) {
+            *old = item;
+        } else {
+            w.set_notice(t("You can save up to 32 rules.").into());
+            return;
+        }
+        w.set_scanned(false);
+        prefs.save(&w);
+        drop(prefs);
+        data.invoke_edit_rule(-1);
+    });
+    let weak = w.as_weak();
+    let rules = state.clone();
+    ui.on_remove_rule(move |index| {
+        let Some(w) = weak.upgrade() else { return };
+        let mut prefs = rules.borrow_mut();
+        if w.get_busy()
+            || prefs.blocked
+            || prefs.project_picker.is_some()
+            || index as usize >= prefs.settings.cleanup_rules.len()
+        {
+            return;
+        }
+        prefs.settings.cleanup_rules.remove(index as usize);
+        w.set_scanned(false);
+        prefs.save(&w);
+        drop(prefs);
+        w.global::<SettingsData>().invoke_edit_rule(-1);
+    });
+    let project_window = w.as_weak();
+    let project_state = state.clone();
+    let remove = move |excluded: bool, index: i32| {
+        let Some(w) = project_window.upgrade() else {
+            return;
+        };
+        let mut prefs = project_state.borrow_mut();
+        let Ok(i) = usize::try_from(index) else {
+            return;
+        };
+        if !w.get_busy()
+            && !prefs.blocked
+            && prefs.project_picker.is_none()
+            && i < prefs.folders(excluded).0.len()
+        {
+            prefs.folders(excluded).0.remove(i);
+            prefs.projects_changed(&w);
+        }
+    };
+    let remove_excluded = remove.clone();
+    ui.on_remove_project(move |index| remove(false, index));
+    ui.on_remove_excluded(move |index| remove_excluded(true, index));
     let details_window = w.as_weak();
     ui.on_inspect_language(move || {
         let Some(w) = details_window.upgrade() else {

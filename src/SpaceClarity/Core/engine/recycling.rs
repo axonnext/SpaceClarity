@@ -37,6 +37,20 @@ pub(super) fn request(
     }
 }
 
+/// Why an item that somebody chose is still there.
+pub(super) fn failure(error: &io::Error, cancel: &AtomicBool) -> Explanation {
+    if stopped(cancel) {
+        CANCELLED
+    } else if platform::recycle_too_large(error) {
+        (
+            "The item was too large for the Recycle Bin.",
+            "Nothing was deleted. Scan again to review your options.",
+        )
+    } else {
+        file_failure(error)
+    }
+}
+
 /// Both attempts use independently opened file handles. The file may be
 /// replaced while the size-limit dialog is visible, even on the same volume.
 pub(super) fn download(
@@ -46,7 +60,11 @@ pub(super) fn download(
     attempt: impl FnOnce() -> io::Result<()>,
     ask: impl FnOnce(&io::Error) -> bool,
 ) -> io::Result<Destination> {
-    if !rule.action.is_download() || rule.path != entry.path || entry.stamp.directory {
+    let covered = match rule.action {
+        Action::OwnFiles => catalog::accepts_custom(rule, &entry.path),
+        action => action.is_download() && rule.path == entry.path,
+    };
+    if !covered || entry.stamp.directory {
         return Err(changed());
     }
     let destination = request(cancel, attempt, ask)?;
@@ -71,8 +89,13 @@ struct Recheck<'a> {
 
 impl Recheck<'_> {
     fn same(&self, path: &Path, stamp: &Stamp) -> bool {
+        let access = if matches!(self.mode, Walk::Whole(_)) {
+            Access::Along
+        } else {
+            Access::Recycle
+        };
         let same = self.reviewed.get(path) == Some(&stamp)
-            && open(path, Access::Recycle).is_ok_and(|(_, current)| current == *stamp);
+            && open(path, access).is_ok_and(|(_, current)| current == *stamp);
         self.same.fetch_add(usize::from(same), Ordering::Relaxed);
         same
     }
@@ -144,8 +167,6 @@ impl Survey for Recheck<'_> {
     }
 }
 
-/// Check the entire reviewed namespace, including empty directories. A
-/// matching total, directory timestamp or file identity alone is insufficient.
 fn unchanged(review: &Review, cancel: &AtomicBool, shell: bool) -> bool {
     let Review::Files {
         reviewed,
@@ -158,32 +179,59 @@ fn unchanged(review: &Review, cancel: &AtomicBool, shell: bool) -> bool {
     else {
         return false;
     };
-    let path = &reviewed.path;
-    let root_matches = || open(path, Access::Inventory).is_ok_and(|(_, current)| current == *root);
-    if stopped(cancel) || !reviewed.leftover_target() || !root_matches() {
-        return false;
-    }
-    let recheck = Recheck {
-        path,
+    let contents = Contents {
+        path: &reviewed.path,
+        root,
+        files: entries,
+        folders: dirs,
         mode: Walk::Leftover(protected, reviewed.min_age_days),
-        shell,
-        reviewed: entries
-            .iter()
-            .chain(dirs)
-            .map(|e| (e.path.as_path(), &e.stamp))
-            .collect(),
-        same: AtomicUsize::new(0),
-        cancel,
     };
-    if recheck.reviewed.len() != entries.len() + dirs.len() || entries.is_empty() {
-        return false;
+    reviewed.leftover_target() && contents.unchanged(cancel, shell)
+}
+
+/// Everything that was read in a folder which goes to the Recycle Bin as one
+/// item.
+pub(super) struct Contents<'a> {
+    pub(super) path: &'a Path,
+    pub(super) root: &'a Stamp,
+    pub(super) files: &'a [Entry],
+    pub(super) folders: &'a [Entry],
+    pub(super) mode: Walk<'a>,
+}
+
+impl Contents<'_> {
+    /// Check the entire reviewed namespace, including empty directories. A
+    /// matching total, directory timestamp or file identity alone is insufficient.
+    pub(super) fn unchanged(&self, cancel: &AtomicBool, shell: bool) -> bool {
+        let (path, root) = (self.path, self.root);
+        let (entries, dirs) = (self.files, self.folders);
+        let root_matches =
+            || open(path, Access::Inventory).is_ok_and(|(_, current)| current == *root);
+        if stopped(cancel) || !root_matches() {
+            return false;
+        }
+        let recheck = Recheck {
+            path,
+            mode: self.mode,
+            shell,
+            reviewed: entries
+                .iter()
+                .chain(dirs)
+                .map(|e| (e.path.as_path(), &e.stamp))
+                .collect(),
+            same: AtomicUsize::new(0),
+            cancel,
+        };
+        if recheck.reviewed.len() != entries.len() + dirs.len() || entries.is_empty() {
+            return false;
+        }
+        let mut lanes = Lanes::default();
+        let lane = lanes.drive(path);
+        let same = walk::walk(&recheck, Plan::new(lanes.media), &[lane], cancel, |next| {
+            next() == Some(true)
+        });
+        same && root_matches() && !stopped(cancel)
     }
-    let mut lanes = Lanes::default();
-    let lane = lanes.drive(path);
-    let same = walk::walk(&recheck, Plan::new(lanes.media), &[lane], cancel, |next| {
-        next() == Some(true)
-    });
-    same && root_matches() && !stopped(cancel)
 }
 
 /// Caller holds the root's parent chain for the entire operation. Only the

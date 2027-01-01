@@ -3,6 +3,7 @@
 //! live observations enter the local journal.
 use crate::Core::now;
 use crate::Core::{
+    catalog::{LeftOut, MAX_LEFT_OUT},
     engine::Finding,
     platform,
     spacemap::{SpaceMap, safe_display},
@@ -18,6 +19,8 @@ use std::{
 };
 
 mod analysis;
+mod branches;
+use crate::Core::health;
 pub use analysis::{Delta, Forecast, Regrowth};
 mod demo;
 #[cfg(test)]
@@ -96,6 +99,18 @@ fn directly_in(root: &str, path: &str) -> Option<String> {
     (!name.is_empty() && !name.contains(['\\', '/'])).then(|| name.to_owned())
 }
 
+/// One spelling for a path, however it is written or shown.
+fn plain(path: &str) -> String {
+    let path = safe_display(path).to_lowercase().replace('\\', "/");
+    path.trim_end_matches('/').to_owned()
+}
+
+/// Whether a path is this folder or is in it. Both are `plain`.
+fn within(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// A place in the history, and whether something was in it.
 struct Seen<'a> {
     at: u64,
@@ -153,6 +168,13 @@ struct Journal {
     /// Histories from 0.18.7 and earlier have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     listings: Vec<Listing>,
+    /// Folders that Settings left out of the last map of each drive, `plain`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    frames: Vec<branches::Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    devices: Vec<health::Device>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -172,6 +194,9 @@ impl Default for Journal {
             receipts: vec![],
             volumes: vec![],
             listings: vec![],
+            excluded: vec![],
+            frames: vec![],
+            devices: vec![],
         }
     }
 }
@@ -199,6 +224,8 @@ impl Journal {
             || data.points.len() > MAX_POINTS
             || data.readings.len() > MAX_READINGS
             || data.receipts.len() > MAX_RECEIPTS
+            || !branches::valid(&data.frames)
+            || !health::valid(&data.devices)
             || data.volumes.len() > 27
             || data
                 .volumes
@@ -219,6 +246,8 @@ impl Journal {
             || data.listings.iter().any(|l| {
                 l.names.len() > MAX_NAMES || l.names.iter().any(|name| !bounded(&l.root, name))
             })
+            || data.excluded.len() > MAX_LISTINGS * MAX_LEFT_OUT
+            || data.excluded.iter().any(|folder| !bounded(folder, ""))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -306,6 +335,30 @@ impl Journal {
             .collect()
     }
 
+    /// A folder that Settings leaves out since the last map of this drive, or
+    /// doesn't any more, makes the ones around it smaller or bigger. Nothing
+    /// was deleted or added, so what is known of all these begins again.
+    fn follow_exclusions(&mut self, root: &str, now: Vec<String>) {
+        let known = std::mem::take(&mut self.excluded).into_iter();
+        let (before, others): (Vec<_>, Vec<_>) = known.partition(|folder| within(folder, root));
+        let left = before.iter().filter(|folder| !now.contains(folder));
+        let new = now.iter().filter(|folder| !before.contains(folder));
+        let changed: Vec<&String> = left.chain(new).collect();
+        if !changed.is_empty() {
+            let around = |path: &str| {
+                let path = plain(path);
+                let mut changed = changed.iter();
+                changed.any(|folder| within(&path, folder) || within(folder, &path))
+            };
+            self.readings.retain(|r| !r.mapped || !around(&r.path));
+            for frame in &mut self.frames {
+                frame.nodes.retain(|node| !around(&node.path));
+            }
+        }
+        self.excluded = others;
+        self.excluded.extend(now);
+    }
+
     /// What changed in a drive's folders since the map before this one.
     /// `names` are all that are there now, whether they were measured or not.
     fn follow_folders(&mut self, at: u64, root: &str, names: Vec<String>, rows: &mut Vec<Reading>) {
@@ -355,13 +408,15 @@ impl Journal {
         }
     }
 
-    fn prune_state(&self) -> (usize, usize, usize, usize, usize, bool) {
+    fn prune_state(&self) -> (usize, usize, usize, usize, usize, usize, usize, bool) {
         (
             self.points.len(),
             self.readings.len(),
             self.receipts.len(),
             self.volumes.len(),
             self.listings.len(),
+            self.frames.len(),
+            self.devices.iter().map(|d| d.count()).sum(),
             self.periodic,
         )
     }
@@ -376,6 +431,8 @@ impl Journal {
         }
         let since = at.saturating_sub(u64::from(self.days) * DAY);
         let current = |t| (since..=at).contains(&t);
+        branches::prune(&mut self.frames, since, at);
+        health::prune(&mut self.devices, since, at);
         self.points.retain(|p| current(p.at));
         self.readings.retain(|r| current(r.at));
         self.receipts.retain(|r| current(r.at));
@@ -427,6 +484,11 @@ impl Journal {
                     .iter()
                     .map(|l| volume(&l.root).to_ascii_uppercase()),
             )
+            .chain(
+                self.frames
+                    .iter()
+                    .map(|f| volume(&f.root).to_ascii_uppercase()),
+            )
             .collect();
         self.volumes
             .retain(|v| live.contains(&v.drive.to_ascii_uppercase()));
@@ -454,6 +516,8 @@ impl Journal {
                     .retain(|r| !volume(&r.path).eq_ignore_ascii_case(drive));
                 self.listings
                     .retain(|l| !volume(&l.root).eq_ignore_ascii_case(drive));
+                self.frames
+                    .retain(|f| !volume(&f.root).eq_ignore_ascii_case(drive));
                 known.serial = serial;
             }
         } else {
@@ -769,7 +833,10 @@ impl History {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         self.poll();
         while self.saving() {
-            assert!(std::time::Instant::now() < deadline, "history did not settle");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "history did not settle"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
             self.poll();
         }
@@ -892,6 +959,44 @@ impl History {
         }));
     }
 
+    pub(crate) fn devices(&self) -> &[health::Device] {
+        &self.data.devices
+    }
+
+    pub(crate) fn set_tbw(&mut self, key: String, tbw: u32) {
+        if !self.enabled() || tbw > health::MAX_TBW {
+            return;
+        }
+        self.update(move |data| {
+            let Some(d) = data.devices.iter_mut().find(|d| d.id == key) else {
+                return false;
+            };
+            d.tbw = tbw;
+            true
+        });
+    }
+
+    // Read-only queries run outside the account lock. Recheck retention
+    // under that lock in case another window has disabled history.
+    pub(crate) fn sample_health(&mut self) {
+        if !self.enabled() || self.demo || self.saving() {
+            return;
+        }
+        let Some(path) = self.file.clone() else {
+            return;
+        };
+        self.submit(Box::new(move || {
+            let samples = health::sample(now());
+            commit(&path, move |data| {
+                if data.days == 0 || samples.is_empty() {
+                    return false;
+                }
+                health::merge(&mut data.devices, samples);
+                true
+            })
+        }));
+    }
+
     pub fn record_capacity(&mut self, space: Option<(u64, u64)>) {
         self.record(space, !self.demo, |_, _| {});
     }
@@ -905,10 +1010,12 @@ impl History {
     }
 
     /// `empty` are the places that were checked and have nothing to clean.
-    pub fn record_scan(
+    /// Those in `without` weren't checked, and won't be.
+    pub(crate) fn record_scan(
         &mut self,
         report: &Report,
         empty: &[PathBuf],
+        without: LeftOut,
         space: Option<(u64, u64)>,
     ) {
         let mut rows: Vec<_> = report
@@ -929,6 +1036,8 @@ impl History {
             .map(|path| path.to_string_lossy().to_lowercase())
             .collect();
         self.record(space, false, move |data, at| {
+            let left_out = |r: &Recovery| without.covers(Path::new(&r.path));
+            data.receipts.retain(|r| !left_out(r));
             rows.extend(data.emptied(&empty));
             // Prioritise recently cleared locations even if their new size is small.
             let tracked: HashSet<_> = data
@@ -965,11 +1074,25 @@ impl History {
         for path in map.unread() {
             match directly_in(&shown, path) {
                 Some(name) => names.iter_mut().for_each(|names| names.push(name.clone())),
-                None if safe_display(path).trim_end_matches(['\\', '/']).to_lowercase() == shown => {
+                None if safe_display(path)
+                    .trim_end_matches(['\\', '/'])
+                    .to_lowercase()
+                    == shown =>
+                {
                     names = None;
                 }
                 None => (),
             }
+        }
+        // These are still there, whatever is in them.
+        let drive = plain(root);
+        let excluded = map.coverage.excluded.iter().map(|folder| plain(folder));
+        let excluded: Vec<_> = excluded
+            .filter(|folder| within(folder, &drive) && *folder != drive && bounded(folder, ""))
+            .collect();
+        if let Some(names) = &mut names {
+            let inside = excluded.iter().map(|folder| &folder[drive.len() + 1..]);
+            names.extend(inside.filter(|name| !name.contains('/')).map(str::to_owned));
         }
         let mut rows = BTreeMap::new();
         for folder in &map.folders {
@@ -1006,7 +1129,15 @@ impl History {
                 literal: true,
             })
             .collect();
+        let mut frame = branches::Frame::collect(map, &rows);
         self.record(None, false, move |data, at| {
+            data.follow_exclusions(&drive, excluded);
+            if !frame.nodes.is_empty() && bounded(&frame.root, "") {
+                frame.at = at;
+                data.frames
+                    .retain(|f| f.at != at || !f.root.eq_ignore_ascii_case(&frame.root));
+                data.frames.push(frame);
+            }
             if let Some(mut names) = names {
                 names.sort_unstable();
                 names.dedup();

@@ -42,6 +42,64 @@ fn check_fresh_settings(w: &MainWindow, app: &App) {
     assert!(!data.get_readonly_caches() && !data.get_startup() && !data.get_tray());
     assert!(!data.get_low_space() && !data.get_weekly() && !data.get_paused());
     assert_eq!((data.get_threshold(), data.get_interval()), (10, 30));
+    assert_eq!(data.get_project_folders().row_count(), 0);
+    let chosen = || {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while data.get_choosing_project() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            app.prefs.borrow_mut().tick(w);
+        }
+    };
+    data.invoke_add_project();
+    chosen();
+    assert_eq!(data.get_project_folders().row_count(), 1);
+    assert_eq!(
+        app.prefs.borrow().settings.project_folders,
+        [r"D:\Projects"]
+    );
+    data.invoke_remove_project(-1);
+    data.invoke_remove_project(5);
+    assert_eq!(data.get_project_folders().row_count(), 1);
+    data.invoke_remove_project(0);
+    assert_eq!(data.get_project_folders().row_count(), 0);
+    assert!(app.prefs.borrow().settings.project_folders.is_empty());
+    // The same folder isn't added a second time.
+    for _ in 0..2 {
+        data.invoke_add_excluded();
+        chosen();
+    }
+    assert_eq!(data.get_excluded_folders().row_count(), 1);
+    assert_eq!(
+        app.prefs.borrow().settings.scope().excluded,
+        [r"E:\Archive"]
+    );
+    assert!(data.get_project_folders().row_count() == 0);
+    data.invoke_remove_excluded(0);
+    assert!(app.prefs.borrow().settings.excluded_folders.is_empty());
+    w.set_notice(Default::default());
+    data.invoke_browse_rule();
+    chosen();
+    assert_eq!(data.get_rule_folder(), r"D:\Exports");
+    data.set_pattern("test-*.tmp".into());
+    data.set_size_mib(11);
+    data.set_age_days(44);
+    data.invoke_save_rule();
+    assert_eq!(data.get_rules().row_count(), 1);
+    data.invoke_edit_rule(0);
+    assert_eq!(data.get_pattern(), "test-*.tmp");
+    assert_eq!(data.get_size_mib(), 11);
+    assert!(!data.get_subfolders());
+    data.set_age_days(45);
+    data.set_subfolders(true);
+    data.invoke_save_rule();
+    assert!(!data.get_subfolders());
+    data.invoke_edit_rule(0);
+    assert!(data.get_subfolders());
+    let rule = app.prefs.borrow().settings.cleanup_rules[0].clone();
+    assert!(rule.days == 45 && rule.subfolders);
+    data.invoke_remove_rule(0);
+    assert!(app.prefs.borrow().settings.cleanup_rules.is_empty());
     assert_eq!(data.get_report_limit(), 50);
     data.invoke_change("report-limit".into(), 17);
     assert_eq!(app.prefs.borrow().settings.automatic_report_limit, 17);
@@ -76,6 +134,85 @@ fn check_fresh_settings(w: &MainWindow, app: &App) {
     assert!(!data.get_low_space() && !data.get_tray());
     assert!(data.get_recycle() && w.get_recycle_downloads());
     app.page(w, HOME);
+}
+
+/// Exercise the small window with and without a notice, and both sides of the
+/// change to full-size rows. The wheel is inside the checklist in all cases.
+fn check_scan_fits(w: &MainWindow) {
+    let previous = w.get_notice();
+    for (height, notice) in [(620, ""), (620, "Test notice"), (718, ""), (719, "")] {
+        w.window().set_size(slint::PhysicalSize::new(880, height));
+        w.set_notice(notice.into());
+        let frame = shots::snapshot(w).unwrap();
+        assert_eq!((frame.width(), frame.height()), (880, height));
+        let wheel = WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(230., 405.),
+            delta_x: 0.,
+            delta_y: -220.,
+        };
+        assert_eq!(
+            w.window().dispatch_event_with_result(wheel).unwrap(),
+            WindowEventDispatchResult::Rejected,
+            "scan checklist scrolled at 880 × {height} with notice {notice:?}"
+        );
+    }
+    w.set_notice(previous);
+    w.window().set_size(shots::CAPTURE_SIZE);
+}
+
+/// Make Room cannot select these locations. The user can still expand either
+/// group, choose one item and see exactly what will be deleted.
+fn check_developer_review(w: &MainWindow, app: &App) {
+    let data = w.global::<CleanupData>();
+    let original = data.get_selected_count();
+    let generation = app.cleanup.borrow().generation();
+    for group in [
+        "Developer caches",
+        "Project build files",
+        "AI models",
+        "Your rules",
+    ] {
+        let header = data
+            .get_rows()
+            .iter()
+            .find(|r| r.title == t(group))
+            .unwrap();
+        assert!(header.caution && !header.checked && !header.inspect_only && !header.partial);
+        data.invoke_expand(header.group_id);
+        let item = data
+            .get_rows()
+            .row_data(header.group_id as usize + 1)
+            .unwrap();
+        assert_eq!(item.group_id, header.group_id);
+        assert!(item.item_id >= 0 && !item.checked && !item.inspect_only);
+        let id = item.item_id as usize;
+        assert!(!app.cleanup.borrow_mut().apply_plan(w, generation, &[id]));
+        assert_eq!(data.get_selected_count(), original);
+        data.invoke_toggle(header.group_id, item.item_id);
+        assert_eq!(data.get_selected_count(), original + 1);
+        data.invoke_review_selection();
+        let review = data
+            .get_review()
+            .iter()
+            .find(|r| r.title == item.title)
+            .unwrap();
+        assert_eq!(review.operation, t("Permanently delete"));
+        // The path alone, so that it isn't cut off for the sake of the note.
+        assert!(item.detail.starts_with(review.detail.as_str()));
+        assert_eq!(
+            review.detail,
+            app.cleanup.borrow().all()[id]
+                .rule
+                .path
+                .to_string_lossy()
+                .as_ref()
+        );
+        data.invoke_dismiss();
+        data.invoke_toggle(header.group_id, item.item_id);
+        data.invoke_expand(header.group_id);
+        assert_eq!(data.get_selected_count(), original);
+    }
+    data.set_offset(0.);
 }
 
 fn wait_for_report(app: &App, w: &MainWindow) {
@@ -248,9 +385,10 @@ fn check() {
     assert!(!w.get_busy() && w.get_scanned() && app.job.is_none());
     assert_eq!(w.get_page(), PROGRESS);
     assert_eq!(progress.get_fraction(), 1.);
-    // Six categories on either side.
-    assert_eq!(progress.get_rows().row_count(), 12);
+    // Eight categories on either side.
+    assert_eq!(progress.get_rows().row_count(), 16);
     assert!(progress.get_rows().iter().all(|r| r.done && !r.active));
+    check_scan_fits(&w);
     let total: u64 = crate::Core::demo::findings().iter().map(|r| r.bytes).sum();
     assert_eq!(progress.get_amount().as_str(), format_bytes(total));
     render();
@@ -267,7 +405,7 @@ fn check() {
     }
     render();
     // Click the rendered View Results button to open the cleanup review.
-    let position = slint::LogicalPosition::new(590., 686.);
+    let position = slint::LogicalPosition::new(590., 706.);
     for event in [
         WindowEvent::PointerMoved { position },
         WindowEvent::PointerPressed { position, button },
@@ -278,6 +416,7 @@ fn check() {
     dispatch(&mut app);
     assert!(app.job.is_none() && w.get_scanned());
     assert_eq!(w.get_page(), RESULTS);
+    check_developer_review(&w, &app);
     render();
     let click = |x, y| {
         // Let Slint finish laying out the overlay and its focus target.
@@ -303,7 +442,7 @@ fn check() {
     };
     // Switch through all tools in the same simulated session. Browsing reports,
     // monitoring and scenario planning must never trigger a cleanup.
-    for section in REWIND..=DUPLICATES {
+    for section in REWIND..=COMPARE {
         w.invoke_tool(section);
         dispatch(&mut app);
         assert_eq!((w.get_page(), w.get_section()), (INSIGHTS, section));
@@ -324,12 +463,55 @@ fn check() {
             assert!(timeline.get_points().iter().any(|p| p.loss && p.level > 0.));
             timeline.invoke_action("inspect".into(), 0);
             assert!(!timeline.get_trail().is_empty());
+            let users = timeline
+                .get_rows()
+                .iter()
+                .position(|row| row.label == "Users" && row.expandable)
+                .unwrap();
+            timeline.invoke_action("children".into(), users as i32);
+            assert!(timeline.get_inside_folder());
+            assert_eq!(timeline.get_rows().row_data(0).unwrap().label, "Demo");
+            timeline.invoke_action("children".into(), 0);
+            assert!(
+                timeline
+                    .get_rows()
+                    .iter()
+                    .any(|r| r.label == "Projects" && r.expandable)
+            );
+            timeline.invoke_action("parent".into(), 0);
+            timeline.invoke_action("parent".into(), 0);
+            assert!(!timeline.get_inside_folder());
             timeline.invoke_action("range".into(), 7);
             timeline.invoke_action("seek".into(), 0);
             assert_eq!(timeline.get_cursor(), 0);
             timeline.invoke_action("step".into(), 1);
             assert_eq!(timeline.get_cursor(), 1);
             timeline.invoke_action("range".into(), 30);
+        }
+        if section == HEALTH {
+            let data = w.global::<TimelineData>();
+            assert!(data.get_has_health());
+            // The SSD with Windows on it comes first, and the hard disk is on
+            // the second tab.
+            assert_eq!((data.get_kinds().row_count(), data.get_kind()), (2, 0));
+            assert_eq!(data.get_devices().row_count(), 1);
+            assert_eq!(data.get_write_totals().row_count(), 3);
+            assert_eq!((data.get_verdict_level(), data.get_disk()), (1, false));
+            assert_eq!(data.get_facts().row_data(0).unwrap().result, "41 °C");
+            assert_eq!(data.get_tbw(), 600);
+            data.invoke_action("rating".into(), 1600);
+            assert_eq!(data.get_tbw(), 1600);
+            click(388., 167.);
+            assert_eq!((data.get_kind(), data.get_disk()), (1, true));
+            assert_eq!(
+                data.get_devices().row_data(0).unwrap(),
+                "D:   ·   Hard Disk"
+            );
+            assert_eq!((data.get_verdict_level(), data.get_tbw()), (2, 0));
+            let replaced = data.get_sectors().row_data(0).unwrap();
+            assert_eq!((replaced.result.as_str(), replaced.warm), ("8", true));
+            click(255., 167.);
+            assert_eq!((data.get_kind(), data.get_tbw()), (0, 1600));
         }
         if section == GOAL {
             let plan = w.global::<PlannerData>();
@@ -418,6 +600,40 @@ fn check() {
             press(slint::platform::Key::Escape);
             dispatch(&mut app);
             assert!(f.get_path().is_empty());
+            // Two apps are marked, and uninstalled in one go.
+            render();
+            click(55., 326.);
+            click(55., 382.);
+            assert_eq!((f.get_marks(), f.get_uninstall_stage()), (2, 0));
+            render();
+            click(990., 177.);
+            assert_eq!(
+                (f.get_uninstall_stage(), f.get_targets().row_count()),
+                (1, 2)
+            );
+            assert_eq!(f.get_app_name(), "Northwind Valley, Studio Canvas");
+            assert_eq!(f.get_current_app(), "");
+            render();
+            click(1091., 739.);
+            assert_eq!(
+                (f.get_uninstall_stage(), f.get_leftovers().row_count()),
+                (3, 6)
+            );
+            assert_eq!(f.get_leftover_size(), "");
+            render();
+            click(66., 286.);
+            assert_eq!(f.get_leftover_size(), "645.0 MiB");
+            f.invoke_uninstall(-1);
+            render();
+            // The marks stay until they are cleared.
+            assert_eq!((f.get_marks(), f.get_uninstall_stage()), (2, 0));
+            click(845., 177.);
+            assert_eq!(f.get_marks(), 0);
+            assert!(f.get_apps().iter().all(|app| !app.marked));
+            // Without marks, it is the app on display.
+            f.invoke_uninstall(0);
+            assert_eq!(f.get_current_app(), "Northwind Valley");
+            f.invoke_uninstall(-1);
         }
         if section == MONITOR {
             let a = w.global::<ActivityData>();
@@ -472,6 +688,8 @@ fn check() {
         names,
         [
             "Apps",
+            "Compare",
+            "Drive Health",
             "Duplicates",
             "Forecast",
             "Installs",
@@ -482,14 +700,23 @@ fn check() {
             "Simulator"
         ]
     );
-    for (tab, section) in [APPS, DUPLICATES, FORECAST, INSTALL, MONITOR, GOAL, REGROWTH]
-        .into_iter()
-        .enumerate()
-    {
-        click(92. + 124. * tab as f32, 108.);
+    let mut opened = Vec::new();
+    for x in (35..1150).step_by(11) {
+        click(x as f32, 108.);
         dispatch(&mut app);
-        assert_eq!(w.get_section(), section);
+        if opened.last() != Some(&w.get_section()) {
+            opened.push(w.get_section());
+        }
     }
+    assert_eq!(
+        opened,
+        [
+            APPS, COMPARE, HEALTH, DUPLICATES, FORECAST, INSTALL, MONITOR, GOAL, REGROWTH, REWIND,
+            SIMULATE
+        ]
+    );
+    check_compare(&w, &mut app, &click, &dispatch);
+    check_system(&w, &mut app, &click, &dispatch);
     // Only an explicit Start Tracking on the visible page can use the picked
     // installer. Neither a display path nor the obsolete launch callback can.
     w.invoke_tool(INSTALL);
@@ -645,7 +872,7 @@ fn check() {
     assert_eq!(handle(), (0, 0));
     w.global::<Ui>().invoke_apply_theme(1);
     let (top, length) = handle();
-    assert!(top.abs_diff(275) < 3 && length > 200, "{top} {length}");
+    assert!(top.abs_diff(275) < 3 && length > 150, "{top} {length}");
     let (lower, same) = pull(300., 360.);
     assert!(lower.abs_diff(top + 60) < 4 && same.abs_diff(length) < 4);
     assert!(pull(360., 300.).0.abs_diff(top) < 4);
@@ -692,6 +919,21 @@ fn check() {
             .iter()
             .all(|row| row.title != "Archive.zip" || !going.contains(&row.detail))
     );
+    // Identical folders are one row each, and go with everything in them.
+    let folders = d
+        .get_rows()
+        .iter()
+        .position(|row| row.title.starts_with("2 identical folders"));
+    let folders = folders.unwrap();
+    assert!(copy(folders).title.contains("412 files"));
+    assert_eq!(copy(folders + 1).title, "Holiday 2024");
+    d.invoke_toggle(copy(folders + 1).group, 1);
+    assert_eq!(d.get_selected(), "412 files   ·   8.3 GiB");
+    d.invoke_review_selection();
+    let row = d.get_review().row_data(0).unwrap();
+    assert_eq!(row.detail, r"D:\Backups   ·   412 files");
+    d.invoke_dismiss();
+    d.invoke_clear();
     // Samples can be enough for the search, and copies can become hard links.
     // Then one stays on every drive.
     click(50., 434.);
@@ -732,12 +974,14 @@ fn check() {
     dispatch(&mut app);
     // What has several names now stays, beside its copy on the other drive.
     assert_eq!(d.get_rows().row_count(), 9);
+    // Folders can't become links, so they are only listed for the other action.
+    d.invoke_act(0);
+    assert_eq!(d.get_rows().row_count(), 12);
     let archive = d
         .get_rows()
         .iter()
         .position(|row| row.title == "Archive.zip")
         .unwrap();
-    d.invoke_act(0);
     assert!(!copy(archive).enabled && copy(archive).note.ends_with("Stays"));
     assert!(copy(archive + 1).enabled);
     d.invoke_toggle_samples();
@@ -990,6 +1234,98 @@ fn check() {
     plan.invoke_change("drive".into(), 0);
     plan.invoke_change("costs".into(), 0);
 
+    // What is marked on the map is reviewed, goes, and is taken off the map.
+    w.invoke_navigate(MAP);
+    dispatch(&mut app);
+    atlas.invoke_scan(0);
+    settle(&mut app);
+    assert!(atlas.get_source_root().starts_with("C:"));
+    let file = |row: usize| atlas.get_files().row_data(row).unwrap();
+    let place = |name: &str| {
+        atlas
+            .get_files()
+            .iter()
+            .position(|f| f.title == name)
+            .unwrap()
+    };
+    let users = || {
+        atlas
+            .get_folders()
+            .iter()
+            .find(|f| f.title == "Users")
+            .unwrap()
+    };
+    assert!(atlas.get_choosing() && atlas.get_marks() == 0);
+    let before = users().amount;
+    click(805., 285.);
+    assert!(file(0).marked && !file(1).marked);
+    assert_eq!(atlas.get_marked(), "1 file   ·   10.2 GiB");
+    // Windows, programs and the account's own folders stay.
+    let program = place("World.dat");
+    assert!(!file(program).free);
+    atlas.invoke_mark(program as i32);
+    atlas.invoke_discard(true, program as i32);
+    atlas.invoke_discard(false, users().entry);
+    assert!(atlas.get_marks() == 1 && !atlas.get_confirming() && !users().free);
+    atlas.invoke_mark(place("Example.pak") as i32);
+    render();
+    click(880., 752.);
+    assert!(atlas.get_confirming() && atlas.get_caution());
+    assert_eq!(atlas.get_review().row_count(), 2);
+    render();
+    // Nothing behind the review can be used, and Escape closes it.
+    w.invoke_navigate(HOME);
+    dispatch(&mut app);
+    assert_eq!(w.get_page(), MAP);
+    w.invoke_escape();
+    dispatch(&mut app);
+    assert!(!atlas.get_confirming() && atlas.get_marks() == 2);
+    atlas.invoke_accept();
+    assert!(rx.try_recv().is_err());
+    let generation = app.map.borrow().generation();
+    atlas.invoke_browse(users().entry);
+    assert!(!atlas.get_at_root() && atlas.get_marks() == 2);
+    let folder = atlas.get_location();
+    atlas.invoke_review_marks();
+    atlas.invoke_accept();
+    dispatch(&mut app);
+    assert!(app.job.is_some());
+    finish(&mut app);
+    progress.invoke_view_results();
+    dispatch(&mut app);
+    assert_eq!(w.get_page(), DONE);
+    let receipt = w.global::<DoneData>();
+    assert!(receipt.get_recycled_only() && !receipt.get_has_skips());
+    assert_eq!(receipt.get_recycled_amount(), "14.0 GiB");
+    // The same folder is open, and nothing is marked on the new map.
+    w.invoke_navigate(MAP);
+    dispatch(&mut app);
+    assert_ne!(app.map.borrow().generation(), generation);
+    assert_eq!(atlas.get_location(), folder);
+    assert!(atlas.get_marks() == 0 && atlas.get_live() == atlas.get_saved());
+    atlas.invoke_browse(-1);
+    assert_ne!(users().amount, before);
+    assert!(atlas.get_files().iter().all(|f| f.title != "Example.pak"));
+    // A folder is taken from its menu, with everything in it.
+    let games = atlas
+        .get_folders()
+        .iter()
+        .find(|f| f.title == "Games")
+        .unwrap();
+    assert!(games.free);
+    atlas.invoke_discard(false, games.entry);
+    let row = atlas.get_review().row_data(0).unwrap();
+    assert!(atlas.get_confirming() && row.title == "Games" && row.detail.contains("files"));
+    atlas.invoke_accept();
+    dispatch(&mut app);
+    finish(&mut app);
+    w.invoke_navigate(MAP);
+    dispatch(&mut app);
+    assert!(atlas.get_folders().iter().all(|f| f.title != "Games"));
+    render();
+    app.demo_space = DEMO_SPACE;
+    app.findings(&w, crate::Core::demo::findings());
+
     w.invoke_tool(GOAL);
     dispatch(&mut app);
     w.global::<PlannerData>().invoke_review();
@@ -1114,7 +1450,7 @@ fn check() {
             assert_eq!(licence_requests.get(), 1);
             assert_eq!(w.get_page(), ABOUT);
         }
-        // Help opens from Settings, beside the button for automatic reports.
+        // Help opens from Settings, on the left of the other buttons.
         w.invoke_navigate(SETTINGS);
         dispatch(&mut app);
         w.set_notice(Default::default());
@@ -1134,7 +1470,7 @@ fn check() {
                 assert!(edge.count() > 20, "missing outline of a drop-down list");
             }
             help_requests.set(0);
-            press(cx as f32 - 352., 104. - cy as f32);
+            press(cx as f32 - 560., 104. - cy as f32);
             assert_eq!(help_requests.get(), 1);
             assert_eq!(w.get_page(), SETTINGS);
         }
@@ -1375,7 +1711,6 @@ fn check() {
     app.reports.borrow_mut().open_file(
         &w,
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(storage::SAMPLE_NAME),
-        false,
     );
     wait_for_report(&app, &w);
     r.set_dialogs(false);
@@ -1460,19 +1795,16 @@ fn check() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(storage::SAMPLE_NAME);
     let original = std::fs::read(&path).unwrap();
     r.set_dialogs(true);
-    app.reports.borrow_mut().open_file(&w, path.clone(), true);
-    wait_for_report(&app, &w);
-    assert!(!r.get_baseline().is_empty());
-    // Replacing an open report must release its map and comparison, even
-    // without clicking Close Report. A baseline alone keeps the current map.
+    // Replacing an open report must release its map, even without clicking
+    // Close Report.
     assert!(w.global::<MapData>().get_saved());
     r.invoke_select_tab(0);
     r.set_selected(r.get_rows().row_data(0).unwrap());
-    app.reports.borrow_mut().open_file(&w, path.clone(), false);
+    app.reports.borrow_mut().open_file(&w, path.clone());
     wait_for_report(&app, &w);
     assert!(!w.global::<MapData>().get_ready());
     assert!(r.get_loaded() && r.get_has_map());
-    assert!(r.get_baseline().is_empty() && r.get_selected().path.is_empty());
+    assert!(r.get_selected().path.is_empty());
     r.invoke_browse_map();
     dispatch(&mut app);
     wait_for_map(&app, &w);
@@ -1480,8 +1812,6 @@ fn check() {
     w.invoke_navigate(REPORTS);
     dispatch(&mut app);
     r.set_dialogs(true);
-    app.reports.borrow_mut().open_file(&w, path.clone(), true);
-    wait_for_report(&app, &w);
     r.invoke_select_tab(0);
     r.invoke_filter("Edge".into());
     r.set_selected(r.get_rows().row_data(0).unwrap());
@@ -1494,7 +1824,7 @@ fn check() {
     r.set_show_details(false);
     r.invoke_close_report();
     assert!(!r.get_loaded() && !r.get_has_map());
-    assert!(r.get_baseline().is_empty() && r.get_query().is_empty());
+    assert!(r.get_query().is_empty());
     assert!(r.get_selected().path.is_empty() && r.get_source().is_empty());
     assert_eq!(r.get_rows().row_count(), 0);
     assert!(app.reports.borrow().saved_map().is_none());
@@ -1514,7 +1844,7 @@ fn check() {
     assert_eq!(r.get_rows().row_data(0).unwrap().path, "only-this-result");
     r.invoke_close_report();
     // Even a completed read must not restore a session closed by the user.
-    app.reports.borrow_mut().open_file(&w, path.clone(), false);
+    app.reports.borrow_mut().open_file(&w, path.clone());
     assert!(r.get_working());
     app.reports.borrow_mut().close(&w);
     wait_for_report(&app, &w);
@@ -1580,6 +1910,23 @@ fn check() {
         dispatch(&mut app);
         assert!(!r.get_show_history(), "after {tabs} times Tab");
     }
+    // So does the list of past cleanups, which another page also closes.
+    for tabs in 0..2 {
+        r.invoke_show_cleanups();
+        assert!(r.get_view_cleanups() && r.get_cleanups().row_count() >= 2);
+        render();
+        render();
+        for _ in 0..tabs {
+            press(slint::platform::Key::Tab);
+        }
+        press(slint::platform::Key::Escape);
+        dispatch(&mut app);
+        assert!(!r.get_view_cleanups(), "after {tabs} times Tab");
+    }
+    r.invoke_show_cleanups();
+    app.page(&w, MAP);
+    app.page(&w, REPORTS);
+    assert!(!r.get_view_cleanups());
     // A list that is opened again starts without a selection.
     r.invoke_show_saved();
     assert_eq!(marked(), [false; 3]);
@@ -2122,9 +2469,9 @@ fn check() {
     // Returning to Reports resets the demo file picker. Simulate picking the
     // fixture again, as in the initial report test.
     r.set_dialogs(true);
-    app.reports.borrow_mut().open_file(&w, path.clone(), false);
+    app.reports.borrow_mut().open_file(&w, path.clone());
     wait_for_report(&app, &w);
-    assert!(r.get_loaded() && r.get_baseline().is_empty());
+    assert!(r.get_loaded());
     assert_eq!(r.get_rows().row_count(), count);
     r.invoke_close_report();
     assert!(w.global::<MapData>().get_ready());
@@ -2144,7 +2491,7 @@ fn check() {
             isolated
                 .reports
                 .borrow_mut()
-                .open_file(&viewer, path.clone(), false);
+                .open_file(&viewer, path.clone());
             wait_for_report(&isolated, &viewer);
             assert!(data.get_loaded() && data.get_standalone());
             assert!(data.get_document_view() && !data.get_other_document());
@@ -2415,6 +2762,213 @@ fn check() {
     assert!(!settings.get_readonly_caches());
     check_settings_fit(&w, &mut app);
     w.hide().unwrap();
+}
+
+/// What changed between two scans, folder by folder, in a search and with
+/// other scans.
+fn check_compare(
+    w: &MainWindow,
+    app: &mut App,
+    click: &dyn Fn(f32, f32),
+    dispatch: &dyn Fn(&mut App),
+) {
+    w.invoke_tool(COMPARE);
+    dispatch(app);
+    let data = w.global::<CompareData>();
+    let rows = || -> Vec<(String, String, String)> {
+        let row = |row: TimelineRow| (row.label.into(), row.value.into(), row.note.into());
+        data.get_rows().iter().map(row).collect()
+    };
+    let is = |label: &str, value: &str, note: &str| -> (String, String, String) {
+        (label.into(), value.into(), note.into())
+    };
+    let labels = || rows().into_iter().map(|row| row.0).collect::<Vec<_>>();
+    assert!(data.get_listed() && !data.get_busy() && !data.get_dialogs());
+    let places: Vec<_> = data.get_places().iter().collect();
+    assert_eq!(places, [r"C:\", r"D:\"]);
+    // The last two scans of the drive that was scanned last.
+    assert_eq!(
+        (data.get_place(), data.get_older(), data.get_newer()),
+        (0, 0, 0)
+    );
+    assert_eq!(data.get_older_scans().row_count(), 2);
+    assert_eq!(data.get_newer_scans().row_count(), 1);
+    assert_eq!(data.get_change(), "+11.6 GiB");
+    assert_eq!(
+        (data.get_grew(), data.get_shrank()),
+        ("+17.9 GiB".into(), "−6.3 GiB".into())
+    );
+    assert!(data.get_grew_share() == 1. && data.get_shrank_share() < 0.5);
+    assert_eq!(labels(), ["Users", "Games", "Windows"]);
+    // The second row's arrow, and back.
+    click(1108., 385.);
+    assert!(data.get_inside_folder() && data.get_heading() == r"C:\Games");
+    assert_eq!(
+        rows(),
+        [
+            is("Example", "+8.0 GiB", "4.1 GiB → 12.1 GiB"),
+            is("Puzzle box", "−3.0 GiB", "Deleted")
+        ]
+    );
+    assert!(!data.get_openable());
+    data.invoke_inspect(1);
+    let trail = data.get_trail();
+    assert!(trail.starts_with("Older Scan") && trail.ends_with('—'));
+    click(1088., 223.);
+    assert!(!data.get_inside_folder());
+    assert_eq!(labels()[0], "Users");
+    // A search goes through all folders. What it finds can be opened, too.
+    data.set_query(" DOWNLOADS ".into());
+    data.invoke_search();
+    assert_eq!(
+        rows(),
+        [
+            is("Photos", "+7.5 GiB", "New"),
+            is("Downloads", "+6.8 GiB", "25.8 GiB → 32.6 GiB")
+        ]
+    );
+    data.invoke_children(0);
+    assert!(!data.get_inside_folder(), "nothing in this folder changed");
+    data.invoke_children(1);
+    assert!(data.get_inside_folder() && data.get_query().is_empty());
+    assert_eq!(
+        rows(),
+        [
+            is("Photos", "+7.5 GiB", "New"),
+            is("Files in This Folder", "−679.0 MiB", "")
+        ]
+    );
+    data.set_query("nowhere".into());
+    data.invoke_search();
+    assert!(rows().is_empty() && data.get_empty() == "No Matching Entries");
+    // An older scan, and then the time between the two older ones.
+    data.invoke_pick_older(1);
+    assert!(data.get_query().is_empty() && !data.get_inside_folder());
+    assert_eq!(data.get_change(), "+24.5 GiB");
+    assert_eq!(data.get_newer_scans().row_count(), 2);
+    data.invoke_pick_newer(1);
+    assert_eq!((data.get_older(), data.get_newer()), (1, 1));
+    assert_eq!(data.get_change(), "+12.9 GiB");
+    // A newer scan has to be newer than the older one.
+    data.invoke_pick_newer(2);
+    data.invoke_pick_older(9);
+    data.invoke_pick_older(-1);
+    assert_eq!(data.get_change(), "+12.9 GiB");
+    data.invoke_pick_older(0);
+    assert_eq!((data.get_older(), data.get_newer()), (0, 0));
+    assert_eq!(data.get_change(), "+11.6 GiB");
+    data.invoke_pick_place(1);
+    assert_eq!(
+        (data.get_place(), data.get_change()),
+        (1, "+16.5 GiB".into())
+    );
+    assert_eq!(labels(), ["SteamLibrary", "Footage"]);
+    shots::snapshot(w).unwrap();
+    // Without two scans of the same drive, the page says how to get them.
+    data.set_places(Default::default());
+    click(590., 512.);
+    dispatch(app);
+    assert_eq!(w.get_page(), MAP);
+}
+
+/// Turn startup items and entries of the right-click menu off and on again.
+fn check_system(
+    w: &MainWindow,
+    app: &mut App,
+    click: &dyn Fn(f32, f32),
+    dispatch: &dyn Fn(&mut App),
+) {
+    w.invoke_navigate(SYSTEM);
+    dispatch(app);
+    assert_eq!(w.get_page(), SYSTEM);
+    let data = w.global::<SystemData>();
+    let names: Vec<_> = data.get_names().iter().collect();
+    assert_eq!(names, ["Right-Click Menu", "Startup Items"]);
+    let row = |title: &str| {
+        let rows = data.get_rows();
+        let found = rows.iter().find(|row| !row.header && row.title == title);
+        found.unwrap()
+    };
+    assert!(data.get_ready() && !data.get_busy() && !data.get_restart());
+    assert_eq!(data.get_summary(), "8 On   ·   3 Off");
+    assert!(row("Archive Box").on && !row("Share a Cloud Link").on);
+    // The first switch.
+    click(1102., 366.);
+    assert!(!row("Archive Box").on);
+    assert_eq!(data.get_summary(), "7 On   ·   4 Off");
+    // File Explorer only looks for this kind of entry when it starts.
+    assert!(data.get_restart());
+    data.invoke_restart_explorer();
+    assert!(!data.get_restart());
+    click(1102., 366.);
+    assert!(row("Archive Box").on);
+    // An entry that is off in one place is still there in the others.
+    let bench = row("Open with Code Bench");
+    assert!(bench.on && bench.warning.starts_with("Off In: "));
+    let spots: Vec<_> = data.get_spots().iter().collect();
+    assert_eq!(spots.len(), 8);
+    let spot = |name: &str| spots.iter().position(|spot| spot == name).unwrap() as i32;
+    data.set_spot(spot("Drives"));
+    data.invoke_filter();
+    assert!(!row("Open with Code Bench").on && row("Archive Box").on);
+    data.invoke_turn(row("Open with Code Bench").index);
+    assert!(row("Open with Code Bench").on);
+    data.set_spot(spot("Turned Off"));
+    data.invoke_filter();
+    let off: Vec<_> = data.get_rows().iter().filter(|row| !row.header).collect();
+    assert!(off.iter().all(|row| !row.on || !row.warning.is_empty()));
+    assert!(off.iter().any(|row| row.title == "Open with Code Bench"));
+    data.set_spot(0);
+    data.set_query(".mp3".into());
+    data.invoke_filter();
+    let found: Vec<_> = data.get_rows().iter().map(|row| row.title).collect();
+    assert_eq!(
+        found,
+        [
+            "Pocket Radio",
+            "Add to the Playlist",
+            "Play with Pocket Radio"
+        ]
+    );
+    data.set_query("  LITWARE".into());
+    data.invoke_filter();
+    assert!(
+        data.get_rows()
+            .iter()
+            .any(|row| row.title == "Open with Code Bench")
+    );
+    data.set_query("nothing like it".into());
+    data.invoke_filter();
+    assert_eq!(data.get_rows().row_count(), 0);
+    data.set_query(Default::default());
+    data.invoke_filter();
+    data.invoke_turn(-1);
+    data.invoke_turn(1000);
+    // The other tab keeps its own search.
+    click(870., 108.);
+    assert_eq!(data.get_section(), 1);
+    assert_eq!(data.get_summary(), "9 On   ·   3 Off");
+    let titles: Vec<_> = data.get_rows().iter().filter(|row| row.header).collect();
+    let titles: Vec<_> = titles.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles, ["Programs", "Scheduled Tasks", "Services"]);
+    assert!(row("Audio Control Panel").on && row("Scanner Helper").warning == "File Not Found");
+    click(1102., 366.);
+    assert!(!row("Audio Control Panel").on);
+    data.set_query("steam".into());
+    data.invoke_filter();
+    assert_eq!(data.get_rows().row_count(), 2);
+    shots::snapshot(w).unwrap();
+    data.invoke_pick(0);
+    assert!(data.get_query().is_empty() && data.get_rows().row_count() > 2);
+    data.invoke_pick(7);
+    assert_eq!(data.get_section(), 0);
+    data.invoke_pick(1);
+    assert_eq!(data.get_query(), "steam");
+    data.set_query(Default::default());
+    data.invoke_filter();
+    data.invoke_turn(row("Audio Control Panel").index);
+    assert!(row("Audio Control Panel").on);
+    assert!(app.job.is_none() && !data.get_changing());
 }
 
 /// Exercise the minimum and preferred sizes in the existing headless session.

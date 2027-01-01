@@ -1,15 +1,19 @@
 //! Worker threads own the live review data. Only small progress snapshots cross
 //! into Slint while a job is in flight. Joining returns the authoritative result.
-use super::{MainWindow, ProgressData, ProgressRow};
+use super::{
+    MainWindow, ProgressData, ProgressRow,
+    map::{IndexedMap, choice::Source},
+};
 use crate::{
     Controls::{
         spinner::{Drawing, turn},
         symbol,
     },
     Core::{
-        catalog::Action,
+        catalog::{Action, CUSTOM, DEVELOPERS, MODELS, PROJECTS},
         engine::{
             self, Change, Finding, Outcome, Repacked,
+            chosen::{self, Item},
             compact::{self, Changed, Place},
             duplicates::{self, Choice, Merged},
             progress::{Group, Progress, ScanPace, Status},
@@ -39,6 +43,8 @@ pub(super) struct ScanResult {
     pub saved: Option<std::io::Result<PathBuf>>,
     /// Places that have nothing to clean, or aren't there any more.
     pub empty: Vec<PathBuf>,
+    /// A folder from Settings couldn't be searched.
+    pub gaps: bool,
 }
 
 impl ScanResult {
@@ -48,6 +54,7 @@ impl ScanResult {
             items,
             saved: None,
             empty: vec![],
+            gaps: false,
         }
     }
 }
@@ -61,6 +68,8 @@ pub(super) enum Work {
     Recycled(Outcome, HashSet<PathBuf>),
     /// The duplicate copies that are only other names now.
     Merged(Merged),
+    /// What is left of the map after some of it went to the Recycle Bin.
+    Discarded(Outcome, Option<Box<IndexedMap>>),
     /// What became of each folder's files with this method. Without one they
     /// are stored as before.
     Repacked(Outcome, Vec<Changed>, Option<Method>),
@@ -118,6 +127,7 @@ fn finish_scan(
         findings: items,
         status,
         empty,
+        gaps,
     } = scan;
     if cancel.load(Ordering::Acquire) || status == engine::ScanStatus::Cancelled {
         return Work::Cancelled;
@@ -152,17 +162,23 @@ fn finish_scan(
         report,
         saved,
         empty,
+        gaps: !gaps.is_empty(),
     }))
 }
 
 impl Job {
     /// `places` are where earlier scans and cleanups found something.
-    pub(super) fn scan(demo: bool, readonly: bool, places: Vec<PathBuf>) -> Self {
+    pub(super) fn scan(
+        demo: bool,
+        readonly: bool,
+        places: Vec<PathBuf>,
+        projects: crate::Core::catalog::ScanScope,
+    ) -> Self {
         Self::start(Task::Scan, move |cancel, tracker| {
             if demo {
                 return Work::Scanned(Box::new(ScanResult::demo(demo_scan(cancel, tracker))));
             }
-            let mut scan = engine::scan_with_progress(cancel, tracker, readonly);
+            let mut scan = engine::scan_with_progress(cancel, tracker, readonly, &projects);
             if scan.status == engine::ScanStatus::Complete {
                 scan.empty.extend(engine::gone(places));
             }
@@ -170,7 +186,13 @@ impl Job {
         })
     }
 
-    pub(super) fn clean(demo: bool, findings: Vec<Finding>, recycle: bool, readonly: bool) -> Self {
+    pub(super) fn clean(
+        demo: bool,
+        findings: Vec<Finding>,
+        recycle: bool,
+        readonly: bool,
+        projects: crate::Core::catalog::ScanScope,
+    ) -> Self {
         #[cfg(windows)]
         let bind_owner = crate::Core::platform::capture_recycle_owner();
         Self::start(Task::Clean, move |cancel, tracker| {
@@ -186,6 +208,7 @@ impl Job {
                     tracker,
                     readonly,
                     crate::MainWindow::prompts::confirm_oversized,
+                    &projects,
                 )
             })
         })
@@ -209,6 +232,28 @@ impl Job {
                 )
             };
             Work::Recycled(outcome, gone)
+        })
+    }
+
+    /// Move files and folders of a map to the Recycle Bin.
+    pub(super) fn discard(demo: bool, items: Vec<Item>, map: Source) -> Self {
+        #[cfg(windows)]
+        let bind_owner = crate::Core::platform::capture_recycle_owner();
+        Self::start(Task::Clean, move |cancel, tracker| {
+            #[cfg(windows)]
+            bind_owner();
+            let (outcome, gone) = if demo {
+                demo_discard(&items, cancel, tracker)
+            } else {
+                chosen::recycle(
+                    &items,
+                    cancel,
+                    tracker,
+                    crate::MainWindow::prompts::confirm_oversized,
+                )
+            };
+            let left = map.without(&gone, outcome.bytes);
+            Work::Discarded(outcome, left.map(Box::new))
         })
     }
 
@@ -317,11 +362,13 @@ impl Job {
             Ok(
                 work @ (Work::Cleaned(_)
                 | Work::Recycled(..)
+                | Work::Discarded(..)
                 | Work::Merged(_)
                 | Work::Repacked(..)),
             ) => {
                 let (Work::Cleaned(outcome)
                 | Work::Recycled(outcome, _)
+                | Work::Discarded(outcome, _)
                 | Work::Merged(Merged { outcome, .. })
                 | Work::Repacked(outcome, ..)) = &work
                 else {
@@ -349,13 +396,15 @@ impl Drop for Job {
     }
 }
 
-/// What every scan looks for. Each of these has a row, six on either side,
-/// also if this PC has nothing there. The last two need no access to the
-/// account's own folders.
-const CATEGORIES: [&str; 12] = [
+/// Keep a place for each category, even on a PC with no matching locations.
+const CATEGORIES: [&str; 16] = [
     "Temporary",
     "Browsers",
     "Applications",
+    DEVELOPERS,
+    PROJECTS,
+    MODELS,
+    CUSTOM,
     "Crash reports",
     "Shader caches",
     "Recycle Bin",
@@ -402,24 +451,27 @@ fn scan_rows(state: &Status) -> Vec<ProgressRow> {
         }
     }
     let over = state.active.is_none() && state.finished == state.total;
-    for (index, name) in CATEGORIES.into_iter().enumerate() {
+    for name in CATEGORIES {
         if rows.iter().all(|(other, ..)| *other != name) {
+            // These two checks can run without access to the user's account.
+            let system = matches!(name, "Windows leftovers" | "Hibernation");
             let nothing = Group {
                 name: name.into(),
                 locations: 1,
                 finished: over.into(),
-                unavailable: (state.restricted && index < 10).into(),
+                unavailable: (state.restricted && !system).into(),
                 bytes: 0,
             };
             rows.push((name, nothing, false));
         }
     }
     rows.into_iter()
-        .map(|(_, row, active)| {
-            let done = row.finished == row.locations && row.unavailable == 0;
+        .map(|(category, row, active)| {
+            let partial = row.unavailable > 0 || state.gaps.contains(&category);
+            let done = row.finished == row.locations && !partial;
             ProgressRow {
                 title: t(&row.name).into(),
-                amount: if row.unavailable > 0 {
+                amount: if partial {
                     t("Partial").into()
                 } else if done || row.bytes > 0 {
                     format_bytes(row.bytes).into()
@@ -598,7 +650,7 @@ pub(super) fn show_cleanup_end(w: &MainWindow, state: &Status, outcome: &Outcome
         let label = match done.change {
             Change::Compressed => "Freed by compression",
             Change::Unpacked => "Space taken up again",
-            Change::Linked => "Freed by hard links",
+            Change::Linked => "Freed by links",
         };
         (label, done.bytes)
     } else if outcome.bytes == 0 && outcome.recycled_files > 0 {
@@ -734,9 +786,10 @@ fn record_demo(row: &Finding, recycle: bool, result: &mut Outcome) {
         | Action::LauncherProfile
         | Action::Installer
         | Action::Leftover
+        | Action::OwnFiles
         | Action::LargeDownload => {
             result.removed += row.files;
-            if recycle && row.rule.action.can_recycle() {
+            if row.rule.action.recycles(recycle) {
                 result.recycled_files += row.files;
                 result.recycled_bytes += row.bytes;
             } else {
@@ -744,7 +797,7 @@ fn record_demo(row: &Finding, recycle: bool, result: &mut Outcome) {
             }
         }
         Action::Steam(_) | Action::WindowsOld => result.handoffs += 1,
-        Action::Hibernate => result.system_actions += 1,
+        Action::Hibernate | Action::DockerCache => result.system_actions += 1,
     }
 }
 
@@ -781,19 +834,41 @@ fn demo_recycle(
     p: &Progress,
 ) -> (Outcome, HashSet<PathBuf>) {
     let mut result = Outcome::default();
-    let gone = demo_copies(choices, cancel, p, &mut result, |result, bytes| {
-        result.removed += 1;
-        result.recycled_files += 1;
+    let gone = demo_copies(choices, cancel, p, &mut result, |result, files, bytes| {
+        result.removed += files;
+        result.recycled_files += files;
         result.recycled_bytes += bytes;
     });
+    (result, gone)
+}
+
+fn demo_discard(items: &[Item], cancel: &AtomicBool, p: &Progress) -> (Outcome, HashSet<PathBuf>) {
+    let mut result = Outcome::default();
+    let mut gone = HashSet::new();
+    p.prepare([(chosen::GROUP, items.iter().map(|item| item.files).sum())]);
+    let mut finished = 0;
+    for (index, item) in items.iter().enumerate() {
+        let name = item.path.to_string_lossy();
+        p.start(chosen::GROUP, name.rsplit('\\').next().unwrap_or(&name));
+        if !p.pace_cleanup(index + 1, items.len(), cancel) {
+            result.skipped = (items.len() - index) as u64;
+            break;
+        }
+        result.removed += item.files;
+        result.recycled_files += item.files;
+        result.recycled_bytes += item.bytes;
+        gone.insert(item.path.clone());
+        finished += item.files;
+        p.finish_location(finished, 0);
+    }
     (result, gone)
 }
 
 fn demo_link(choices: &[Choice], cancel: &AtomicBool, p: &Progress) -> Merged {
     let mut result = Outcome::default();
     let mut done = Repacked::none(Change::Linked);
-    let gone = demo_copies(choices, cancel, p, &mut result, |_, bytes| {
-        done.files += 1;
+    let gone = demo_copies(choices, cancel, p, &mut result, |_, files, bytes| {
+        done.files += files;
         done.bytes += bytes;
     });
     result.repacked = Some(done);
@@ -805,7 +880,7 @@ fn demo_link(choices: &[Choice], cancel: &AtomicBool, p: &Progress) -> Merged {
             .filter(|twin| gone.contains(twin.path()))
         {
             let mut staying = choice.staying.iter();
-            let kept = staying.find(|other| other.drive() == twin.drive());
+            let kept = staying.find(|other| choice.symbolic || other.drive() == twin.drive());
             linked.extend(kept.map(|kept| kept.path().to_owned()));
         }
     }
@@ -818,15 +893,17 @@ fn demo_copies(
     cancel: &AtomicBool,
     p: &Progress,
     result: &mut Outcome,
-    mut done: impl FnMut(&mut Outcome, u64),
+    mut done: impl FnMut(&mut Outcome, u64, u64),
 ) -> HashSet<PathBuf> {
     let mut gone = HashSet::new();
     let copies: Vec<_> = choices
         .iter()
-        .flat_map(|choice| choice.going.iter().map(|twin| (twin.path(), choice.bytes)))
+        .flat_map(|choice| choice.going.iter().map(move |twin| (twin.path(), choice)))
         .collect();
-    p.prepare([(duplicates::GROUP, copies.len() as u64)]);
-    for (index, &(path, bytes)) in copies.iter().enumerate() {
+    let total = copies.iter().map(|(_, choice)| choice.files()).sum();
+    p.prepare([(duplicates::GROUP, total)]);
+    let mut finished = 0;
+    for (index, &(path, choice)) in copies.iter().enumerate() {
         let name = path.to_string_lossy();
         let leaf = name.rsplit('\\').next().unwrap_or(&name);
         p.start(duplicates::GROUP, leaf);
@@ -834,9 +911,10 @@ fn demo_copies(
             result.skipped = (copies.len() - index) as u64;
             break;
         }
-        done(result, bytes);
+        done(result, choice.files(), choice.bytes);
         gone.insert(path.to_owned());
-        p.finish_location(index as u64 + 1, 0);
+        finished += choice.files();
+        p.finish_location(finished, 0);
     }
     gone
 }
@@ -914,7 +992,7 @@ pub(super) fn check_fast_scan(w: &MainWindow) {
     assert_eq!(data.get_fraction(), 1.);
     assert!(data.get_caption().contains("1 / 1") && data.get_caption().contains("31"));
     // The other categories have nothing on this PC, and were checked too.
-    assert_eq!(data.get_rows().row_count(), 12);
+    assert_eq!(data.get_rows().row_count(), CATEGORIES.len());
     assert_eq!(data.get_rows().row_data(0).unwrap().title, "Browsers");
     assert!(
         data.get_rows()
@@ -927,7 +1005,7 @@ pub(super) fn check_fast_scan(w: &MainWindow) {
     assert!(!data.get_complete());
     assert!(matches!(empty.tick(w), Some(Ok(Work::Scanned(rows))) if rows.items.is_empty()));
     assert!(data.get_complete() && data.get_caption().contains("0 / 0"));
-    assert_eq!(data.get_rows().row_count(), 12);
+    assert_eq!(data.get_rows().row_count(), CATEGORIES.len());
     assert!(data.get_rows().iter().all(|row| row.done && !row.active));
     let mut cancelled = finished(|p| p.prepare([]));
     cancelled.cancel();
@@ -949,7 +1027,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_scan_always_has_twelve_rows() {
+    fn a_scan_always_has_sixteen_rows() {
         let row = |rows: &[ProgressRow], title: &str| {
             let title = t(title);
             let found = rows.iter().find(|row| row.title == title);
@@ -967,7 +1045,7 @@ mod tests {
         scan.finish_location(1, 5);
         scan.start("Windows.old", "Before");
         let rows = scan_rows(&scan.snapshot());
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 16);
         let shared = row(&rows, "Windows leftovers");
         assert!(shared.active && !shared.done && shared.amount == "5 B");
         assert_eq!(rows[0], shared);
@@ -981,7 +1059,8 @@ mod tests {
             scan.finish_location(done, 0);
         }
         let rows = scan_rows(&scan.snapshot());
-        assert!(rows.len() == 12 && rows.iter().all(|row| row.done && !row.active));
+        assert_eq!(rows.len(), 16);
+        assert!(rows.iter().all(|row| row.done && !row.active));
         assert_eq!(row(&rows, "Windows leftovers").amount, "12 B");
         assert_eq!(row(&rows, "Steam games").amount, "0 B");
         // An administrator's window without the account's own access has only
@@ -990,8 +1069,11 @@ mod tests {
         assert!(scan.snapshot().partial());
         let rows = scan_rows(&scan.snapshot());
         assert!(row(&rows, "Windows leftovers").done && row(&rows, "Hibernation").done);
-        assert!(!row(&rows, "Steam games").done);
-        assert_eq!(row(&rows, "Steam games").amount, t("Partial"));
+        for name in ["Steam games", "Developer caches", "Project build files"] {
+            let restricted = row(&rows, name);
+            assert!(!restricted.done);
+            assert_eq!(restricted.amount, t("Partial"));
+        }
         // The demo has something in every category.
         let demo: HashSet<_> = crate::Core::demo::findings()
             .iter()
@@ -1083,7 +1165,42 @@ mod tests {
             findings,
             status: engine::ScanStatus::Complete,
             empty: vec![],
+            gaps: vec![],
         }
+    }
+
+    #[test]
+    fn a_folder_from_settings_that_cannot_be_searched_does_not_cost_the_report() {
+        let tracker = Progress::default();
+        tracker.prepare([("Browsers", 1), (PROJECTS, 1)]);
+        tracker.note_gaps(&[PROJECTS, CUSTOM]);
+        for (index, name) in ["Browsers", PROJECTS].into_iter().enumerate() {
+            tracker.start(name, "Place");
+            tracker.finish_location(index as u64 + 1, 5);
+        }
+        let state = tracker.snapshot();
+        assert!(!state.partial() && state.unavailable() == 0);
+        for row in scan_rows(&state) {
+            let gap = [t(PROJECTS), t(CUSTOM)].contains(&row.title.to_string());
+            assert_eq!(
+                (row.done, row.amount == t("Partial")),
+                (!gap, gap),
+                "{}",
+                row.title
+            );
+        }
+        let mut scan = complete(crate::Core::demo::findings());
+        scan.gaps = vec![PROJECTS];
+        let mut saved = 0;
+        let work = finish_scan(scan, &AtomicBool::new(false), &tracker, |_| {
+            saved += 1;
+            Ok("report.axn2".into())
+        });
+        assert!(matches!(work, Work::Scanned(result) if result.gaps && result.saved.is_some()));
+        assert_eq!(saved, 1);
+        // The next scan starts without them.
+        tracker.prepare([]);
+        assert!(tracker.snapshot().gaps.is_empty());
     }
 
     #[test]
@@ -1096,6 +1213,7 @@ mod tests {
                 findings,
                 status,
                 empty: vec![],
+                gaps: vec![],
             };
             finish_scan(scan, &stop, &tracker, |_| panic!("must not save"))
         };

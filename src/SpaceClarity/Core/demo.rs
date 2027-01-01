@@ -1,11 +1,12 @@
 use crate::Core::{
-    catalog::{Action, Rule},
+    catalog::{Action, CUSTOM, DEVELOPERS, MODELS, PROJECTS, Rule},
     engine::{
         Finding,
         compact::Place,
         duplicates::{Copied, Found},
     },
     spacemap::{BigFile, Folder, SpaceMap},
+    storage::Report,
 };
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,50 @@ pub fn findings() -> Vec<Finding> {
             1810,
         ),
         (
+            "npm",
+            DEVELOPERS,
+            "npm",
+            "Rebuildable cached files. Close the application to release files in use.",
+            r"C:\Users\Demo\AppData\Local\npm-cache\_cacache",
+            Tree,
+            false,
+            470_000_000,
+            872,
+        ),
+        (
+            "rust-incremental",
+            PROJECTS,
+            "Rust — DemoProject",
+            "Unchanged for at least 7 days. The next build takes longer.",
+            r"C:\Users\Demo\Projects\DemoProject\target\debug",
+            Tree,
+            false,
+            3_140_000_000,
+            1846,
+        ),
+        (
+            "model",
+            MODELS,
+            "LM Studio — Granite-Q4",
+            "Model weights only. Back up custom models before permanently deleting them.",
+            r"C:\Users\Demo\.lmstudio\models\Demo\Granite-Q4",
+            Tree,
+            false,
+            4_257_000_000,
+            1,
+        ),
+        (
+            "custom",
+            CUSTOM,
+            "*.bak",
+            "Review files matching the rules you saved in Settings.",
+            r"D:\Exports",
+            Tree,
+            false,
+            250_000_000,
+            4,
+        ),
+        (
             "recycle",
             "Recycle Bin",
             "Recycle Bin",
@@ -114,8 +159,13 @@ pub fn findings() -> Vec<Finding> {
                     path: PathBuf::from(path),
                     action,
                     default_selected,
-                    min_age_days: u64::from(id == "temp"),
+                    min_age_days: match id {
+                        "temp" => 1,
+                        "rust-incremental" => 7,
+                        _ => 0,
+                    },
                     min_bytes: 0,
+                    reach: Default::default(),
                 },
                 bytes,
                 files,
@@ -166,6 +216,7 @@ fn demo_windows() -> impl Iterator<Item = Finding> {
                 default_selected: false,
                 min_age_days,
                 min_bytes: 0,
+                reach: Default::default(),
             },
             bytes,
             files,
@@ -187,6 +238,7 @@ fn demo_hibernation() -> Finding {
             default_selected: false,
             min_age_days: 0,
             min_bytes: 0,
+            reach: Default::default(),
         },
         1_700_000_000,
         1,
@@ -222,6 +274,7 @@ fn demo_installers() -> impl Iterator<Item = Finding> {
                 default_selected: false,
                 min_age_days: 7,
                 min_bytes: 0,
+                reach: Default::default(),
             },
             bytes,
             1,
@@ -275,6 +328,7 @@ fn demo_personal() -> impl Iterator<Item = Finding> {
                 default_selected: false,
                 min_age_days,
                 min_bytes: mib << 20,
+                reach: Default::default(),
             },
             bytes,
             files,
@@ -629,10 +683,8 @@ const DRIVE_D: [Example; 12] = [
     ),
 ];
 
-/// An example drive with every file named, like the map after a scan. Files
-/// that the short lists leave out get numbered names and made-up sizes, which
-/// add up to what is left of their folder.
-pub fn atlas(path: &Path) -> Option<SpaceMap> {
+/// An example drive with all of its folders.
+fn with_folders(path: &Path) -> Option<(SpaceMap, &'static [Example<'static>])> {
     let mut map = map_for(path)?;
     let examples: &[Example] = if map.root == r"C:\" {
         &DRIVE_C
@@ -651,6 +703,102 @@ pub fn atlas(path: &Path) -> Option<SpaceMap> {
         })
         .collect();
     map.folders.extend(added);
+    Some((map, examples))
+}
+
+/// What a folder got since an earlier scan, in MiB. Without a number, the
+/// whole folder is new. One that the example doesn't have was deleted.
+type Since = (&'static str, Option<i64>);
+
+/// Earlier scans of the example drives: how many minutes ago they were, and
+/// what changed since. The last two weeks and the last 30 days add up to what
+/// Space Rewind says about them.
+const EARLIER: [(&str, i64, &[Since]); 5] = [
+    (r"C:\", 26, &[]),
+    (r"D:\", 41, &[]),
+    (
+        r"C:\",
+        20_150,
+        &[
+            (r"Games\Example", Some(8_192)),
+            (r"Games\Puzzle box", Some(-3_072)),
+            (r"Users\Demo\Downloads\Photos", None),
+            (r"Users\Demo\Downloads", Some(-679)),
+            (r"Users\Demo\Videos\Lake house", Some(2_048)),
+            (r"Users\Demo\AppData\Local", Some(-2_660)),
+            (r"Windows\WinSxS", Some(420)),
+        ],
+    ),
+    (
+        r"C:\",
+        43_190,
+        &[
+            (r"Games\Example", Some(8_192)),
+            (r"Games\Puzzle box", Some(-3_072)),
+            (r"Users\Demo\Downloads\Photos", None),
+            (r"Users\Demo\Downloads", Some(3_377)),
+            (r"Users\Demo\Videos\Lake house", Some(4_352)),
+            (r"Users\Demo\AppData\Local", Some(-2_660)),
+            (r"Windows\WinSxS", Some(920)),
+            (r"Program Files\Studio", Some(6_350)),
+        ],
+    ),
+    (
+        r"D:\",
+        43_205,
+        &[
+            (r"SteamLibrary\steamapps\common\Worlds", Some(12_600)),
+            (r"Footage\Raw", Some(6_800)),
+            (r"Footage\Exports", Some(-2_504)),
+        ],
+    ),
+];
+
+/// Saved scans of the example drives with their names, the newest one first.
+pub(crate) fn scans() -> Vec<(String, Report)> {
+    let now = chrono::Local::now().fixed_offset();
+    let scan = |&(root, minutes, since): &(&str, i64, &[Since])| {
+        let (mut map, _) = with_folders(Path::new(root))?;
+        map.largest.clear();
+        for &(folder, grew) in since {
+            let path = format!("{root}{folder}");
+            let place = map.folders.iter().position(|row| row.path == path);
+            let all = place.map_or(0, |place| map.folders[place].bytes as i64);
+            let bytes = grew.map_or(all, |grew| grew << 20);
+            if place.is_none() {
+                map.folders.push(Folder {
+                    path: path.clone(),
+                    ..Default::default()
+                });
+            }
+            let before = |now: u64| now.checked_add_signed(-bytes).unwrap_or(0);
+            for row in &mut map.folders {
+                let above = row.path.trim_end_matches('\\');
+                if path
+                    .strip_prefix(above)
+                    .is_some_and(|rest| matches!(rest.chars().next(), None | Some('\\')))
+                {
+                    row.bytes = before(row.bytes);
+                }
+            }
+            map.bytes = before(map.bytes);
+            map.used_bytes = map.used_bytes.map(before);
+            if grew.is_none() {
+                map.folders.retain(|row| row.path != path);
+            }
+        }
+        let mut report = Report::new(&[], Some(map));
+        report.created = now - chrono::TimeDelta::minutes(minutes);
+        Some((format!("{root}{minutes}"), report))
+    };
+    EARLIER.iter().filter_map(scan).collect()
+}
+
+/// An example drive with every file named, like the map after a scan. Files
+/// that the short lists leave out get numbered names and made-up sizes, which
+/// add up to what is left of their folder.
+pub fn atlas(path: &Path) -> Option<SpaceMap> {
+    let (mut map, examples) = with_folders(path)?;
     let mut named = Vec::new();
     for &(folder, _, _, names) in examples {
         let folder = format!("{}{folder}", map.root);
@@ -773,11 +921,37 @@ pub fn owner(path: &str) -> &'static str {
     }
 }
 
+/// The example account's own folders, which stay.
+pub fn guarded() -> crate::Core::catalog::guarded::Guarded {
+    let own = [
+        "",
+        r"\AppData\Local",
+        r"\AppData\Roaming",
+        r"\Desktop",
+        r"\Documents",
+        r"\Downloads",
+        r"\Music",
+        r"\Pictures",
+        r"\Videos",
+    ];
+    let own = own.map(|folder| format!(r"C:\Users\Demo{folder}").into());
+    crate::Core::catalog::guarded::Guarded::of(&[], &own)
+}
+
 /// Files with the same contents in one of the example's folders, as a search
 /// there finds them.
 pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
-    let groups: [(u64, &[Copied]); 7] = [
+    let groups: [(u64, u64, &[Copied]); 8] = [
         (
+            412,
+            8_900_000_000,
+            &[
+                (r"C:\Users\Demo\Pictures\Holiday 2024", 610, false),
+                (r"D:\Backups\Holiday 2024", 604, false),
+            ],
+        ),
+        (
+            0,
             11_000_000_000,
             &[
                 (r"C:\Users\Demo\Videos\Lake footage.mkv", 96, false),
@@ -785,6 +959,7 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
             ],
         ),
         (
+            0,
             7_000_000_000,
             &[
                 (r"C:\Users\Demo\Downloads\Archive.zip", 210, false),
@@ -797,6 +972,7 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
             ],
         ),
         (
+            0,
             5_700_000_000,
             &[
                 (r"C:\Users\Demo\Downloads\Windows-media.iso", 47, false),
@@ -804,6 +980,7 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
             ],
         ),
         (
+            0,
             76_000_000,
             &[
                 (r"C:\Users\Demo\Music\Workshop recording.m4a", 320, false),
@@ -811,6 +988,7 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
             ],
         ),
         (
+            0,
             48_300_000,
             &[
                 (
@@ -827,6 +1005,7 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
             ],
         ),
         (
+            0,
             36_000_000,
             &[
                 (r"C:\Users\Demo\Documents\Trail guide.pdf", 130, false),
@@ -834,6 +1013,7 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
             ],
         ),
         (
+            0,
             240_000,
             &[
                 (r"C:\Users\Demo\Documents\Invoice template.docx", 501, false),
@@ -843,11 +1023,11 @@ pub fn duplicates(folders: &[&str], least: u64, samples: bool) -> Found {
     ];
     let groups = groups
         .into_iter()
-        .filter(|&(bytes, _)| bytes >= least)
-        .map(|(bytes, twins)| {
+        .filter(|&(_, bytes, _)| bytes >= least)
+        .map(|(files, bytes, twins)| {
             let inside = |path: &str| folders.iter().any(|folder| path.starts_with(folder));
             let twins = twins.iter().copied().filter(|&(path, ..)| inside(path));
-            (bytes, twins.collect())
+            (files, bytes, twins.collect())
         })
         .collect();
     let files = folders

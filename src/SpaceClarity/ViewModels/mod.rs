@@ -27,6 +27,7 @@ use std::{
 mod activity;
 mod cleanup;
 mod compact;
+mod compare;
 mod costs;
 mod done;
 mod duplicates;
@@ -37,6 +38,7 @@ mod planner;
 mod reports;
 mod settings;
 mod shots;
+mod system;
 mod timeline;
 
 const HOME: i32 = 0;
@@ -48,6 +50,7 @@ const ABOUT: i32 = 5;
 const PROGRESS: i32 = 6;
 const DONE: i32 = 7;
 const INSIGHTS: i32 = 8;
+const SYSTEM: i32 = 9;
 const REWIND: i32 = 0;
 const GOAL: i32 = 1;
 const SIMULATE: i32 = 2;
@@ -57,17 +60,21 @@ const APPS: i32 = 5;
 const INSTALL: i32 = 6;
 const MONITOR: i32 = 7;
 const DUPLICATES: i32 = 8;
+const HEALTH: i32 = 9;
+const COMPARE: i32 = 10;
 
 const DEMO_SPACE: [(u64, u64); 2] = [(14 << 30, 256 << 30), (212 << 30, 960 << 30)];
 
 /// The names in the menu under Insights.
-const TOOLS: [(i32, &str); 9] = [
+const TOOLS: [(i32, &str); 11] = [
     (REWIND, "Rewind"),
+    (COMPARE, "Compare"),
     (GOAL, "Make room"),
     (SIMULATE, "Simulator"),
     (REGROWTH, "Regrowth"),
     (FORECAST, "Forecast"),
     (APPS, "Apps"),
+    (HEALTH, "Drive Health"),
     (INSTALL, "Installs"),
     (MONITOR, "Live activity"),
     (DUPLICATES, "Duplicates"),
@@ -117,7 +124,10 @@ struct App {
     footprint: Shared<footprint::FootprintState>,
     activity: Shared<activity::ActivityState>,
     duplicates: Shared<duplicates::DuplicateState>,
+    system: Shared<system::SystemState>,
+    compare: Shared<compare::CompareState>,
     last_sample: Option<Instant>,
+    last_health: Option<Instant>,
     scan_return: Option<i32>,
     job: Option<jobs::Job>,
     exit_requested: bool,
@@ -155,6 +165,8 @@ enum Event {
     /// Move duplicate copies to the Recycle Bin, or replace them with hard
     /// links.
     Recycle(Vec<crate::Core::engine::duplicates::Choice>, bool, u64),
+    /// Move files and folders of the map to the Recycle Bin.
+    Discard(Vec<crate::Core::engine::chosen::Item>, u64),
     /// Compress folders. Without a method, store their files as before.
     Repack(
         Vec<crate::Core::engine::compact::Place>,
@@ -171,6 +183,8 @@ enum Event {
     Close,
     Quit,
     Elevate,
+    /// Restart as administrator, and come back to the startup items.
+    ElevateHere,
 }
 fn capacity(name: String, reading: Option<(u64, u64)>) -> Capacity {
     let Some((free, total)) = card::valid_space(reading) else {
@@ -246,10 +260,13 @@ impl App {
             activity: shared(activity::ActivityState::new(isolated)),
             footprint: shared(footprint::FootprintState::new(isolated)),
             duplicates: shared(duplicates::DuplicateState::new(isolated)),
+            system: shared(system::SystemState::new(isolated)),
+            compare: shared(compare::CompareState::new(isolated)),
             history,
             cleanup,
             scan_return: None,
             last_sample: None,
+            last_health: None,
             reports: shared(reports::ReportState::new(demo, &map)),
             map,
             done: shared(done::DoneState::default()),
@@ -357,6 +374,7 @@ impl App {
             SETTINGS => self.prefs.borrow_mut().refresh(w),
             DONE => self.done.borrow_mut().refresh(w),
             INSIGHTS => self.refresh_tool(w),
+            SYSTEM => self.system.borrow_mut().refresh(w),
             ABOUT | PROGRESS => (),
             _ => return,
         }
@@ -366,7 +384,7 @@ impl App {
         sort_tools(w);
         let section = w.get_section();
         match section {
-            REWIND | REGROWTH | FORECAST => self.timeline.borrow_mut().refresh(w, section),
+            REWIND | REGROWTH | FORECAST | HEALTH => self.timeline.borrow_mut().refresh(w, section),
             GOAL | SIMULATE => {
                 let mut state = self.planner.borrow_mut();
                 if self.demo {
@@ -377,12 +395,13 @@ impl App {
             APPS => self.footprint.borrow_mut().refresh(w),
             INSTALL | MONITOR => self.activity.borrow_mut().refresh(w, section),
             DUPLICATES => self.duplicates.borrow_mut().refresh(w),
+            COMPARE => self.compare.borrow_mut().refresh(w),
             _ => (),
         }
     }
 
     fn open_tool(&self, w: &MainWindow, section: i32) {
-        if !self.standalone && (REWIND..=DUPLICATES).contains(&section) {
+        if !self.standalone && (REWIND..=COMPARE).contains(&section) {
             if w.get_page() == HOME && section == REWIND {
                 self.timeline.borrow_mut().select_system_history();
             }
@@ -408,6 +427,7 @@ impl App {
             || w.global::<CleanupData>().get_confirming()
             || w.global::<DuplicateData>().get_confirming()
             || w.global::<CompactData>().get_confirming()
+            || w.global::<MapData>().get_confirming()
         {
             return;
         }
@@ -423,7 +443,8 @@ impl App {
         w.set_scanned(false);
         let readonly = self.prefs.borrow().settings.include_readonly_caches;
         let places = self.history.borrow().places();
-        self.launch(w, jobs::Job::scan(self.demo, readonly, places));
+        let projects = self.prefs.borrow().settings.scope();
+        self.launch(w, jobs::Job::scan(self.demo, readonly, places, projects));
         if !self.demo
             && platform::standard_session_blocked()
             && !crate::Core::catalog::user_access_available()
@@ -442,7 +463,11 @@ impl App {
             report,
             saved,
             empty,
+            gaps,
         } = scan;
+        if gaps {
+            w.set_notice(t("Some folders could not be checked. Review Project Folders and Your Rules in Settings.").into());
+        }
         let mut path = String::new();
         if let Some(result) = saved {
             match result {
@@ -455,9 +480,10 @@ impl App {
                 ),
             }
         }
+        let without = self.prefs.borrow().settings.scope().left_out();
         self.history
             .borrow_mut()
-            .record_scan(&report, &empty, self.space());
+            .record_scan(&report, &empty, without, self.space());
         self.reports.borrow_mut().load(w, report, path);
         self.load_review(w, items);
     }
@@ -480,7 +506,16 @@ impl App {
             w.set_page(RESULTS);
         }
     }
-    fn finish(&mut self, w: &MainWindow, result: Outcome) -> Receipt {
+    fn finish(&mut self, w: &MainWindow, mut result: Outcome) -> Receipt {
+        if self.demo {
+            self.reports.borrow_mut().record_demo(&result);
+        } else if let Err(e) = storage::receipts::record(&result, false) {
+            result.messages.push(format!(
+                "{} {}",
+                t("Could not save cleanup history."),
+                diagnostic(e)
+            ));
+        }
         let repacked = result.repacked;
         // Compressed files are often on another drive than Windows is.
         let drive = self.repacked_on.take();
@@ -551,7 +586,8 @@ impl App {
             && !w.global::<MapData>().get_busy()
             && !w.global::<CleanupData>().get_confirming()
             && !w.global::<DuplicateData>().get_confirming()
-            && !w.global::<CompactData>().get_confirming();
+            && !w.global::<CompactData>().get_confirming()
+            && !w.global::<MapData>().get_confirming();
         match event {
             Event::Page(page) if idle => self.page(w, page),
             Event::Tool(section) if idle => self.open_tool(w, section),
@@ -571,7 +607,11 @@ impl App {
                     platform::elevation().map_err(|error| error.to_string())?;
                 }
                 self.before = self.space();
-                self.launch(w, jobs::Job::clean(self.demo, items, recycle, readonly));
+                let projects = self.prefs.borrow().settings.scope();
+                self.launch(
+                    w,
+                    jobs::Job::clean(self.demo, items, recycle, readonly, projects),
+                );
             }
             Event::Recycle(choices, links, generation)
                 if !self.standalone
@@ -590,6 +630,24 @@ impl App {
                 } else {
                     self.before = self.space();
                     self.launch(w, jobs::Job::recycle(self.demo, choices));
+                }
+            }
+            Event::Discard(items, generation)
+                if !self.standalone
+                    && idle
+                    && !self.prefs.borrow().hibernating()
+                    && w.get_page() == MAP
+                    && !items.is_empty()
+                    && self.map.borrow().generation() == generation =>
+            {
+                let (source, drive) = {
+                    let map = self.map.borrow();
+                    (map.source(), map.drive())
+                };
+                if let Some(source) = source {
+                    self.repacked_on = drive;
+                    self.before = self.space_on(drive);
+                    self.launch(w, jobs::Job::discard(self.demo, items, source));
                 }
             }
             Event::Repack(places, method, generation)
@@ -668,10 +726,16 @@ impl App {
                 self.planner.borrow_mut().compact.close_confirm(w);
             }
             Event::Escape if w.get_page() == MAP => {
-                self.map.borrow_mut().open_search(w, false);
+                let mut map = self.map.borrow_mut();
+                if w.global::<MapData>().get_confirming() {
+                    map.close_review(w);
+                } else {
+                    map.open_search(w, false);
+                }
             }
             Event::Escape if w.get_page() == REPORTS => {
                 let data = w.global::<ReportsData>();
+                data.set_view_cleanups(false);
                 data.set_removal_index(-1);
                 data.set_confirm_marked(false);
                 data.set_show_history(false);
@@ -688,13 +752,14 @@ impl App {
                 crate::MainWindow::placement::hide(w).map_err(|e| e.to_string())?
             }
             Event::Close | Event::Quit => self.request_exit(),
-            Event::Elevate
+            Event::Elevate | Event::ElevateHere
                 if idle && !self.demo && !self.standalone && !self.prefs.borrow().hibernating() =>
             {
                 if platform::elevation().map_err(|error| error.to_string())? {
                     return Ok(());
                 }
-                platform::restart_as_admin().map_err(|e| e.to_string())?;
+                let here = matches!(event, Event::ElevateHere);
+                platform::restart_as_admin(here).map_err(|e| e.to_string())?;
                 slint::quit_event_loop().map_err(|e| e.to_string())?;
             }
             _ => {}
@@ -731,7 +796,7 @@ impl App {
     fn history_saved(&self, w: &MainWindow) {
         match w.get_page() {
             HOME => self.drives(w),
-            INSIGHTS if matches!(w.get_section(), REWIND | REGROWTH | FORECAST) => {
+            INSIGHTS if matches!(w.get_section(), REWIND | REGROWTH | FORECAST | HEALTH) => {
                 self.timeline.borrow().redraw(w)
             }
             _ => {}
@@ -762,6 +827,12 @@ impl App {
                 Ok(jobs::Work::Merged(merged)) => {
                     self.duplicates.borrow_mut().merged(w, &merged);
                     self.finish(w, merged.outcome);
+                }
+                Ok(jobs::Work::Discarded(result, left)) => {
+                    if let Some(left) = left {
+                        self.map.borrow_mut().reduced(w, *left);
+                    }
+                    self.finish(w, result);
                 }
                 Ok(jobs::Work::Repacked(result, changes, method)) => {
                     self.planner.borrow_mut().compact.changed(&changes, method);
@@ -802,6 +873,9 @@ impl App {
         self.activity.borrow_mut().tick(w);
         self.footprint.borrow_mut().tick(w);
         self.duplicates.borrow_mut().tick(w);
+        self.system.borrow_mut().tick(w);
+        let comparing = w.get_page() == INSIGHTS && w.get_section() == COMPARE;
+        self.compare.borrow_mut().tick(w, comparing);
         self.planner.borrow_mut().tick(w);
         if w.get_page() == INSIGHTS && w.get_section() == REWIND {
             self.timeline.borrow_mut().tick(w);
@@ -844,6 +918,19 @@ impl App {
         }
         if self.last_tick.elapsed() >= Duration::from_secs(1) {
             self.last_tick = Instant::now();
+            // Capture physical write counters on opening and, if periodic
+            // history is enabled, every 30 minutes alongside capacity.
+            if self.job.is_none()
+                && !self.history.borrow().saving()
+                && (self.last_health.is_none()
+                    || (self.history.borrow().periodic()
+                        && self
+                            .last_health
+                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(1800))))
+            {
+                self.last_health = Some(Instant::now());
+                self.history.borrow_mut().sample_health();
+            }
             if !self.history.borrow().periodic() {
                 self.last_sample = None;
             } else if self.job.is_none()
@@ -892,6 +979,8 @@ impl App {
         }
         w.global::<Ui>().on_translate(|s| t(s.as_str()).into());
         w.global::<Ui>()
+            .on_language_font(|| localise::font().into());
+        w.global::<Ui>()
             .on_number(|n| number(n.max(0) as u128).into());
         w.global::<Ui>().on_translate_count(|shown, one, many| {
             localise::count_shown(shown == "1", &shown, &one, &many).into()
@@ -907,7 +996,7 @@ impl App {
             let _ = platform::open_help();
         });
         reports::bind(w, self.reports.clone());
-        map::bind(w, self.map.clone(), self.prefs.clone());
+        map::bind(w, self.map.clone(), self.prefs.clone(), tx.clone());
         // Closing the document also releases its read-only map. Keep the
         // viewer open, including when launched from an associated file.
         let weak = w.as_weak();
@@ -931,6 +1020,8 @@ impl App {
             activity::bind(w, self.activity.clone());
             footprint::bind(w, self.footprint.clone());
             duplicates::bind(w, self.duplicates.clone(), tx.clone());
+            system::bind(w, self.system.clone(), tx.clone());
+            compare::bind(w, self.compare.clone(), tx.clone());
             compact::bind(w, self.planner.clone(), tx.clone());
             costs::bind(w, self.planner.clone(), self.demo, tx.clone());
             timeline::bind(w, self.timeline.clone());
@@ -994,14 +1085,28 @@ pub fn run_report(
     path: String,
     display: (String, String),
 ) -> Result<(), String> {
-    launch(false, false, None, Some((report, path)), Some(display))
+    launch(
+        false,
+        false,
+        false,
+        None,
+        Some((report, path)),
+        Some(display),
+    )
 }
-pub fn run(demo: bool, background: bool, shots: Option<PathBuf>) -> Result<(), String> {
-    launch(demo, background, shots, None, None)
+/// `startup_items` opens the page with what starts with Windows.
+pub fn run(
+    demo: bool,
+    background: bool,
+    startup_items: bool,
+    shots: Option<PathBuf>,
+) -> Result<(), String> {
+    launch(demo, background, startup_items, shots, None, None)
 }
 fn launch(
     demo: bool,
     background: bool,
+    startup_items: bool,
     dir: Option<PathBuf>,
     report: Option<(crate::Core::document::Opened, String)>,
     display: Option<(String, String)>,
@@ -1109,6 +1214,9 @@ fn launch(
             }
         }
         app.page(&w, REPORTS);
+    } else if startup_items {
+        app.system.borrow_mut().open(&w, system::STARTUP);
+        app.page(&w, SYSTEM);
     } else {
         app.page(&w, HOME);
     }

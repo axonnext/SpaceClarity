@@ -18,22 +18,41 @@ pub(super) struct Location<'a> {
     pub(super) include_readonly_caches: bool,
 }
 
-impl Location<'_> {
-    /// Do `work` for each item. The results are in the order of the items.
-    fn each<T: Sync, R: Send>(&self, items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-        let mut lanes = Lanes::default();
-        let lane = lanes.drive(&self.rule.path);
-        let batches: Vec<_> = items.chunks(BATCH).collect();
-        threads::map_lanes(
-            lanes.media,
-            batches.len(),
-            |_| lane,
-            |batch| batches[batch].iter().map(&work).collect::<Vec<_>>(),
-        )
-        .into_iter()
-        .flatten()
-        .collect()
+/// Do `work` for each item in a folder. The results are in the order of the
+/// items.
+pub(super) fn each<T: Sync, R: Send>(
+    folder: &Path,
+    items: &[T],
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let mut lanes = Lanes::default();
+    let lane = lanes.drive(folder);
+    let batches: Vec<_> = items.chunks(BATCH).collect();
+    threads::map_lanes(
+        lanes.media,
+        batches.len(),
+        |_| lane,
+        |batch| batches[batch].iter().map(&work).collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Folders by their depth, the innermost first. None of them is inside
+/// another one of the same level, so they don't have to wait for each other.
+pub(super) fn levels<'a>(folders: impl Iterator<Item = &'a Entry>) -> Vec<Vec<&'a Entry>> {
+    let depth = |entry: &Entry| entry.path.components().count();
+    let mut folders: Vec<_> = folders.map(|folder| (depth(folder), folder)).collect();
+    folders.sort_by_key(|&(depth, _)| std::cmp::Reverse(depth));
+    let mut levels: Vec<(usize, Vec<&'a Entry>)> = Vec::new();
+    for (depth, folder) in folders {
+        match levels.last_mut() {
+            Some((last, level)) if *last == depth => level.push(folder),
+            _ => levels.push((depth, vec![folder])),
+        }
     }
+    levels.into_iter().map(|(_, level)| level).collect()
 }
 
 /// Refresh the answer during longer runs. Do not stop Windows services, change
@@ -69,12 +88,16 @@ pub(super) fn files(
         cancel,
         include_readonly_caches,
     } = location;
+    if rule.action == Action::OwnFiles {
+        // These only ever go to the Recycle Bin.
+        return vec![Err(GUARD); entries.len()];
+    }
     let updates = matches!(
         rule.windows_target(),
         Some(WindowsTarget::Updates | WindowsTarget::Delivery)
     )
     .then(Mutex::<Updates>::default);
-    location.each(entries, |entry| {
+    each(&rule.path, entries, |entry| {
         if stopped(cancel) {
             return Err(CANCELLED);
         }
@@ -108,22 +131,11 @@ pub(super) fn folders<'a>(
     dirs: &'a [Entry],
     touched: &mut HashSet<&'a Path>,
 ) -> bool {
-    let depth = |entry: &Entry| entry.path.components().count();
-    let mut levels: Vec<(usize, Vec<&'a Entry>)> = Vec::new();
-    let mut inside: Vec<_> = dirs
-        .iter()
-        .filter(|dir| dir.path != location.rule.path)
-        .map(|dir| (depth(dir), dir))
-        .collect();
-    inside.sort_by_key(|&(depth, _)| std::cmp::Reverse(depth));
-    for (depth, dir) in inside {
-        match levels.last_mut() {
-            Some((last, level)) if *last == depth => level.push(dir),
-            _ => levels.push((depth, vec![dir])),
-        }
-    }
+    let inside = dirs.iter().filter(|dir| {
+        dir.path != location.rule.path && catalog::removes_folder(location.rule, &dir.path)
+    });
     let mut kept_readonly = false;
-    for (_, level) in levels {
+    for level in levels(inside) {
         if stopped(location.cancel) {
             break;
         }
@@ -134,8 +146,7 @@ pub(super) fn folders<'a>(
             .filter(|dir| touched.remove(dir.path.as_path()))
             .partition(|dir| dir.stamp.readonly);
         kept_readonly |= !kept.is_empty();
-        // No folder here is inside another, so none of them wait for each other.
-        let removed = location.each(&level, |dir| {
+        let removed = each(&location.rule.path, &level, |dir| {
             !stopped(location.cancel)
                 && inspect_pinned(location.rule, dir, location.pins, false, false).is_ok()
         });

@@ -1,5 +1,5 @@
 import { WorkBar } from "../Controls/progress.slint";
-import { Ui, Btn, Card, LabelText, FittedText, Switch, ComboBox, LineEdit, ScrollView, ListView } from "../Controls/common.slint";
+import { Ui, Btn, Card, LabelText, FittedText, Mark, Switch, ComboBox, LineEdit, ScrollView, ListView } from "../Controls/common.slint";
 
 import { BlockMenu, Blocks, BlockZoom } from "blocks.slint";
 import { PlainReader } from "reports.slint";
@@ -9,8 +9,15 @@ export struct MapDrive { title: string, chosen: bool }
 export struct MapFolder {
     title: string, path: string, amount: string, portion: string,
     fraction: float, entry: int, tint: color,
+    // Whether it may go to the Recycle Bin.
+    free: bool,
 }
-export struct MapFile { folder: bool, title: string, advice: string, path: string, directory: string, amount: string, fraction: float, tint: color }
+export struct MapFile {
+    folder: bool, title: string, advice: string, path: string, directory: string, amount: string, fraction: float, tint: color,
+    free: bool, marked: bool,
+}
+// Something that goes to the Recycle Bin.
+export struct MapItem { title: string, detail: string, amount: string }
 
 export global MapData {
     in-out property <[MapDrive]> drives;
@@ -101,6 +108,23 @@ export global MapData {
     callback browse(int);
     callback path-action(bool, int, bool);
     callback view-text(int);
+    // Files and folders that go to the Recycle Bin. A saved map has none.
+    in-out property <bool> choosing;
+    in-out property <bool> demo;
+    in-out property <int> marks;
+    in-out property <string> marked;
+    callback mark(int);
+    callback clear-marks();
+    callback review-marks();
+    // A file in the list, or a folder of the map.
+    callback discard(bool, int);
+    in-out property <bool> confirming;
+    in-out property <[MapItem]> review;
+    in-out property <string> reviewed;
+    // Some of them belong to apps or games.
+    in-out property <bool> caution;
+    callback accept();
+    callback dismiss();
 }
 
 // A focusable hit target shared by rows, drive pills and icon buttons.
@@ -250,6 +274,10 @@ component FolderRow inherits Rectangle {
             MenuItem {
                 title: Ui.tr("Open in File Explorer"); enabled: MapData.live && root.folder.entry >= 0;
                 activated => { MapData.path-action(false, root.folder.entry, true); }
+            }
+            MenuItem {
+                title: Ui.tr("Move to Recycle Bin"); enabled: root.folder.free && !MapData.busy;
+                activated => { MapData.discard(false, root.folder.entry); }
             }
         }
         MapHit {
@@ -428,6 +456,8 @@ component FoldersCard inherits Card {
 component FileRow inherits Rectangle {
     in property <MapFile> file;
     in property <int> index;
+    // The check mark is to the left of the text.
+    private property <length> start: MapData.choosing ? 36px : 10px;
     ContextMenuArea {
         Menu {
             MenuItem {
@@ -438,28 +468,38 @@ component FileRow inherits Rectangle {
                 title: Ui.tr("Open containing folder"); enabled: MapData.live;
                 activated => { MapData.path-action(true, root.index, true); }
             }
+            MenuItem {
+                title: Ui.tr("Move to Recycle Bin"); enabled: root.file.free && !MapData.busy;
+                activated => { MapData.discard(true, root.index); }
+            }
         }
         MapHit {
             height: parent.height - 3px;
             chosen: MapData.selected-file == root.index;
             description: root.file.path + "   " + root.file.amount;
             activate => { MapData.choose-file(root.index); }
+            if MapData.choosing : Mark {
+                x: 2px; width: 32px; height: parent.height;
+                label: root.file.title + "   " + root.file.amount;
+                checked: root.file.marked; enabled: root.file.free && !MapData.busy;
+                toggle => { MapData.mark(root.index); }
+            }
             if root.file.folder : Image {
-                x: 10px; y: parent.height / 2 - 22px; width: 16px; height: 16px;
+                x: root.start; y: parent.height / 2 - 22px; width: 16px; height: 16px;
                 source: Ui.dark ? @image-url("../Controls/map-folder-dark.svg") : @image-url("../Controls/map-folder.svg");
             }
             LabelText {
-                x: root.file.folder ? 31px : 10px; y: parent.height / 2 - 24px;
+                x: root.start + (root.file.folder ? 21px : 0px); y: parent.height / 2 - 24px;
                 width: size.x - self.x - 3px; height: 20px;
                 text: root.file.title; font-size: 14px; font-weight: 600;
             }
             LabelText {
-                x: 10px; y: parent.height / 2 - 4px;
-                width: parent.width - 20px; height: 17px;
+                x: root.start; y: parent.height / 2 - 4px;
+                width: parent.width - self.x - 10px; height: 17px;
                 text: root.file.directory; font-size: 12px; color: Ui.muted;
             }
             Rectangle {
-                x: 10px; y: parent.height / 2 + 16px; width: parent.width - 20px; height: 5px;
+                x: root.start; y: parent.height / 2 + 16px; width: parent.width - self.x - 10px; height: 5px;
                 background: Ui.dark ? Ui.line : #e1eceb; border-radius: 3px;
                 Rectangle {
                     x: 0px; width: parent.width * root.file.fraction; height: parent.height;
@@ -614,14 +654,33 @@ component FilesCard inherits Card {
     }
     private property <string> advice: MapData.selected-file >= 0 && MapData.selected-file < MapData.files.length ? MapData.files[MapData.selected-file].advice : "";
     footer := Rectangle {
-        x: 17px; y: parent.height - self.height - 2px; width: parent.width - 34px; height: 56px + note.height;
-        visible: MapData.files.length > 0;
+        // What is marked is counted above the buttons.
+        private property <length> count: MapData.marks > 0 ? 26px : 0px;
+        x: 17px; y: parent.height - self.height - 2px; width: parent.width - 34px; height: 56px + note.height + self.count;
+        visible: MapData.files.length > 0 || MapData.marks > 0;
         note := Text {
             x: 0px; y: 6px; width: parent.width; height: root.advice == "" ? 0px : self.preferred-height + 6px;
             text: root.advice; font-size: 13px; color: Ui.ink; wrap: word-wrap;
         }
         Rectangle { y: 0px; width: parent.width; height: 1px; background: Ui.line; }
-        HorizontalLayout {
+        if MapData.marks > 0 : LabelText {
+            x: 0px; y: note.height + 8px; width: parent.width; height: 24px;
+            text: MapData.marked; font-size: 14px; font-weight: 700; color: Ui.teal;
+        }
+        if MapData.marks > 0 : HorizontalLayout {
+            x: 0px; y: note.height + footer.count + 11px; width: parent.width; height: 34px; spacing: 7px;
+            Btn {
+                horizontal-stretch: 1; min-width: 0px;
+                compact: true; primary: true; enabled: !MapData.busy; text: Ui.tr("Review selection");
+                clicked => { MapData.review-marks(); }
+            }
+            Btn {
+                horizontal-stretch: 1; min-width: 0px;
+                compact: true; enabled: !MapData.busy; text: Ui.tr("Clear selection");
+                clicked => { MapData.clear-marks(); }
+            }
+        }
+        if MapData.marks == 0 : HorizontalLayout {
             x: 0px; y: note.height + 11px; width: min(parent.width, self.preferred-width); height: 34px; spacing: 7px;
             Btn {
                 compact: true; text: Ui.tr("Copy path");
@@ -927,6 +986,77 @@ export component MapPage inherits Rectangle {
         if !MapData.usage : FilesCard {
             x: parent.width - self.width; y: parent.top; width: parent.right-width;
             height: parent.height - self.y;
+        }
+    }
+}
+
+export component MapConfirm inherits FocusScope {
+    init => { cancel.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape { MapData.dismiss(); return accept; }
+        return reject;
+    }
+    Rectangle { background: Ui.shade; }
+    TouchArea { clicked => { MapData.dismiss(); } }
+    Card {
+        private property <length> below: note.preferred-height + (MapData.caution ? caution.preferred-height + 8px : 0px);
+        width: min(750px, root.width - 48px);
+        height: min(550px, root.height - 48px, 178px + self.below + MapData.review.length * 50px);
+        TouchArea {}
+        FittedText {
+            x: 24px; width: parent.width - 48px; y: 18px; height: 34px;
+            text: MapData.demo ? Ui.tr("Simulate this cleanup?") : Ui.tr("Move these items to the Recycle Bin?");
+            font-size: 24px; font-weight: 700;
+        }
+        LabelText {
+            x: 24px; width: parent.width - 48px; y: 54px; height: 22px;
+            text: MapData.reviewed; color: Ui.muted;
+        }
+        Rectangle { x: 24px; y: 87px; height: 1px; width: parent.width - 48px; background: Ui.line; }
+        items := ListView {
+            x: 24px; y: 88px; width: parent.width - 48px; height: max(50px, parent.height - 174px - parent.below);
+            horizontal-scrollbar-policy: always-off;
+            for row in MapData.review : Rectangle {
+                width: items.visible-width - (items.content-height > items.visible-height ? 14px : 0px); height: 50px;
+                accessible-role: list-item;
+                accessible-label: row.title + "   " + row.detail + "   " + row.amount;
+                LabelText {
+                    x: 0px; y: 4px; width: parent.width - 110px; height: 22px;
+                    text: row.title; font-weight: 600;
+                }
+                LabelText {
+                    x: 0px; y: 26px; width: parent.width - 8px; height: 18px;
+                    text: row.detail; font-size: 12px; color: Ui.muted;
+                }
+                LabelText {
+                    x: parent.width - 108px; y: 4px; width: 100px; height: 22px;
+                    text: row.amount; horizontal-alignment: right; font-weight: 600;
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Ui.line; }
+            }
+        }
+        caution := Text {
+            visible: MapData.caution;
+            x: 24px; width: parent.width - 48px; y: note.y - self.preferred-height - 8px;
+            text: Ui.tr("Some of these belong to apps or games, which may not work without them.");
+            wrap: word-wrap; color: Ui.amber; font-size: 13px; font-weight: 600;
+        }
+        note := Text {
+            x: 24px; width: parent.width - 48px; y: confirm.y - self.preferred-height - 10px;
+            text: MapData.demo ? Ui.tr("This demo leaves your files untouched.")
+                : Ui.tr("SpaceClarity checks again that they are as shown. The space is freed when you empty the Recycle Bin.");
+            wrap: word-wrap; color: Ui.muted; font-size: 13px;
+        }
+        cancel := Btn {
+            x: confirm.x - self.width - 12px; width: max(130px, self.preferred-width); y: confirm.y;
+            text: Ui.tr("Cancel");
+            clicked => { MapData.dismiss(); }
+        }
+        confirm := Btn {
+            x: parent.width - self.width - 24px; y: parent.height - self.height - 20px;
+            width: max(210px, self.preferred-width); primary: true;
+            text: MapData.demo ? Ui.tr("Simulate") : Ui.tr("Move to Recycle Bin");
+            clicked => { MapData.accept(); }
         }
     }
 }

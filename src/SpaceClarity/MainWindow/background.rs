@@ -228,12 +228,13 @@ impl Background {
             let stop = Arc::new(AtomicBool::new(false));
             let token = stop.clone();
             let (send, result) = mpsc::channel();
+            let projects = settings.scope();
             let started = thread::Builder::new()
                 .name("Weekly cache review".into())
                 .spawn(move || {
                     // The threads that help with the scan do the same.
                     platform::work_in_background();
-                    let _ = send.send(weekly_total(engine::scan_weekly(&token)));
+                    let _ = send.send(weekly_total(engine::scan_weekly(&token, &projects)));
                 });
             if started.is_err() {
                 self.defer_weekly(settings, time, true);
@@ -309,6 +310,7 @@ mod tests {
             findings: findings.clone(),
             status,
             empty: vec![],
+            gaps: vec![],
         };
         assert_eq!(
             weekly_total(scan(engine::ScanStatus::Complete)),
@@ -319,6 +321,7 @@ mod tests {
                 findings: vec![],
                 status: engine::ScanStatus::Complete,
                 empty: vec![],
+                gaps: vec![],
             }),
             Some(0)
         );

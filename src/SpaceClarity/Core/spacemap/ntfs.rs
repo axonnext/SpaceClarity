@@ -11,6 +11,7 @@ use super::{
     nature::{self, Nature, nature},
 };
 use crate::Core::{
+    catalog::LeftOut,
     platform,
     threads::{self, Medium},
 };
@@ -620,7 +621,7 @@ impl Table {
 
     /// Every folder that can be reached from the root, each one before what is
     /// inside it and in the order of their names.
-    fn walk(&mut self, root: &str, cancel: &AtomicBool) -> Option<Vec<Visit>> {
+    fn walk(&mut self, root: &str, cancel: &AtomicBool, without: &LeftOut) -> Option<Vec<Visit>> {
         let mut visits = Vec::new();
         let mut waiting = vec![Visit {
             record: ROOT,
@@ -655,6 +656,7 @@ impl Table {
                     };
                     (key, visit)
                 })
+                .filter(|(_, visit)| !without.is(Path::new(&visit.path)))
                 .collect();
             folders.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.path.cmp(&a.1.path)));
             waiting.extend(folders.into_iter().map(|(_, visit)| visit));
@@ -664,7 +666,7 @@ impl Table {
     }
 
     /// The same as opening a folder and listing what is in it.
-    fn list(&self, visit: &Visit) -> Mapped {
+    fn list(&self, visit: &Visit, without: &LeftOut) -> Mapped {
         let mut found = Mapped::default();
         if visit.grouped {
             found.group(Path::new(&visit.path));
@@ -674,11 +676,17 @@ impl Table {
         for link in self.inside(visit.record) {
             let record = &self.records[link.record as usize];
             let nature = self.nature(link.record);
-            if nature == Nature::Folder {
+            if nature == Nature::Folder && without.folders().is_empty() {
                 continue;
             }
             let (name, whole) = self.name(link);
             let path = join(&visit.path, &name);
+            if nature == Nature::Folder {
+                if without.is(Path::new(&path)) {
+                    found.excluded(Path::new(&path));
+                }
+                continue;
+            }
             match nature {
                 Nature::Link => found.link(Path::new(&path)),
                 Nature::Gap(gap) => found.unavailable(Path::new(&path), gap),
@@ -775,11 +783,11 @@ fn map(
     medium: Medium,
     root: &str,
     list: impl Fn(&str) -> Option<Listed>,
-    cancel: &AtomicBool,
-    watch: &Watch,
+    (cancel, watch): (&AtomicBool, &Watch),
+    without: &LeftOut,
 ) -> Option<(SpaceMap, Notes)> {
     let mut table = Table::read(drive, shape, medium, cancel, watch)?;
-    let visits = table.walk(root, cancel)?;
+    let visits = table.walk(root, cancel, without)?;
     if !table.agrees(&visits, list) {
         return None;
     }
@@ -799,7 +807,7 @@ fn map(
         |visits| {
             visits
                 .iter()
-                .map(|visit| table.list(visit))
+                .map(|visit| table.list(visit, without))
                 .collect::<Vec<_>>()
         },
         |found| {
@@ -827,7 +835,12 @@ fn map(
 
 /// Make the map from the table. `None` if this window isn't an administrator's,
 /// if the drive isn't an NTFS one, or if there is any doubt about the table.
-pub(super) fn read(root: &Path, cancel: &AtomicBool, watch: &Watch) -> Option<(SpaceMap, Notes)> {
+pub(super) fn read(
+    root: &Path,
+    cancel: &AtomicBool,
+    watch: &Watch,
+    without: &LeftOut,
+) -> Option<(SpaceMap, Notes)> {
     let text = root.to_str()?;
     if !platform::elevation().unwrap_or(false) {
         return None;
@@ -839,8 +852,8 @@ pub(super) fn read(root: &Path, cancel: &AtomicBool, watch: &Watch) -> Option<(S
         Medium::of(root),
         text,
         listed,
-        cancel,
-        watch,
+        (cancel, watch),
+        without,
     )
 }
 
@@ -1140,6 +1153,10 @@ mod tests {
     }
 
     fn scan(image: &Image, shape: &Shape) -> Option<(SpaceMap, Notes)> {
+        scan_without(image, shape, &LeftOut::default())
+    }
+
+    fn scan_without(image: &Image, shape: &Shape, without: &LeftOut) -> Option<(SpaceMap, Notes)> {
         let (stop, watch) = (AtomicBool::new(false), Watch::default());
         let mut table = Table::read(image, shape, Medium::Memory, &stop, &watch)?;
         assert!(
@@ -1148,13 +1165,15 @@ mod tests {
                 .is_some_and(|share| (0.5..1.0).contains(&share))
         );
         // Windows lists what the table says.
-        let visits = table.walk(r"C:\", &stop)?;
+        let visits = table.walk(r"C:\", &stop, &LeftOut::default())?;
         let list = |path: &str| {
             let visit = visits.iter().find(|visit| visit.path == path)?;
             let links = table.inside(visit.record).iter();
             Some(links.map(|link| (table.name(link).0, None)).collect())
         };
-        let found = map(image, shape, Medium::Memory, r"C:\", list, &stop, &watch);
+        let medium = Medium::Memory;
+        let watching = (&stop, &watch);
+        let found = map(image, shape, medium, r"C:\", list, watching, without);
         assert!(found.is_none() || watch.share() == Some(1.0));
         found
     }
@@ -1259,6 +1278,36 @@ mod tests {
         assert_eq!(notes.errors[0].cause, Gap::Other as u8);
         let paths: Vec<_> = notes.extra.iter().map(|note| note.path.as_str()).collect();
         assert_eq!(paths, [r"C:\Old Users", r"C:\Users\online.mov"]);
+    }
+
+    #[test]
+    fn folders_that_settings_leaves_out_are_not_added_up() {
+        let mut records = empty();
+        let mut add = |flags, folder, name: &str| {
+            let number = records.len() as u32;
+            let parts = [standard(0), named(folder, name), data(100)];
+            let parts = &parts[..if flags == USED { 3 } else { 2 }];
+            records.push(record(number, flags, 0, parts));
+            number
+        };
+        let users = add(DIRECTORY, ROOT, "Users");
+        let out = add(DIRECTORY, users, "Out");
+        let deeper = add(DIRECTORY, out, "Deeper");
+        for folder in [users, out, deeper] {
+            add(USED, folder, "file");
+        }
+        let (image, shape) = drive(records, &[(1, 20)]);
+        let without = |folder: &str| {
+            let folders = LeftOut::of(vec![folder.into()]);
+            scan_without(&image, &shape, &folders).unwrap()
+        };
+        let (map, notes) = without(r"C:\Users\Out");
+        assert_eq!(map.folders.len(), 2);
+        assert_eq!(map.coverage.excluded, [r"C:\Users\Out"]);
+        assert_eq!((map.folders[0].files, map.folders[0].bytes), (1, 100));
+        assert_eq!(notes.extra[0].path, r"C:\Users\Out");
+        let (map, _) = without(r"C:\");
+        assert_eq!((map.folders[0].files, map.coverage.excluded.len()), (3, 0));
     }
 
     #[test]
@@ -1483,7 +1532,10 @@ mod tests {
         let (image, shape) = drive(records, &[(1, 75)]);
         let (stop, watch) = (AtomicBool::new(false), Watch::default());
         let run = |list: &dyn Fn(&str) -> Option<Listed>| {
-            map(&image, &shape, Medium::Memory, r"C:\", list, &stop, &watch).is_some()
+            let none = LeftOut::default();
+            let medium = Medium::Memory;
+            let watching = (&stop, &watch);
+            map(&image, &shape, medium, r"C:\", list, watching, &none).is_some()
         };
         let files = |from: u32, to: u32, bytes: u64| -> Option<Listed> {
             Some((from..to).map(|n| (n.to_string(), Some(bytes))).collect())

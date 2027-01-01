@@ -6,10 +6,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 mod access;
+#[cfg(windows)]
+pub(crate) use access::with_own_access;
 pub(crate) use access::{
     ThreadAccess, thread_access, user_access_active, user_access_available, with_user_access,
 };
+mod developer;
+pub(crate) mod guarded;
+pub(crate) use developer::prune_docker_cache;
+mod custom;
+mod models;
+pub(crate) use custom::{
+    CleanupRule, LeftOut, MAX_LEFT_OUT, ScanScope, accepts_custom, valid_rule_folder,
+};
+pub(crate) const MODELS: &str = "AI models";
+const TEMPORARY: &str = "Temporary";
+pub(crate) const CUSTOM: &str = "Your rules";
 mod look;
+mod programs;
+mod projects;
+#[cfg(windows)]
+pub(crate) use projects::standard_project_folder;
+pub(crate) use projects::{
+    accepts_project_file, all_or_nothing, enters_folder, goes_first, makes_read_only,
+    removes_folder, valid_project_folder,
+};
+pub(crate) const PROJECTS: &str = "Project build files";
+pub(crate) const DEVELOPERS: &str = "Developer caches";
 pub(crate) mod steam;
 #[cfg(windows)]
 pub(crate) mod system;
@@ -29,12 +52,16 @@ pub enum Action {
     LargeDownload,
     /// An old, unmatched AppData folder. Always requires manual review.
     Leftover,
+    /// Files in a personal folder that match one of the person's own rules.
+    /// They always go to the Recycle Bin.
+    OwnFiles,
     /// Informational rows without a live inventory never authorise removal.
     InspectOnly,
     RecycleBin,
     Steam(u32),
     WindowsOld,
     Hibernate,
+    DockerCache,
 }
 
 impl Action {
@@ -43,7 +70,12 @@ impl Action {
     }
 
     pub fn can_recycle(self) -> bool {
-        self.is_download() || self == Self::Leftover
+        self.is_download() || matches!(self, Self::Leftover | Self::OwnFiles)
+    }
+
+    /// Whether this goes to the Recycle Bin, with the choice from Settings.
+    pub fn recycles(self, setting: bool) -> bool {
+        self == Self::OwnFiles || (setting && self.can_recycle())
     }
 
     pub fn inspect_only(self) -> bool {
@@ -61,6 +93,7 @@ impl Action {
             || matches!(
                 self,
                 Self::Steam(_)
+                    | Self::DockerCache
                     | Self::Hibernate
                     | Self::WindowsOld
                     | Self::RecycleBin
@@ -71,7 +104,12 @@ impl Action {
     pub fn directory(self) -> bool {
         matches!(
             self,
-            Self::Tree | Self::SystemTree | Self::Cache | Self::Leftover | Self::LauncherProfile
+            Self::Tree
+                | Self::SystemTree
+                | Self::Cache
+                | Self::Leftover
+                | Self::LauncherProfile
+                | Self::OwnFiles
         )
     }
 
@@ -82,7 +120,10 @@ impl Action {
 
 /// Groups whose item labels are names found on disk or in a Steam manifest.
 /// A saved report keeps the group, so it identifies these names after a scan.
-const LITERAL_GROUPS: [&str; 5] = [
+const LITERAL_GROUPS: [&str; 8] = [
+    CUSTOM,
+    MODELS,
+    PROJECTS,
     "Old installers",
     "Large downloads",
     "Leftover app folders",
@@ -117,6 +158,49 @@ pub struct Rule {
     pub default_selected: bool,
     pub min_age_days: u64,
     pub min_bytes: u64,
+    pub reach: Reach,
+}
+
+/// What an entry covers in its folder, apart from what its kind says.
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    /// The only files that it is for, if their names don't tell.
+    pub files: Vec<PathBuf>,
+    /// One of Your Rules can include the folders inside.
+    pub subfolders: bool,
+    /// Folders inside that Settings leaves out.
+    pub without: Vec<PathBuf>,
+}
+
+impl Rule {
+    /// Whether it only goes as a whole, with this folder inside.
+    fn whole_with(&self, folder: &Path) -> bool {
+        !self.action.removes_files()
+            || matches!(self.action, Action::Leftover | Action::LauncherProfile)
+            || all_or_nothing(self)
+            || self.reach.files.iter().any(|file| underneath(file, folder))
+    }
+}
+
+/// Take what Settings leaves out of scans off the list.
+fn leave_out(rules: &mut Vec<Rule>, folders: &[PathBuf]) {
+    rules.retain_mut(|rule| {
+        // The Recycle Bin isn't in one place.
+        rule.path.as_os_str().is_empty()
+            || folders.iter().all(|folder| {
+                if underneath(&rule.path, folder) {
+                    return false;
+                }
+                if !underneath(folder, &rule.path) {
+                    return true;
+                }
+                let part = !rule.whole_with(folder);
+                if part {
+                    rule.reach.without.push(folder.clone());
+                }
+                part
+            })
+    });
 }
 
 /// The catalogue and cleanup engine share the same target definitions.
@@ -231,10 +315,11 @@ impl Rule {
 
     /// The label is a name found on disk or in a Steam manifest, not interface text.
     pub fn literal_label(&self) -> bool {
-        matches!(
-            self.action,
-            Action::Installer | Action::LargeDownload | Action::Leftover | Action::Steam(_)
-        )
+        matches!(self.group.as_str(), PROJECTS | MODELS | CUSTOM)
+            || matches!(
+                self.action,
+                Action::Installer | Action::LargeDownload | Action::Leftover | Action::Steam(_)
+            )
     }
 
     /// The label as the interface shows it. Never use it to locate anything:
@@ -244,7 +329,11 @@ impl Rule {
     }
 
     pub fn requires_review(&self) -> bool {
-        self.action.needs_review() || self.group == "Windows leftovers"
+        self.action.needs_review()
+            || matches!(
+                self.group.as_str(),
+                "Windows leftovers" | PROJECTS | DEVELOPERS | MODELS | CUSTOM
+            )
     }
 
     /// Low-risk defaults eligible for automated plans. The cleanup viewer
@@ -274,13 +363,14 @@ const LARGE_DOWNLOAD: u64 = 250 * MIB;
 // Exact disposable leaves only. A Chromium profile also contains passwords,
 // offline application data, signed-in sessions and extension storage.
 const CACHE_NAMES: [&str; 3] = ["Cache", "Code Cache", "GPUCache"];
-const GRAPHICS_NAMES: [&str; 6] = [
+const GRAPHICS_NAMES: [&str; 7] = [
     "ShaderCache",
     "GrShaderCache",
     "GraphiteDawnCache",
     "DawnCache",
     "DawnGraphiteCache",
     "DawnWebGPUCache",
+    "GPUPersistentCache",
 ];
 
 fn web_leaf(name: &str) -> bool {
@@ -320,6 +410,45 @@ fn private_web_data(name: &str) -> bool {
     .any(|protected| name.eq_ignore_ascii_case(protected))
 }
 
+/// Browser test runs can leave a real profile under a project or package
+/// store. Keep its data and SQLite sidecars even inside an eligible cache.
+fn browser_profile_component(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let base = ["-journal", "-shm", "-wal"]
+        .into_iter()
+        .find_map(|suffix| lower.strip_suffix(suffix))
+        .unwrap_or(&lower);
+    matches!(
+        base,
+        "user data"
+            | "user-data"
+            | "profiles"
+            | "default"
+            | "guest profile"
+            | "session storage"
+            | "local storage"
+            | "indexeddb"
+            | "cookies"
+            | "history"
+            | "login data"
+            | "web data"
+            | "favicons"
+            | "bookmarks"
+            | "bookmarks.bak"
+            | "local state"
+            | "cookies.sqlite"
+            | "places.sqlite"
+            | "favicons.sqlite"
+            | "formhistory.sqlite"
+            | "logins.json"
+            | "key4.db"
+            | "sessionstore.jsonlz4"
+            | "sessionstore-backups"
+    ) || base
+        .strip_prefix("profile ")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn chromium_profile(path: &Path) -> bool {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     matches!(name, "Default" | "Guest Profile")
@@ -333,11 +462,21 @@ struct Locations {
     roaming: PathBuf,
     low: Option<PathBuf>,
     downloads: Option<PathBuf>,
+    documents: Option<PathBuf>,
     windows: PathBuf,
     common: PathBuf,
     programs: Vec<PathBuf>,
     personal: Vec<PathBuf>,
+    /// Desktop, Documents, Downloads, Music, Pictures and Videos.
+    own: Vec<PathBuf>,
     profile: Option<PathBuf>,
+}
+
+impl Locations {
+    /// Whether people keep their own files in this folder.
+    fn own_folder(&self, folder: &Path) -> bool {
+        self.own.iter().any(|own| underneath(folder, own))
+    }
 }
 
 fn cancelled(flag: &AtomicBool) -> bool {
@@ -377,25 +516,62 @@ pub(crate) fn local_volume(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::path::Prefix;
-        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-        let Some(Component::Prefix(prefix)) = path.components().next() else {
-            return false;
-        };
-        let letter = match prefix.kind() {
-            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
-            _ => return false,
-        };
-        if !letter.is_ascii_alphabetic() {
-            return false;
-        }
-        let root = [u16::from(letter), 58, 92, 0];
-        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+        matches!(drive_type(path), Some(2 | 3 | 6))
     }
     #[cfg(not(windows))]
     {
         true
     }
+}
+
+/// What Windows says about the drive of a path. 1 is a drive that isn't there.
+#[cfg(windows)]
+fn drive_type(path: &Path) -> Option<u32> {
+    use std::path::Prefix;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    let letter = match prefix.kind() {
+        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
+        _ => return None,
+    };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let root = [u16::from(letter), 58, 92, 0];
+    Some(unsafe { GetDriveTypeW(root.as_ptr()) })
+}
+
+/// Whether a folder from Settings was deleted, or is on a drive that isn't
+/// connected. There is nothing to clean in it then.
+fn absent(folder: &Path) -> bool {
+    if local_volume(folder) {
+        // Windows reports 21 for a drive without a disk in it.
+        return fs::symlink_metadata(folder).is_err_and(|e| {
+            e.kind() == std::io::ErrorKind::NotFound || (cfg!(windows) && e.raw_os_error() == Some(21))
+        });
+    }
+    #[cfg(windows)]
+    {
+        crate::Core::engine::fs_guard::regular_absolute(folder) && drive_type(folder) == Some(1)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether a folder of this name belongs to OneDrive or Dropbox. What is
+/// deleted there goes from every other device as well.
+fn synced_folder(name: &str) -> bool {
+    ["OneDrive", "Dropbox"].iter().any(|service| {
+        name.get(..service.len()).is_some_and(|start| {
+            // Work accounts have their own, such as OneDrive - Contoso.
+            start.eq_ignore_ascii_case(service)
+                && matches!(name[service.len()..].chars().next(), None | Some(' '))
+        })
+    })
 }
 
 fn trusted(path: &Path) -> bool {
@@ -578,9 +754,8 @@ type Installed = (String, PathBuf);
 /// Games and programs that are installed on a drive. Windows' own programs are
 /// left out.
 pub(crate) fn installed_folders(drive: char, stop: &AtomicBool) -> Vec<Installed> {
-    let on_drive = |path: &Path| {
-        crate::Core::planner::letter(path).is_some_and(|letter| letter == drive)
-    };
+    let on_drive =
+        |path: &Path| crate::Core::planner::letter(path).is_some_and(|letter| letter == drive);
     let mut games: Vec<Installed> = Vec::new();
     let mut folders = Vec::new();
     let top = [(PathBuf::from(format!(r"{drive}:\")), true)];
@@ -652,8 +827,12 @@ fn known(name: &str, names: &[&str]) -> bool {
 /// Add the folders of programs in `base`. At the top of a drive, only the
 /// folders where launchers keep their games count.
 fn children(base: &Path, top: bool, stop: &AtomicBool, found: &mut Vec<Installed>) {
-    const WINDOWS_OR_STEAM: [&str; 4] =
-        ["Common Files", "Internet Explorer", "ModifiableWindowsApps", "Steam"];
+    const WINDOWS_OR_STEAM: [&str; 4] = [
+        "Common Files",
+        "Internet Explorer",
+        "ModifiableWindowsApps",
+        "Steam",
+    ];
     if cancelled(stop) || !trusted(base) {
         return;
     }
@@ -729,7 +908,7 @@ pub(crate) fn part_of_windows(path: &Path) -> bool {
     })
 }
 
-fn underneath(path: &Path, root: &Path) -> bool {
+pub(crate) fn underneath(path: &Path, root: &Path) -> bool {
     let p = folded(path);
     p.starts_with(&folded(root))
 }
@@ -781,9 +960,8 @@ impl Catalogue<'_> {
             .chain(self.loc.downloads.iter().filter(|_| !action.is_download()));
         if cancelled(self.stop)
             || !trusted(&path)
-            || protected
-                .into_iter()
-                .any(|p| underneath(p, &path) || underneath(&path, p))
+            || (protected.into_iter().any(|p| overlap(p, &path))
+                && !(group == PROJECTS && projects::authorised_project_location(self.loc, &path)))
             || !self.seen.insert(folded(&path))
         {
             return;
@@ -800,6 +978,7 @@ impl Catalogue<'_> {
             default_selected,
             min_age_days,
             min_bytes,
+            reach: Default::default(),
         });
     }
 
@@ -846,231 +1025,7 @@ impl Catalogue<'_> {
         for leaf in CACHE_NAMES.into_iter().chain(GRAPHICS_NAMES) {
             self.cache(group, label, root.join(leaf));
         }
-    }
-
-    // Only Steam and Epic have explicit whole-profile rules. Other launchers
-    // are searched for individual browser cache leaves below.
-    fn launcher_profile(&mut self, label: &str, path: PathBuf) {
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
-            self.add(
-                "Applications",
-                label,
-                LAUNCHER_DETAIL,
-                path,
-                Action::LauncherProfile,
-                false,
-                0,
-                0,
-            );
-        }
-    }
-
-    fn launcher_web_cache(&mut self, label: &str, base: &Path) {
-        let mut stack = vec![(base.to_owned(), 0)];
-        while let Some((root, depth)) = stack.pop() {
-            if cancelled(self.stop) {
-                return;
-            }
-            let Some(_guard) = hold(&root) else { continue };
-            let children = self.access.directories(&root, self.stop);
-            // A lone Code Cache or GPUCache is a Chromium signature. A plain
-            // Cache on its own is ambiguous unless it contains Cache_Data.
-            let chromium = children.iter().any(|dir| {
-                let n = dir.file_name().unwrap_or_default();
-                n.eq_ignore_ascii_case("Code Cache")
-                    || n.eq_ignore_ascii_case("GPUCache")
-                    || (n.eq_ignore_ascii_case("Cache") && hold(&dir.join("Cache_Data")).is_some())
-            });
-            let known_graphics = root
-                == self
-                    .loc
-                    .local
-                    .join("Electronic Arts/EA Desktop/CEF/BrowserCache/EADesktop")
-                || (root.parent()
-                    == Some(self.loc.local.join("Battle.net/BrowserCaches").as_path())
-                    && root.file_name().and_then(|s| s.to_str()).is_some_and(|id| {
-                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
-                    }));
-            for dir in children {
-                let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if web_leaf(name)
-                    && (chromium || (known_graphics && !name.eq_ignore_ascii_case("Cache")))
-                {
-                    // Inferred locations never get a read-only override.
-                    self.ordinary_app_cache(label, dir);
-                } else if depth < 6
-                    && !private_web_data(name)
-                    && !name.eq_ignore_ascii_case("Cache_Data")
-                {
-                    stack.push((dir, depth + 1));
-                }
-            }
-        }
-    }
-
-    fn browsers(&mut self) {
-        for (label, rel) in [
-            ("Google Chrome", "Google/Chrome/User Data"),
-            ("Google Chrome", "Google/Chrome Beta/User Data"),
-            ("Google Chrome", "Google/Chrome Dev/User Data"),
-            ("Google Chrome", "Google/Chrome SxS/User Data"),
-            ("Google Chrome", "Google/Chrome for Testing/User Data"),
-            ("Microsoft Edge", "Microsoft/Edge/User Data"),
-            ("Microsoft Edge", "Microsoft/Edge Beta/User Data"),
-            ("Microsoft Edge", "Microsoft/Edge Dev/User Data"),
-            ("Microsoft Edge", "Microsoft/Edge SxS/User Data"),
-            ("Brave", "BraveSoftware/Brave-Browser/User Data"),
-            ("Vivaldi", "Vivaldi/User Data"),
-            ("Chromium", "Chromium/User Data"),
-        ] {
-            let root = self.loc.local.join(rel);
-            for profile in self.access.directories(&root, self.stop) {
-                let name = profile.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if chromium_profile(&profile) {
-                    self.web_cache("Browsers", label, &profile);
-                } else if name.strip_prefix("Profile ").is_some_and(|suffix| {
-                    !suffix.trim().is_empty()
-                        && !suffix.split(|c: char| !c.is_alphanumeric()).any(|word| {
-                            ["backup", "backups", "archive", "archives", "copy", "old"]
-                                .iter()
-                                .any(|w| word.eq_ignore_ascii_case(w))
-                        })
-                }) {
-                    // Chromium also accepts named profile directories. A prefix
-                    // alone could identify a backup or unrelated user folder.
-                    // Check the profile marker without reading any preferences.
-                    let recognised = self.access.observe(&profile, |_| {
-                        let m = fs::symlink_metadata(profile.join("Preferences"))?;
-                        Ok(m.is_file() && !is_link(&m))
-                    });
-                    if matches!(recognised, Ok(true)) {
-                        for leaf in CACHE_NAMES.into_iter().chain(GRAPHICS_NAMES) {
-                            self.cache_rule("Browsers", label, profile.join(leaf), Action::Tree);
-                        }
-                    }
-                } else if GRAPHICS_NAMES
-                    .iter()
-                    .any(|part| name.eq_ignore_ascii_case(part))
-                {
-                    // Only browser-wide graphics caches belong at this level.
-                    self.cache("Browsers", label, profile);
-                }
-            }
-        }
-        for rel in [
-            "Mozilla/Firefox/Profiles",
-            "Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Local/Mozilla/Firefox/Profiles",
-        ] {
-            for root in self
-                .access
-                .directories(&self.loc.local.join(rel), self.stop)
-            {
-                self.cache("Browsers", "Mozilla Firefox", root.join("cache2"));
-            }
-        }
-        for (label, profile) in [("Opera", "Opera Stable"), ("Opera GX", "Opera GX Stable")] {
-            for base in [&self.loc.local, &self.loc.roaming] {
-                let root = base.join("Opera Software").join(profile);
-                self.web_cache("Browsers", label, &root);
-                self.web_cache("Browsers", label, &root.join("Default"));
-            }
-        }
-    }
-
-    fn spotify(&mut self, root: &Path) {
-        let browser = root.join("Browser");
-        self.web_cache("Applications", "Spotify", &browser);
-        // Spotify can keep a separate web view per account. Do not treat
-        // Browser, an account directory, Storage or an offline library as cache.
-        for profile in self.access.directories(&browser, self.stop) {
-            let name = profile.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if web_leaf(name) || private_web_data(name) {
-                continue;
-            }
-            if chromium_profile(&profile) {
-                self.web_cache("Applications", "Spotify", &profile);
-            } else {
-                // The account name is variable, so require a Chromium disk cache
-                // signature. Never give an inferred profile read-only override.
-                let marker = profile.join("Cache/Cache_Data");
-                if trusted(&marker) && marker.is_dir() {
-                    for leaf in CACHE_NAMES.into_iter().chain(GRAPHICS_NAMES) {
-                        self.ordinary_app_cache("Spotify", profile.join(leaf));
-                    }
-                }
-            }
-        }
-        self.ordinary_app_cache("Spotify streaming cache", root.join("Data"));
-    }
-
-    fn apps(&mut self) {
-        let loc = self.loc;
-        for (label, rel) in [
-            ("Discord", "discord"),
-            ("Discord PTB", "discordptb"),
-            ("Discord Canary", "discordcanary"),
-            ("Slack", "Slack"),
-            ("Microsoft Teams Classic", "Microsoft/Teams"),
-        ] {
-            self.web_cache("Applications", label, &loc.roaming.join(rel));
-        }
-        let teams = loc
-            .local
-            .join("Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView");
-        for p in self.access.directories(&teams, self.stop) {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            if name == "Default" || name.starts_with("WV2Profile") {
-                self.web_cache("Applications", "Microsoft Teams", &p);
-            }
-        }
-        for rel in [
-            "Spotify",
-            "Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/LocalCache/Spotify",
-        ] {
-            self.spotify(&loc.local.join(rel));
-        }
-        for (label, rel) in [
-            ("npm", "npm-cache/_cacache"),
-            ("pip", "pip/Cache"),
-            ("Yarn", "Yarn/Cache"),
-            ("NuGet", "NuGet/v3-cache"),
-        ] {
-            self.ordinary_app_cache(label, loc.local.join(rel));
-        }
-        for (label, rel) in [
-            ("Visual Studio Code", "Code"),
-            ("Visual Studio Code Insiders", "Code - Insiders"),
-        ] {
-            let root = loc.roaming.join(rel);
-            self.web_cache("Applications", label, &root);
-            self.cache("Applications", label, root.join("CachedData"));
-            self.ordinary_app_cache(label, root.join("CachedExtensionVSIXs"));
-        }
-        self.launcher_profile("Steam browser cache", loc.local.join("Steam/htmlcache"));
-        for p in self
-            .access
-            .directories(&loc.local.join("EpicGamesLauncher/Saved"), self.stop)
-        {
-            let name = p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            if name.starts_with("webcache") {
-                self.launcher_profile("Epic Games Launcher", p);
-            }
-        }
-        for (label, rel) in [
-            ("Battle.net", "Battle.net"),
-            ("EA app", "Electronic Arts/EA Desktop"),
-            ("Ubisoft Connect", "Ubisoft Game Launcher"),
-            ("Riot Client", "Riot Games/Riot Client"),
-            ("GOG Galaxy", "GOG.com/Galaxy"),
-        ] {
-            self.launcher_web_cache(label, &loc.local.join(rel));
-        }
+        self.cache(group, label, root.join("Shared Dictionary/cache"));
     }
 
     fn routine(&mut self) {
@@ -1103,14 +1058,15 @@ impl Catalogue<'_> {
         }
     }
 
-    #[cfg(windows)]
-    fn configured_temp(&mut self, temp: PathBuf) {
+    #[cfg(any(windows, test))]
+    fn configured_temp(&mut self, temp: PathBuf, projects: &[String]) {
         // TEMP and TMP can be customised. Limit a second, non-default cache root to
         // dedicated Temp/Tmp folders and keep it out of system and installation trees.
         let temp_name = temp.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if ["temp", "tmp"]
             .iter()
             .any(|v| temp_name.eq_ignore_ascii_case(v))
+            && !projects::overlaps_workspace(self.loc, &temp, projects)
             && !self
                 .loc
                 .programs
@@ -1278,31 +1234,7 @@ impl Catalogue<'_> {
         };
         let mut names = Vec::new();
         let mut paths = Vec::new();
-        for root in [
-            Some(&self.loc.local),
-            Some(&self.loc.roaming),
-            self.loc.low.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            // A redirected AppData root must never turn a drive, the user's
-            // home folder or an installation directory into a cleanup scope.
-            if root.parent().is_none()
-                || self
-                    .loc
-                    .profile
-                    .as_ref()
-                    .is_none_or(|p| underneath(p, root))
-                || self
-                    .loc
-                    .programs
-                    .iter()
-                    .chain([&self.loc.windows, &self.loc.common])
-                    .any(|p| underneath(root, p) || underneath(p, root))
-            {
-                continue;
-            }
+        for root in self.loc.app_data() {
             for path in self.access.directories(root, self.stop) {
                 let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
                 else {
@@ -1501,7 +1433,84 @@ pub(crate) fn shared_app_data(name: &str) -> bool {
     known(name, &SHARED)
 }
 
-fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
+/// The folders in AppData that have one of an app's names. A profile path or
+/// registry value is never a deletion target. After the app was uninstalled,
+/// a live check also rules out what another installed app has the name of.
+#[cfg(windows)]
+pub(crate) fn uninstall_folders(names: &[String], after: bool, stop: &AtomicBool) -> Vec<PathBuf> {
+    let Some(loc) = system::locations() else {
+        return vec![];
+    };
+    let installed = if after {
+        // What is left of the app's own program folder doesn't count.
+        let Some(others) = system::registered_names(&loc, stop) else {
+            return vec![];
+        };
+        others
+    } else {
+        InstalledApps::default()
+    };
+    loc.app_folders(names, &installed, stop)
+}
+
+impl Locations {
+    /// The three AppData folders. A redirected one must never turn a drive,
+    /// the person's home folder or an installation directory into a cleanup
+    /// scope.
+    fn app_data(&self) -> impl Iterator<Item = &PathBuf> {
+        [Some(&self.local), Some(&self.roaming), self.low.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|root| {
+                root.parent().is_some()
+                    && self.profile.as_ref().is_some_and(|p| !underneath(p, root))
+                    && !self
+                        .programs
+                        .iter()
+                        .chain([&self.windows, &self.common])
+                        .any(|p| overlap(root, p))
+            })
+    }
+
+    /// The Apps page counts folders for an app by the same names.
+    #[cfg(any(windows, test))]
+    fn app_folders(
+        &self,
+        names: &[String],
+        installed: &InstalledApps,
+        stop: &AtomicBool,
+    ) -> Vec<PathBuf> {
+        let wanted: HashSet<_> = names
+            .iter()
+            .map(|name| norm(name))
+            .filter(|name| name.chars().count() >= 3)
+            .collect();
+        self.app_data()
+            .flat_map(|root| Discovery::Recheck.directories(root, stop))
+            .filter(|path| {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    return false;
+                };
+                let known_as = norm(name);
+                wanted.contains(&known_as)
+                    && !installed.names.contains(&known_as)
+                    && !shared_folder(name)
+                    && !name.to_lowercase().contains("browser")
+                    && trusted(path)
+                    && !self
+                        .personal
+                        .iter()
+                        .chain(&self.downloads)
+                        .chain(&installed.locations)
+                        .any(|other| overlap(path, other))
+            })
+            .collect()
+    }
+}
+
+/// Whether a folder in AppData belongs to Windows, a driver, a browser or a
+/// company with several apps.
+fn shared_folder(name: &str) -> bool {
     const NEVER: &[&str] = &[
         "Microsoft",
         "Windows",
@@ -1525,6 +1534,11 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
         "NuGet",
         "pnpm",
         "pnpm-cache",
+        "JetBrains",
+        "ccache",
+        "go-build",
+        "pypoetry",
+        "Composer",
         "node-gyp",
         "Python",
         "Java",
@@ -1537,6 +1551,26 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
         "Opera Software",
         "Vivaldi",
         "Chromium",
+        "Electronic Arts",
+        "Roomy",
+        "SpaceClarity",
+        "Framecalm",
+        "SquirrelTemp",
+        "Downloaded Installations",
+        "MicrosoftEdgeUpdate",
+        "OneDrive",
+    ];
+    name.starts_with(['.', '{']) || shared_app_data(name) || known(name, NEVER)
+}
+
+fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
+    // Not every one of these is in the list of installed apps.
+    const APPS: &[&str] = &[
+        "Docker",
+        "Docker Desktop",
+        "VSCodium",
+        "Cursor",
+        "Windsurf",
         "Steam",
         "discord",
         "discordptb",
@@ -1547,23 +1581,14 @@ fn excluded_leftover(name: &str, installed: &HashSet<String>) -> bool {
         "Code - Insiders",
         "Battle.net",
         "EpicGamesLauncher",
-        "Electronic Arts",
         "Ubisoft Game Launcher",
         "Riot Games",
         "GOG.com",
-        "Roomy",
-        "SpaceClarity",
-        "Framecalm",
-        "SquirrelTemp",
-        "Downloaded Installations",
-        "MicrosoftEdgeUpdate",
-        "OneDrive",
     ];
     let n = norm(name);
-    name.starts_with(['.', '{'])
-        || n.chars().count() < 4
-        || shared_app_data(name)
-        || known(name, NEVER)
+    n.chars().count() < 4
+        || shared_folder(name)
+        || known(name, APPS)
         || installed
             .iter()
             .any(|i| i.contains(&n) || (i.len() >= 4 && n.contains(i)))
@@ -1574,8 +1599,8 @@ fn old_tree(path: &Path, now: SystemTime, stop: &AtomicBool) -> Option<u64> {
     look::old_trees(&[path.to_owned()], now, stop)[0]
 }
 
-pub fn discover_scoped(stop: &AtomicBool, weekly: bool) -> Vec<Rule> {
-    discover(stop, weekly, Discovery::Recheck)
+pub fn discover_scoped(stop: &AtomicBool, weekly: bool, scope: &ScanScope) -> Vec<Rule> {
+    discover(stop, weekly, Discovery::Recheck, scope)
         .map(|found| found.rules)
         .unwrap_or_default()
 }
@@ -1586,15 +1611,23 @@ pub struct Discovered {
     /// An administrator window could not use the account's own access, so
     /// only the system locations were found.
     pub restricted: bool,
+    /// The categories for which not every folder from Settings, or not every
+    /// project, could be searched.
+    pub gaps: Vec<&'static str>,
 }
 
 /// None means Windows discovery failed. An empty catalogue can be legitimate,
 /// for example when there are no elevated system locations to inspect.
-pub fn discover_for_scan(stop: &AtomicBool, weekly: bool) -> Option<Discovered> {
-    discover(stop, weekly, Discovery::Scan)
+pub fn discover_for_scan(stop: &AtomicBool, weekly: bool, scope: &ScanScope) -> Option<Discovered> {
+    discover(stop, weekly, Discovery::Scan, scope)
 }
 
-fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Discovered> {
+fn discover(
+    stop: &AtomicBool,
+    weekly: bool,
+    access: Discovery,
+    scope: &ScanScope,
+) -> Option<Discovered> {
     #[cfg(windows)]
     {
         let elevated = crate::Core::platform::elevation().ok()?;
@@ -1613,11 +1646,14 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Discov
             c.system(elevated);
         }
         let mut restricted = false;
+        let mut gaps = Vec::new();
         if !cancelled(stop) {
             let personal = with_user_access(|| {
                 c.routine();
-                if let Some(temp) = system::user_temp() {
-                    c.configured_temp(temp);
+                if let Some(temp) = system::user_temp()
+                    && !custom::overlaps_rule(&temp, &scope.rules)
+                {
+                    c.configured_temp(temp, &scope.projects);
                 }
                 if weekly {
                     c.rules.retain(Rule::auto_selectable);
@@ -1625,6 +1661,20 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Discov
                 }
                 if cancelled(stop) {
                     return;
+                }
+                c.developer_caches();
+                if !c.project_build_files(&scope.projects, &scope.left_out()) {
+                    gaps.push(PROJECTS);
+                }
+                // ComfyUI is often unpacked at the top of a drive.
+                let places: Vec<_> = crate::Core::platform::drives()
+                    .into_iter()
+                    .chain(scope.projects.iter().map(PathBuf::from))
+                    .filter(|place| local_volume(place))
+                    .collect();
+                c.ai_models(&places, &|name| std::env::var_os(name).map(PathBuf::from));
+                if !c.custom_rules(&scope.rules) {
+                    gaps.push(CUSTOM);
                 }
                 system::mark_running(&mut c.rules);
                 c.shaders();
@@ -1639,6 +1689,7 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Discov
                     default_selected: false,
                     min_age_days: 0,
                     min_bytes: 0,
+                    reach: Default::default(),
                 });
                 c.downloads();
                 if let Some(root) = system::steam_root(&loc) {
@@ -1653,17 +1704,20 @@ fn discover(stop: &AtomicBool, weekly: bool, access: Discovery) -> Option<Discov
             }
             restricted = personal.is_err();
         }
+        leave_out(&mut c.rules, scope.left_out().folders());
         Some(Discovered {
             rules: c.rules,
             restricted,
+            gaps,
         })
     }
     #[cfg(not(windows))]
     {
-        let _ = (stop, weekly, access);
+        let _ = (stop, weekly, access, scope);
         Some(Discovered {
             rules: Vec::new(),
             restricted: false,
+            gaps: Vec::new(),
         })
     }
 }
@@ -1727,14 +1781,14 @@ mod tests {
 #[cfg(test)]
 mod catalogue_fixtures {
     use super::*;
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    fn fixture() -> (Fixture, Locations) {
-        let root = std::env::temp_dir().join(format!(
+    pub(super) fn fixture() -> (Fixture, Locations) {
+        let root = crate::Core::platform::long_path(&std::env::temp_dir()).join(format!(
             "spaceclarity-catalogue-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -1750,13 +1804,15 @@ mod catalogue_fixtures {
             common: root.join("ProgramData"),
             windows: root.join("Windows"),
             downloads: Some(root.join("Downloads")),
+            documents: Some(root.join("Documents")),
             programs: vec![],
             personal: vec![root.join("Documents")],
+            own: vec![root.join("Documents"), root.join("Downloads")],
             profile: Some(root.clone()),
         };
         (Fixture(root), loc)
     }
-    fn catalogue<'a>(loc: &'a Locations, stop: &'a AtomicBool) -> Catalogue<'a> {
+    pub(super) fn catalogue<'a>(loc: &'a Locations, stop: &'a AtomicBool) -> Catalogue<'a> {
         Catalogue {
             access: Discovery::Recheck,
             rules: vec![],
@@ -1808,7 +1864,13 @@ mod catalogue_fixtures {
             paths.iter().map(|path| (name(path), path.into())).collect()
         };
         let games = vec![("Manifest".to_owned(), PathBuf::from("/a/library/one"))];
-        let folders = list(&["/a/library", "/a/library/one", "/b/two", "/b/two/three", "/b/tw"]);
+        let folders = list(&[
+            "/a/library",
+            "/a/library/one",
+            "/b/two",
+            "/b/two/three",
+            "/b/tw",
+        ]);
         let names: Vec<_> = separate(games, folders)
             .into_iter()
             .map(|(name, _)| name)
@@ -1886,7 +1948,11 @@ mod catalogue_fixtures {
             c.downloads();
             assert_eq!(c.rules.len(), 2);
             for (file, action, age) in [
-                ("setup.msi", Action::Installer, "Added or changed 31 days ago."),
+                (
+                    "setup.msi",
+                    Action::Installer,
+                    "Added or changed 31 days ago.",
+                ),
                 (
                     "project/archive.zip",
                     Action::LargeDownload,
@@ -2016,7 +2082,7 @@ mod catalogue_fixtures {
                 "Spotify/Browser/Cache",
             ),
             (
-                "Applications",
+                "Developer caches",
                 "Visual Studio Code",
                 &loc.roaming,
                 "Code/CachedData",
@@ -2034,10 +2100,10 @@ mod catalogue_fixtures {
                 &loc.local,
                 "Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile1/Cache",
             ),
-            ("Applications", "npm", &loc.local, "npm-cache/_cacache"),
-            ("Applications", "pip", &loc.local, "pip/Cache"),
-            ("Applications", "Yarn", &loc.local, "Yarn/Cache"),
-            ("Applications", "NuGet", &loc.local, "NuGet/v3-cache"),
+            ("Developer caches", "npm", &loc.local, "npm-cache/_cacache"),
+            ("Developer caches", "pip", &loc.local, "pip/Cache"),
+            ("Developer caches", "Yarn", &loc.local, "Yarn/Cache"),
+            ("Developer caches", "NuGet", &loc.local, "NuGet/v3-cache"),
             (
                 "Applications",
                 "Steam browser cache",
@@ -2138,6 +2204,7 @@ mod catalogue_fixtures {
             let mut c = catalogue(&loc, &stop);
             c.access = access;
             c.routine();
+            c.developer_caches();
             c.shaders();
             steam::discover(&mut c, &steam);
             assert_eq!(c.rules.len(), examples.len());
@@ -2161,7 +2228,8 @@ mod catalogue_fixtures {
                 // histories rely on that to recognise a name found on disk.
                 assert!(!row.literal_label() && !literal_group(&row.group));
                 assert_ne!(row.path.file_name().and_then(|n| n.to_str()), Some(label));
-                let profile = matches!(label, "Steam browser cache" | "Epic Games Launcher");
+                let profile = group == DEVELOPERS
+                    || matches!(label, "Steam browser cache" | "Epic Games Launcher");
                 assert_eq!(row.auto_selectable(), !profile);
                 assert_eq!(row.weekly(), !profile && group != "Shader caches");
             }
@@ -2256,6 +2324,7 @@ mod catalogue_fixtures {
             let mut c = catalogue(&loc, &stop);
             c.access = access;
             c.routine();
+            c.developer_caches();
             let actual: HashSet<_> = c.rules.iter().map(|r| &r.path).collect();
             assert_eq!(actual, expected.iter().collect());
             assert_eq!(c.rules.len(), expected.len());
@@ -2264,7 +2333,11 @@ mod catalogue_fixtures {
                     .iter()
                     .any(|r| r.path == expected[9] && r.action == Action::Tree)
             );
-            assert!(c.rules.iter().all(|r| r.weekly() && r.auto_selectable()));
+            assert!(c.rules.iter().all(|r| if r.group == DEVELOPERS {
+                !r.weekly() && !r.auto_selectable()
+            } else {
+                r.weekly() && r.auto_selectable()
+            }));
             assert!(
                 c.rules
                     .iter()
@@ -2362,7 +2435,12 @@ mod catalogue_fixtures {
         }
         for rule in &c.rules {
             // A saved report keeps only the group, which must agree.
-            assert_eq!(rule.literal_label(), literal_group(&rule.group), "{}", rule.label);
+            assert_eq!(
+                rule.literal_label(),
+                literal_group(&rule.group),
+                "{}",
+                rule.label
+            );
             let leaf = rule.path.file_name().and_then(|n| n.to_str());
             if rule.literal_label() {
                 assert_eq!(rule.display_label(), rule.label);
@@ -2377,8 +2455,11 @@ mod catalogue_fixtures {
         assert_eq!(c.rules.len(), 3 + 3 + 1 + 6);
         // A Steam game keeps its manifest name, slashes and all.
         let mut game = c.rules[0].clone();
-        (game.action, game.group, game.label) =
-            (Action::Steam(70), "Steam games".into(), "Fate/Scan my PC".into());
+        (game.action, game.group, game.label) = (
+            Action::Steam(70),
+            "Steam games".into(),
+            "Fate/Scan my PC".into(),
+        );
         assert!(game.literal_label() && literal_group(&game.group));
         assert_eq!(game.display_label(), "Fate/Scan my PC");
         // Characters that could hide an extension or reverse the name are shown.
@@ -2721,6 +2802,56 @@ mod catalogue_fixtures {
     }
 
     #[test]
+    fn an_uninstalled_app_has_the_folders_with_its_names() {
+        let (_fixture, mut loc) = fixture();
+        let stop = AtomicBool::new(false);
+        let low = loc.profile.as_ref().unwrap().join("AppData/LocalLow");
+        loc.low = Some(low.clone());
+        let own = [
+            loc.local.join("obs-studio"),
+            loc.roaming.join("OBS Studio"),
+            loc.roaming.join("discord"),
+            low.join("obsstudio"),
+        ];
+        for folder in own.iter().cloned().chain([
+            loc.local.join("obs-studio-plugins"),
+            loc.local.join("Studio"),
+            loc.local.join("Mozilla"),
+            loc.local.join("Orbit Browser"),
+            loc.local.join("CrashDumps"),
+            loc.roaming.join("bin"),
+        ]) {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let mut installed = InstalledApps::default();
+        installed.add_name("Visual Studio Code");
+        let find = |loc: &Locations, names: &[&str], installed: &InstalledApps| {
+            let names: Vec<_> = names.iter().map(|&name| name.into()).collect();
+            loc.app_folders(&names, installed, &stop)
+        };
+        let obs = ["OBS Studio 31.0", "OBS Studio"];
+        assert_eq!(
+            find(&loc, &obs, &installed),
+            [own[0].clone(), own[1].clone(), own[3].clone()]
+        );
+        assert_eq!(find(&loc, &["Discord"], &installed), [own[2].clone()]);
+        // Not a company's folder, one that Windows made or a short name.
+        for name in ["Mozilla", "Orbit Browser", "CrashDumps", "Studio", "ob"] {
+            assert!(find(&loc, &[name], &installed).is_empty(), "{name}");
+        }
+        // Another app that is still installed has the name or is in there.
+        installed.add_name("Discord");
+        assert!(find(&loc, &["Discord"], &installed).is_empty());
+        installed.locations.insert(own[0].join("Program"));
+        assert_eq!(
+            find(&loc, &obs, &installed),
+            [own[1].clone(), own[3].clone()]
+        );
+        loc.roaming = loc.profile.clone().unwrap();
+        assert_eq!(find(&loc, &obs, &installed), [own[3].clone()]);
+    }
+
+    #[test]
     fn leftover_age_and_size_cover_the_entire_tree_and_links_invalidate_it() {
         let (_fixture, loc) = fixture();
         let root = loc.local.join("UnusedApp");
@@ -2830,7 +2961,7 @@ mod catalogue_fixtures {
         // The same folder is listed once.
         let mut c = catalogue(&loc, &stop);
         c.routine();
-        c.configured_temp(long_path(&temp));
+        c.configured_temp(long_path(&temp), &[]);
         let listed = c.rules.iter().filter(|r| r.group == "Temporary").count();
         assert_eq!(listed, 1);
         // An app registered by a short path keeps its folder.
@@ -2930,6 +3061,7 @@ mod catalogue_fixtures {
         }
         let mut c = catalogue(&loc, &stop);
         c.routine();
+        c.developer_caches();
         c.shaders();
         let paths = |action| {
             c.rules

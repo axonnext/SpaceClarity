@@ -425,12 +425,30 @@ fn other_documents_keep_the_general_value_limit() {
         sessions: (0..3).map(|n| detailed_session(n, 3500, 0)).collect(),
     };
     let text = crate::Core::storage::encode(&history, DOC_TYPE, DOC_LIMIT).unwrap();
-    let unrelated = text.replace(DOC_TYPE, "spaceclarity/history");
-    let error =
-        crate::Core::storage::decode_doc::<History>(&unrelated, "spaceclarity/history", DOC_LIMIT)
-            .err()
-            .unwrap();
+    // Rewind now stores subfolders and drive counters. It has a separate
+    // bound, while settings still use the general document limit.
+    let settings = "spaceclarity/settings";
+    let unrelated = text.replace(DOC_TYPE, settings);
+    let error = crate::Core::storage::decode_doc::<History>(&unrelated, settings, DOC_LIMIT)
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("too many values"), "{error}");
+}
+
+#[test]
+fn rewind_has_its_own_value_limit_below_the_installation_log_limit() {
+    let kind = "spaceclarity/history";
+    for (n, fits) in [(70_000, true), (170_000, false)] {
+        let text = crate::Core::storage::encode(&vec![1u8; n], kind, DOC_LIMIT).unwrap();
+        let result =
+            crate::Core::storage::decode_doc::<Vec<u8>>(&text, kind, crate::Core::history::LIMIT);
+        if fits {
+            assert_eq!(result.unwrap().len(), n);
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("too many values"), "{error}");
+        }
+    }
 }
 
 #[test]
