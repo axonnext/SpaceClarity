@@ -944,6 +944,12 @@ axondoc{
   map: {
     treemap: "ツリーマップ"
     treemap_hint: "1 つのブロックが 1 つのファイルです。選ぶと、そのフォルダーのファイルを確認できます。"
+    categories: "カテゴリ"
+    categories_hint: "1 つのブロックが 1 つのカテゴリです。選ぶと、そのファイルを確認できます。"
+    share: "ストレージの {}"
+    photos: "写真"
+    music: "音楽"
+    other: "その他"
   }
 
   duplicates: {

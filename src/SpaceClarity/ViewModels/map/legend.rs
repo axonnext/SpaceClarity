@@ -2,7 +2,10 @@
 //! map and a type of file in another, so a file always has the colour of what
 //! it belongs to in the view beside the list.
 use super::{FolderList, chart, kind_of, parent_of};
-use crate::Core::spacemap::kinds::{Kind, extension};
+use crate::Core::spacemap::{
+    kinds::{Kind, extension},
+    purpose::purpose_of,
+};
 use slint::Color;
 use std::rc::Rc;
 
@@ -11,6 +14,8 @@ pub(super) enum Legend {
     /// Every type of file has its own colour.
     #[default]
     Kinds,
+    /// Everything that is for the same thing, such as games, has one colour.
+    Purposes,
     /// The largest extensions of one type have a colour, in this order.
     Extensions(Kind, Rc<[String]>),
     /// The largest entries of the open folder have a colour.
@@ -23,6 +28,10 @@ impl Legend {
         let kind = || kind_of(parent_of(path).unwrap_or_default(), path, bytes);
         let row = match self {
             Self::Kinds => return chart::kind_colour(kind()),
+            Self::Purposes => {
+                let root = parent_of(path).unwrap_or_default();
+                return chart::purpose_colour(purpose_of(root, path, bytes));
+            }
             Self::Extensions(open, names) => (kind() == *open)
                 .then(|| extension(path))
                 .and_then(|own| names.iter().position(|name| *name == own)),

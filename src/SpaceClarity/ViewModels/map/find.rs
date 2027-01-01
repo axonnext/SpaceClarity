@@ -1,7 +1,7 @@
 //! Pick files or folders from a map by name, size and type. Only the map is
 //! searched, so nothing is read from the drive unless an owner is asked for.
 use super::{FolderIndex, leaf, owners::Owners, workers};
-use crate::Core::spacemap::{SpaceMap, kinds::Kind};
+use crate::Core::spacemap::{SpaceMap, kinds::Kind, purpose::Purpose};
 use regex::{Regex, RegexBuilder};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,6 +15,7 @@ pub(super) enum Pick {
     Any,
     Folders,
     Kind(Kind),
+    Purpose(Purpose),
     /// One extension, by its position in the map's list of types.
     Type(usize),
 }
@@ -255,6 +256,7 @@ pub(super) fn find(
                 && sizes.contains(&file.bytes)
                 && match filter.pick {
                     Pick::Kind(kind) => index.types.kind(row) == kind,
+                    Pick::Purpose(purpose) => index.types.purpose(row) == purpose,
                     Pick::Type(place) => index.types.of(row) == Some(place),
                     Pick::Any | Pick::Folders => true,
                 }

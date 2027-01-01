@@ -1,7 +1,7 @@
 import { WorkBar } from "../Controls/progress.slint";
 import { Ui, Btn, Card, LabelText, FittedText, Mark, Switch, ComboBox, LineEdit, ScrollView, ListView } from "../Controls/common.slint";
 
-import { BlockMenu, Blocks, BlockZoom } from "blocks.slint";
+import { BlockData, BlockMenu, Blocks, BlockZoom, Boxes } from "blocks.slint";
 import { PlainReader } from "reports.slint";
 
 export struct MapDetail { title: string, value: string, kind: string, advice: string, category: int }
@@ -388,7 +388,11 @@ component FoldersCard inherits Card {
     }
     // The names beside the ring need some room in the smallest windows.
     private property <length> chart-width: min(360px, (self.width - 32px) * 0.435, self.width - 316px);
-    if MapData.view == 2 : Blocks {
+    if MapData.view == 2 && !BlockData.categories : Blocks {
+        x: 18px; y: 113px; width: parent.width - 36px; height: max(1px, footer.y - self.y - 11px);
+        enabled: !MapData.busy;
+    }
+    if MapData.view == 2 && BlockData.categories : Boxes {
         x: 18px; y: 113px; width: parent.width - 36px; height: max(1px, footer.y - self.y - 11px);
         enabled: !MapData.busy;
     }
@@ -948,6 +952,7 @@ export component MapPage inherits Rectangle {
         note := Text {
             x: switch.width + 16px; y: 0px; width: parent.width - self.x; height: max(40px, self.preferred-height);
             text: (MapData.view == 1 ? Ui.tr("Select a file type to see its files.")
+                : MapData.view == 2 && BlockData.categories ? Ui.tr("Each block is a category. Select one to see its files.")
                 : MapData.view == 2 ? Ui.tr("Each block is a file. Select one to see its folder’s files.")
                 : Ui.tr("Select a segment or folder to explore."))
                 + "  " + Ui.tr("Logical sizes can exceed disk usage. Hard links count once per path.");

@@ -1,4 +1,4 @@
-import { Ui, Btn, LabelText } from "../Controls/common.slint";
+import { Ui, Btn, LabelText, Switch } from "../Controls/common.slint";
 
 // A file, or a folder that is too small to show its files, and where it lies.
 export struct MapBlock {
@@ -6,6 +6,13 @@ export struct MapBlock {
     x: length, y: length, width: length, height: length, tint: color,
 }
 export struct BlockKind { title: string, tint: color }
+// All files that are for the same thing, such as games, and where that lies.
+export struct MapBox {
+    // Less than zero if nobody knows what the files are.
+    entry: int,
+    title: string, heading: string, amount: string, portion: string, share: string, detail: string,
+    x: length, y: length, width: length, height: length, tint: color,
+}
 // The name of a file type or of a folder, and where that lies.
 export struct BlockLabel { title: string, x: length, y: length, width: length, height: length }
 
@@ -20,6 +27,14 @@ export global BlockData {
     // Whether a smaller folder than this one has that file in it.
     in-out property <bool> closer;
     callback zoom(int);
+    // Whether there is one box for all games, all videos and so on, in place
+    // of a block for each file.
+    in-out property <bool> categories;
+    in-out property <[MapBox]> boxes;
+    // The box whose files are listed.
+    in-out property <int> marked-box: -1;
+    pure callback box-at(int, length, length) -> int;
+    callback choose-box(int);
     // How the blocks are shown: rows, squarified, Hilbert or Moore.
     in-out property <int> layout;
     in-out property <bool> show-types;
@@ -65,13 +80,16 @@ component BlockTip inherits Rectangle {
 component Choice inherits Rectangle {
     in property <string> label;
     in property <bool> chosen;
+    in property <bool> enabled: true;
     // Only one of these can be chosen.
     in property <bool> single;
     callback pick();
     height: 30px;
     forward-focus: keys;
+    accessible-enabled: root.enabled;
+    opacity: root.enabled ? 1 : 0.45;
     border-radius: 7px;
-    background: hit.has-hover ? Ui.bg : transparent;
+    background: hit.has-hover && root.enabled ? Ui.bg : transparent;
     border-width: keys.has-focus ? 1px : 0px; border-color: Ui.teal;
     if root.single : Rectangle {
         x: 8px; width: 18px; height: 18px; border-radius: 9px;
@@ -94,11 +112,12 @@ component Choice inherits Rectangle {
     }
     out property <length> needed: 36px + name.preferred-width + 14px;
     hit := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.pick(); }
     }
     keys := FocusScope {
-        width: 0px;
+        width: 0px; enabled: root.enabled;
         key-pressed(event) => {
             if event.text == " " || event.text == "\n" {
                 root.pick();
@@ -126,7 +145,7 @@ component OnOff inherits Choice {
     accessible-action-default => { self.pick(); }
 }
 
-// The button for the layouts and labels, and what it opens.
+// The button for what the treemap shows and how, and what it opens.
 export component BlockMenu inherits Rectangle {
     in property <bool> enabled: true;
     preferred-width: button.preferred-width;
@@ -137,43 +156,51 @@ export component BlockMenu inherits Rectangle {
         clicked => { menu.show(); }
     }
     menu := PopupWindow {
-        private property <length> needed: max(max(rows.needed, squares.needed), max(max(hilbert.needed, moore.needed), max(types.needed, folders.needed)));
+        private property <length> needed: max(max(max(rows.needed, squares.needed), max(hilbert.needed, moore.needed)),
+            max(max(types.needed, folders.needed), what.width));
         x: root.width - self.width; y: root.height + 4px;
-        width: max(178px, self.needed + 16px); height: 268px;
+        width: max(178px, self.needed + 16px); height: 318px;
         close-policy: close-on-click-outside;
         Rectangle {
             background: Ui.surface; border-radius: 12px;
             border-width: 1px; border-color: Ui.outline;
-            LabelText { x: 16px; y: 9px; height: 22px; width: parent.width - 32px; text: Ui.tr("Layout"); font-weight: 650; }
+            what := Switch {
+                x: 8px; y: 8px;
+                names: [Ui.tr("All files"), Ui.tr("Categories")];
+                current: BlockData.categories ? 1 : 0;
+                pick(i) => { BlockData.change("treemap-categories", i); }
+            }
+            LabelText { x: 16px; y: 54px; height: 22px; width: parent.width - 32px; text: Ui.tr("Layout"); font-weight: 650; }
             rows := OneOf {
-                x: 8px; y: 34px; width: parent.width - 16px;
+                x: 8px; y: 79px; width: parent.width - 16px;
                 label: Ui.tr("Rows"); chosen: BlockData.layout == 0;
                 pick => { BlockData.change("treemap-layout", 0); }
             }
             squares := OneOf {
-                x: 8px; y: 64px; width: parent.width - 16px;
+                x: 8px; y: 109px; width: parent.width - 16px;
                 label: Ui.tr("Squarified"); chosen: BlockData.layout == 1;
                 pick => { BlockData.change("treemap-layout", 1); }
             }
             hilbert := OneOf {
-                x: 8px; y: 94px; width: parent.width - 16px;
+                x: 8px; y: 139px; width: parent.width - 16px;
                 label: Ui.tr("Hilbert"); chosen: BlockData.layout == 2;
                 pick => { BlockData.change("treemap-layout", 2); }
             }
             moore := OneOf {
-                x: 8px; y: 124px; width: parent.width - 16px;
+                x: 8px; y: 169px; width: parent.width - 16px;
                 label: Ui.tr("Moore"); chosen: BlockData.layout == 3;
                 pick => { BlockData.change("treemap-layout", 3); }
             }
-            Rectangle { x: 16px; y: 161px; width: parent.width - 32px; height: 1px; background: Ui.line; }
-            LabelText { x: 16px; y: 168px; height: 22px; width: parent.width - 32px; text: Ui.tr("Labels"); font-weight: 650; }
+            Rectangle { x: 16px; y: 206px; width: parent.width - 32px; height: 1px; background: Ui.line; }
+            LabelText { x: 16px; y: 213px; height: 22px; width: parent.width - 32px; text: Ui.tr("Labels"); font-weight: 650; }
+            // Every box has its name in it.
             types := OnOff {
-                x: 8px; y: 193px; width: parent.width - 16px;
+                x: 8px; y: 238px; width: parent.width - 16px; enabled: !BlockData.categories;
                 label: Ui.tr("File types"); chosen: BlockData.show-types;
                 pick => { BlockData.change("treemap-types", 0); }
             }
             folders := OnOff {
-                x: 8px; y: 223px; width: parent.width - 16px;
+                x: 8px; y: 268px; width: parent.width - 16px; enabled: !BlockData.categories;
                 label: Ui.tr("Folders"); chosen: BlockData.show-folders;
                 pick => { BlockData.change("treemap-folders", 0); }
             }
@@ -217,6 +244,24 @@ export component BlockZoom inherits HorizontalLayout {
         icon: @image-url("../Controls/zoom-reset.svg"); label: Ui.tr("Reset zoom");
         enabled: root.enabled && !root.whole;
         pick => { BlockData.zoom(0); }
+    }
+}
+
+// The colours below the picture. Only the kinds that have room on the line are
+// named.
+component Kinds inherits HorizontalLayout {
+    height: 18px; spacing: 15px; alignment: start;
+    for kind in BlockData.kinds : Rectangle {
+        width: caption.preferred-width + 17px;
+        visible: self.x + self.width <= root.width;
+        Rectangle {
+            x: 0px; y: 4px; width: 11px; height: 11px; border-radius: 4px;
+            background: kind.tint;
+        }
+        caption := LabelText {
+            x: 17px; width: self.preferred-width; height: 100%;
+            text: kind.title; font-size: 12px; color: Ui.muted;
+        }
     }
 }
 
@@ -271,26 +316,137 @@ export component Blocks inherits Rectangle {
             border-width: 2px; border-color: white;
         }
     }
-    // Only the kinds that have room on the line are named.
-    HorizontalLayout {
-        x: 1px; y: root.height - 18px; width: root.width - 2px; height: 18px;
-        spacing: 15px; alignment: start;
-        for kind in BlockData.kinds : Rectangle {
-            width: caption.preferred-width + 17px;
-            visible: self.x + self.width <= root.width - 2px;
-            Rectangle {
-                x: 0px; y: 4px; width: 11px; height: 11px; border-radius: 4px;
-                background: kind.tint;
-            }
-            caption := LabelText {
-                x: 17px; width: self.preferred-width; height: 100%;
-                text: kind.title; font-size: 12px; color: Ui.muted;
-            }
-        }
-    }
+    Kinds { x: 1px; y: root.height - 18px; width: root.width - 2px; }
     if root.pointed.shown : BlockTip {
         private property <length> below: hit.mouse-y + 20px;
         block: root.pointed;
+        width: min(self.preferred-width, root.width);
+        x: clamp(hit.mouse-x + 12px, 0px, root.width - self.width);
+        y: self.below + self.height <= root.height ? self.below : max(0px, hit.mouse-y - self.height - 9px);
+    }
+}
+
+// White letters with a dark edge, which can be read on every colour.
+component BoxText inherits Rectangle {
+    in property <string> text;
+    in property <length> size;
+    in property <int> weight;
+    in property <string> font;
+    height: letters.preferred-height;
+    Text {
+        x: 1px; y: 1px;
+        text: root.text; font-size: root.size; font-weight: root.weight; font-family: root.font; color: #0000006b;
+    }
+    letters := Text {
+        x: 0px; y: 0px;
+        text: root.text; font-size: root.size; font-weight: root.weight; font-family: root.font; color: white;
+    }
+}
+
+// Everything that is for the same thing, with its name, its size and its share.
+// The letters are as large as the box has room for.
+component CategoryBox inherits Rectangle {
+    in property <MapBox> group;
+    in property <bool> enabled;
+    in property <bool> pointed;
+    in property <bool> marked;
+    // How large the letters are at most.
+    in property <float> most: 1;
+    callback pick();
+    private property <bool> opens: root.enabled && root.group.entry >= 0;
+    private property <length> margin: root.width < 130px || root.height < 90px ? 7px : 15px;
+    private property <length> room: root.width - 2 * root.margin;
+    name := Text { visible: false; text: root.group.heading; font-size: 28px; font-weight: 800; font-family: Ui.heading-font(); }
+    private property <float> scale: min(root.most, (root.height - 12px) / 62px);
+    private property <length> letters: 28px * min(root.scale, root.room / max(1px, name.preferred-width));
+    private property <bool> named: root.letters >= 9.5px;
+    // The size and the share are on one line below the name, or on two where a
+    // box is too narrow for that.
+    long := Text { visible: false; text: root.group.amount + "   ·   " + root.group.share; font-size: 15px; font-weight: 600; }
+    brief := Text { visible: false; text: root.group.amount + "  ·  " + root.group.portion; font-size: 15px; font-weight: 600; }
+    single := Text { visible: false; text: root.group.amount; font-size: 15px; font-weight: 600; }
+    pure function fitting(wide: length) -> length { return 15px * (root.room / max(1px, wide)); }
+    private property <length> largest: max(11px, min(15px * root.scale, root.letters * 0.86));
+    private property <length> below: min(12px, root.height * 0.1) + root.letters * 1.32;
+    private property <length> stacked: min(root.largest, fitting(single.preferred-width));
+    private property <bool> full: fitting(long.preferred-width) >= min(12px, root.largest);
+    private property <bool> narrow: !root.full && fitting(brief.preferred-width) < 10.5px
+        && root.stacked >= 9.5px && root.height >= root.below + root.stacked * 2.8;
+    private property <length> small: root.narrow ? root.stacked
+        : min(root.largest, fitting(root.full ? long.preferred-width : brief.preferred-width));
+    x: root.group.x; y: root.group.y; width: root.group.width; height: root.group.height;
+    background: root.pointed && root.opens ? root.group.tint.darker(0.12) : root.group.tint.darker(0.3);
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.group.title + "   " + long.text + "   " + root.group.detail;
+    accessible-enabled: root.opens;
+    accessible-action-default => { if root.opens { root.pick(); } }
+    if root.named : BoxText {
+        x: root.margin; y: min(12px, root.height * 0.1); width: root.room;
+        text: root.group.heading; size: root.letters; weight: 800; font: Ui.heading-font();
+    }
+    if root.named && root.small >= 9.5px : BoxText {
+        x: root.margin; y: root.below; width: root.room;
+        text: root.full ? long.text : root.narrow ? root.group.amount : brief.text;
+        size: root.small; weight: 600; font: Ui.font();
+    }
+    if root.named && root.narrow : BoxText {
+        x: root.margin; y: root.below + root.small * 1.35; width: root.room;
+        text: root.group.portion; size: root.small; weight: 600; font: Ui.font();
+    }
+    if root.marked || keys.has-focus : Rectangle {
+        width: 100%; height: 100%; border-width: 1px; border-color: Ui.strong;
+        Rectangle {
+            width: parent.width - 2px; height: parent.height - 2px;
+            border-width: min(3px, root.width / 4); border-color: white;
+        }
+    }
+    keys := FocusScope {
+        width: 0px; enabled: root.opens;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.pick();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// The treemap with one box for all games, all videos and so on.
+export component Boxes inherits Rectangle {
+    in property <bool> enabled: true;
+    private property <float> density: 1px / 1phx;
+    private property <length> room: self.height - 25px;
+    function arrange() {
+        BlockData.arrange(self.width, root.room, root.density);
+    }
+    init => { root.arrange(); }
+    changed width => { root.arrange(); }
+    changed room => { root.arrange(); }
+    changed density => { root.arrange(); }
+    private property <int> pointed: BlockData.box-at(BlockData.revision,
+        hit.has-hover && root.enabled ? hit.mouse-x : -1px, hit.mouse-y);
+    private property <bool> over: root.pointed >= 0 && root.pointed < BlockData.boxes.length;
+    hit := TouchArea {
+        x: 0px; y: 0px; width: 100%; height: root.room; enabled: root.enabled;
+        mouse-cursor: root.over && BlockData.boxes[root.pointed].entry >= 0 ? pointer : default;
+        clicked => { if root.over { BlockData.choose-box(BlockData.boxes[root.pointed].entry); } }
+    }
+    for group[i] in BlockData.boxes : CategoryBox {
+        group: group; enabled: root.enabled; pointed: root.pointed == i; marked: BlockData.marked-box == i;
+        most: clamp(root.width / 700px, 1, 1.6);
+        pick => { BlockData.choose-box(group.entry); }
+    }
+    Kinds { x: 1px; y: root.height - 18px; width: root.width - 2px; }
+    if root.over : BlockTip {
+        private property <MapBox> group: BlockData.boxes[root.pointed];
+        private property <length> below: hit.mouse-y + 20px;
+        block: {
+            shown: true, folder: false, title: self.group.title, detail: self.group.detail,
+            amount: self.group.amount + "   ·   " + self.group.share,
+            x: 0px, y: 0px, width: 0px, height: 0px, tint: self.group.tint
+        };
         width: min(self.preferred-width, root.width);
         x: clamp(hit.mouse-x + 12px, 0px, root.width - self.width);
         y: self.below + self.height <= root.height ? self.below : max(0px, hit.mouse-y - self.height - 9px);

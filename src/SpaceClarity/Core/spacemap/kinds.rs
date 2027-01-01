@@ -1,5 +1,9 @@
 //! What a file is, going by its name. Nothing is opened to find out.
-use super::{BigFile, SpaceMap, system_file};
+use super::{
+    BigFile, SpaceMap,
+    purpose::{Purpose, purpose},
+    system_file,
+};
 use crate::Core::threads;
 use std::collections::HashMap;
 
@@ -201,12 +205,14 @@ pub(crate) fn extension(path: &str) -> String {
     Extension::of(path).as_str().to_owned()
 }
 
-/// The type of every recorded file: its kind and its extension.
+/// The type of every recorded file, its kind and its extension, and what it is
+/// for.
 #[derive(Default)]
 pub(crate) struct FileTypes {
     types: Vec<(Kind, String)>,
     /// The position in `types` of every file on the map's list.
     files: Vec<u32>,
+    purposes: Vec<Purpose>,
 }
 
 /// Files whose extension alone would be misleading.
@@ -230,6 +236,7 @@ impl FileTypes {
         let mut found = Self {
             types: Vec::new(),
             files: Vec::with_capacity(map.largest.len()),
+            purposes: Vec::with_capacity(map.largest.len()),
         };
         let mut known = HashMap::new();
         let Ok(()) = threads::batches(
@@ -250,6 +257,7 @@ impl FileTypes {
                 found
                     .files
                     .extend(batch.files.iter().map(|&place| places[place as usize]));
+                found.purposes.extend(batch.purposes);
                 Ok::<_, std::convert::Infallible>(())
             },
         );
@@ -259,7 +267,7 @@ impl FileTypes {
     fn batch(root: &str, files: &[BigFile]) -> Self {
         let mut types: Vec<(Kind, String)> = Vec::new();
         let mut known: HashMap<String, (Kind, u32)> = HashMap::new();
-        let files = files
+        let places: Vec<u32> = files
             .iter()
             .map(|file| {
                 let small = Extension::of(&file.path);
@@ -283,7 +291,16 @@ impl FileTypes {
                 place
             })
             .collect();
-        Self { types, files }
+        let purposes = files
+            .iter()
+            .zip(&places)
+            .map(|(file, &place)| purpose(&file.path, file.bytes, types[place as usize].0))
+            .collect();
+        Self {
+            types,
+            files: places,
+            purposes,
+        }
     }
 
     /// The kinds and extensions there are, in no order.
@@ -301,11 +318,15 @@ impl FileTypes {
             .and_then(|place| self.types.get(place))
             .map_or(Kind::Other, |&(kind, _)| kind)
     }
+
+    pub(crate) fn purpose(&self, file: usize) -> Purpose {
+        self.purposes.get(file).copied().unwrap_or(Purpose::Other)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::purpose::purpose_of, *};
 
     fn map(files: &[(&str, u64)]) -> SpaceMap {
         SpaceMap {
@@ -374,9 +395,13 @@ mod tests {
         // A file that is looked at on its own is of the same kind.
         for (file, &(path, bytes)) in files.iter().enumerate() {
             assert_eq!(kind_of(&map.root, path, bytes), types.kind(file));
+            assert_eq!(purpose_of(&map.root, path, bytes), types.purpose(file));
         }
         assert_eq!(types.types().len(), 6);
         assert_eq!(types.files.len(), files.len());
+        assert_eq!(types.purpose(0), Purpose::System);
+        assert_eq!(types.purpose(2), Purpose::Videos);
+        assert_eq!(types.purpose(files.len()), Purpose::Other);
     }
 
     #[test]

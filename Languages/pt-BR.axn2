@@ -955,6 +955,12 @@ axondoc{
   map: {
     treemap: "Mapa de árvore"
     treemap_hint: "Cada bloco é um arquivo. Selecione um para ver os arquivos da pasta dele."
+    categories: "Categorias"
+    categories_hint: "Cada bloco é uma categoria. Selecione um para ver os arquivos dela."
+    share: "{} do armazenamento"
+    photos: "Fotos"
+    music: "Música"
+    other: "Outros"
   }
 
   duplicates: {

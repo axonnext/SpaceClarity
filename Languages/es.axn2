@@ -952,6 +952,12 @@ axondoc{
   map: {
     treemap: "Mapa de rectángulos"
     treemap_hint: "Cada bloque es un archivo. Selecciona uno para ver los archivos de su carpeta."
+    categories: "Categorías"
+    categories_hint: "Cada bloque es una categoría. Selecciona uno para ver sus archivos."
+    share: "{} del almacenamiento"
+    photos: "Fotos"
+    music: "Música"
+    other: "Otros"
   }
 
   duplicates: {

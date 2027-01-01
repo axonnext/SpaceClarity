@@ -21,6 +21,7 @@ axondoc{
       "disk_atlas.type"
       "disk_atlas.hilbert"
       "disk_atlas.moore"
+      "map.photos"
       "about.version"
       "health.hours"
       "system.store"
@@ -964,6 +965,12 @@ axondoc{
   map: {
     treemap: "Carte proportionnelle"
     treemap_hint: "Chaque bloc est un fichier. Sélectionnez-en un pour voir les fichiers de son dossier."
+    categories: "Catégories"
+    categories_hint: "Chaque bloc est une catégorie. Sélectionnez-en un pour voir ses fichiers."
+    share: "{} du stockage"
+    photos: "Photos"
+    music: "Musique"
+    other: "Autres"
   }
 
   duplicates: {

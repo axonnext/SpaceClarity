@@ -963,6 +963,12 @@ axondoc{
   map: {
     treemap: "Treemap"
     treemap_hint: "Jeder Block ist eine Datei. Wählen Sie einen aus, um die Dateien seines Ordners zu sehen."
+    categories: "Kategorien"
+    categories_hint: "Jeder Block ist eine Kategorie. Wählen Sie einen aus, um die Dateien darin zu sehen."
+    share: "{} des Speichers"
+    photos: "Fotos"
+    music: "Musik"
+    other: "Sonstiges"
   }
 
   duplicates: {

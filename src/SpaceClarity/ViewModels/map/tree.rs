@@ -45,7 +45,10 @@ const LABELS: usize = 1200;
 /// How the blocks are shown. The settings keep it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ViewModels) struct Look {
-    layout: Layout,
+    /// One large box for all files that are for the same thing, and no block
+    /// for each file.
+    pub(super) categories: bool,
+    pub(super) layout: Layout,
     /// Name the file type in every block that has room for it.
     types: bool,
     /// Give every folder an edge, and a heading if it has room for one.
@@ -54,10 +57,14 @@ pub(in crate::ViewModels) struct Look {
 
 impl Look {
     pub(in crate::ViewModels) fn of(settings: &Settings) -> Self {
-        let layout = Settings::LAYOUTS
-            .iter()
-            .position(|name| *name == settings.treemap_layout);
+        let chosen = if settings.treemap_categories {
+            &settings.treemap_categories_layout
+        } else {
+            &settings.treemap_layout
+        };
+        let layout = Settings::LAYOUTS.iter().position(|name| name == chosen);
         Self {
+            categories: settings.treemap_categories,
             layout: layout.map_or_else(Layout::default, |i| Layout::ALL[i]),
             types: settings.treemap_types,
             folders: settings.treemap_folders,
@@ -534,9 +541,7 @@ impl MapState {
     pub(super) fn arrange(&mut self, w: &MainWindow, canvas: Canvas) {
         if canvas != self.canvas {
             self.canvas = canvas;
-            if self.tree.is_some() {
-                self.draw_blocks(w);
-            }
+            self.draw(w);
         }
     }
 
@@ -553,6 +558,11 @@ impl MapState {
         ui.set_total(format_bytes(view.total).into());
         ui.set_folders(Default::default());
         ui.set_slices(Default::default());
+        if self.look.categories {
+            self.close_blocks(w);
+            return self.show_boxes(w, map);
+        }
+        self.close_boxes(w);
         let tally = self.tally_here(map);
         let kinds = TypeList::kinds(&self.index.types, &tally, view.total);
         let kinds: Vec<_> = (0..kinds.row_count())
@@ -566,6 +576,16 @@ impl MapState {
         w.global::<BlockData>()
             .set_kinds(ModelRc::new(VecModel::from(kinds)));
         self.draw_blocks(w);
+    }
+
+    /// Draw what is on display once more.
+    fn draw(&mut self, w: &MainWindow) {
+        if self.tree.is_some() {
+            self.draw_blocks(w);
+        }
+        if self.boxes.is_some() {
+            self.draw_boxes(w);
+        }
     }
 
     fn draw_blocks(&mut self, w: &MainWindow) {
@@ -599,12 +619,25 @@ impl MapState {
         }
     }
 
+    pub(super) fn close_boxes(&mut self, w: &MainWindow) {
+        if self.boxes.take().is_some() {
+            let ui = w.global::<BlockData>();
+            ui.set_kinds(Default::default());
+            ui.set_boxes(Default::default());
+            ui.set_marked_box(-1);
+        }
+    }
+
     /// Show the blocks in another way.
     pub(super) fn set_look(&mut self, w: &MainWindow, look: Look) {
+        let other = look.categories != self.look.categories;
         self.look = look;
         self.name_look(w);
-        if self.tree.is_some() {
-            self.draw_blocks(w);
+        if other && self.view == View::Blocks && self.report.is_some() {
+            // The list of files takes on the colours of the boxes.
+            self.show(w);
+        } else {
+            self.draw(w);
         }
     }
 
@@ -613,6 +646,7 @@ impl MapState {
         let layout = Layout::ALL
             .iter()
             .position(|&layout| layout == self.look.layout);
+        ui.set_categories(self.look.categories);
         ui.set_layout(layout.unwrap_or(0) as i32);
         ui.set_show_types(self.look.types);
         ui.set_show_folders(self.look.folders);
@@ -705,13 +739,18 @@ impl MapState {
         }
     }
 
-    /// Outline the file that is selected in the list.
+    /// Outline the file that is selected in the list, or the box whose files
+    /// are listed.
     pub(super) fn mark(&self, w: &MainWindow) {
+        let ui = w.global::<BlockData>();
+        if self.boxes.is_some() {
+            ui.set_marked_box(self.chosen_box().map_or(-1, |found| found as i32));
+            return ui.set_closer(self.closer(w).is_some());
+        }
         let Some(tree) = &self.tree else {
             return;
         };
         let block = self.selected(w).and_then(|file| tree.file(file));
-        let ui = w.global::<BlockData>();
         ui.set_marked(
             block
                 .map(|block| tree.place(block.area))
@@ -962,6 +1001,7 @@ mod tests {
                     layout,
                     types: true,
                     folders: true,
+                    ..Default::default()
                 },
             );
             check(&tree);
@@ -1056,6 +1096,7 @@ mod tests {
                             layout,
                             types: true,
                             folders: layout == Layout::Moore,
+                            ..Default::default()
                         },
                     );
                     check(&look);

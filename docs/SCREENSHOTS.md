@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Using Insights](../INSIGHTS.md) · [Translate SpaceClarity](TRANSLATING.md)
 
-These 78 images use fictional data from the demo. Select any screenshot to open the full-size PNG.
+These 79 images use fictional data from the demo. Select any screenshot to open the full-size PNG.
 
 [Home and scanning](#home-and-scanning) · [Cleanup](#cleanup) · [Disk Atlas](#disk-atlas) · [Reports](#reports) · [Planning and history](#planning-and-history) · [Duplicates](#duplicates) · [Applications and activity](#applications-and-activity) · [System](#system) · [Settings and About](#settings-and-about)
 
@@ -76,9 +76,11 @@ Follow a folder down to individual files, see what kinds of files take up the sp
 | --- | --- |
 | [![File Types with a ring of file types, their sizes and the biggest files on the drive in the same colours.](05h-file-types.png)](05h-file-types.png) | [![Treemap with every file on the drive as a shaded block, coloured by type, and a legend below it.](05j-treemap.png)](05j-treemap.png) |
 
-| Treemap with labels | Search |
+| Treemap with categories | Treemap with labels |
 | --- | --- |
-| [![The treemap with a heading for each large folder and the extensions of the largest files.](05k-treemap-labels.png)](05k-treemap-labels.png) | [![Search results in Disk Atlas for files found by name, with fields for the type, owner, smallest and largest size.](05i-search.png)](05i-search.png) |
+| [![Treemap with one large box each for apps, videos, games, Windows itself, photos, music, documents and everything else, with their sizes and shares of the drive.](05n-treemap-categories.png)](05n-treemap-categories.png) | [![The treemap with a heading for each large folder and the extensions of the largest files.](05k-treemap-labels.png)](05k-treemap-labels.png) |
+
+[![Search results in Disk Atlas for files found by name, with fields for the type, owner, smallest and largest size.](05i-search.png)](05i-search.png)
 
 | Remove files from the map | Review the selection |
 | --- | --- |
@@ -214,6 +216,6 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.50.4 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.50.4, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.50.6 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.50.6, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)

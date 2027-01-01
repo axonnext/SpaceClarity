@@ -384,20 +384,24 @@ mod tests {
         folder
     }
 
+    /// Windows goes by the day on which something was made. Two folders made in
+    /// a row can have the same one, so that is set as well.
     fn date(path: &Path, age: u64) {
         let time = SystemTime::now() - Duration::from_secs(age * 86_400);
+        let times = fs::FileTimes::new().set_modified(time);
         let mut options = fs::OpenOptions::new();
         options.read(true);
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
+        let times = {
+            use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
             use windows_sys::Win32::Storage::FileSystem::*;
             // Windows has to be asked for both: a folder, and setting a date.
             options
                 .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-        }
-        options.open(path).unwrap().set_modified(time).unwrap();
+            times.set_created(time)
+        };
+        options.open(path).unwrap().set_times(times).unwrap();
     }
 
     fn find(root: &Path) -> Found {

@@ -7,6 +7,7 @@ mod nature;
 // Elsewhere, only the tests read a drive's table.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ntfs;
+pub(crate) mod purpose;
 mod update;
 pub(crate) mod walk;
 #[cfg(windows)]

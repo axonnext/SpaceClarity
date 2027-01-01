@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![version 0.50.4](https://img.shields.io/badge/version-0.50.4-4c6ef5)](CHANGELOG.md)
+[![version 0.50.6](https://img.shields.io/badge/version-0.50.6-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -32,13 +32,15 @@ Disk Atlas shows how a drive’s contents are divided among folders. You can fol
 
 [![Disk Atlas showing a 224.1 GiB drive map, folder sizes and the largest files in a demo session](docs/05-space-map.png)](docs/05-space-map.png)
 
-*Disk Atlas with fictional data. [Browse all 78 screenshots](docs/SCREENSHOTS.md).*
+*Disk Atlas with fictional data. [Browse all 79 screenshots](docs/SCREENSHOTS.md).*
 
-The same scan has two more views. **File Types** shows how much of a folder is videos, pictures or game files, and **Treemap** draws every file as a block, so the largest ones stand out wherever they are.
+The same scan has two more views. **File Types** shows how much of a folder is videos, pictures or game files, and **Treemap** draws every file as a block, so the largest ones stand out wherever they are. Its **Categories** are large boxes for games, videos, photos, apps, Windows itself and whatever else fills the drive.
 
 | File Types | Treemap |
 | --- | --- |
 | [![File Types with a coloured ring, the size of each type and the biggest files](docs/05h-file-types.png)](docs/05h-file-types.png) | [![Treemap with every file on the drive as a shaded block in the colour of its type](docs/05j-treemap.png)](docs/05j-treemap.png) |
+
+[![Treemap with one large box each for apps, videos, games, Windows itself, photos, music, documents and everything else, with their sizes and shares of the drive.](docs/05n-treemap-categories.png)](docs/05n-treemap-categories.png)
 
 ## How much space do you need?
 
@@ -137,7 +139,7 @@ See [what the lists show and what a switch does](REFERENCE.md#right-click-menu-a
 
 ## Install on Windows
 
-Look for `SpaceClarity-0.50.4-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `SpaceClarity-0.50.6-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/SpaceClarity/releases). If a release has yet to be published, signed-in testers can download `spaceclarity-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/SpaceClarity/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
 Run Setup and approve the Windows administrator prompt. Setup checks the computer, shows what will change and installs SpaceClarity for all accounts in `%ProgramFiles%\SpaceClarity`. It creates a shared desktop shortcut and adds SpaceClarity, Help and the uninstaller to the Start menu. Select **Open SpaceClarity** on the last page to start the app straight away. The box starts unchecked.
 
@@ -227,7 +229,7 @@ $compiler = ./.github/workflows/prepare-nsis.ps1
 
 If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly. Setup requires the native x64 target.
 
-The setup executable is written to `target\installer\SpaceClarity-0.50.4-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\SpaceClarity-0.50.6-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

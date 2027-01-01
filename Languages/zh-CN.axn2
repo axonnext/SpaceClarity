@@ -943,6 +943,12 @@ axondoc{
   map: {
     treemap: "矩形树图"
     treemap_hint: "每个方块代表一个文件。选择方块可查看其所在文件夹中的文件。"
+    categories: "类别"
+    categories_hint: "每个方块代表一个类别。选择方块可查看其中的文件。"
+    share: "占存储空间的 {}"
+    photos: "照片"
+    music: "音乐"
+    other: "其他"
   }
 
   duplicates: {

@@ -947,6 +947,12 @@ axondoc{
   map: {
     treemap: "Ağaç Haritası"
     treemap_hint: "Her blok bir dosyadır. Klasöründeki dosyaları görmek için birini seçin."
+    categories: "Kategoriler"
+    categories_hint: "Her blok bir kategoridir. Dosyalarını görmek için birini seçin."
+    share: "depolama alanının {}"
+    photos: "Fotoğraflar"
+    music: "Müzik"
+    other: "Diğer"
   }
 
   duplicates: {

@@ -1,7 +1,10 @@
 //! One slice per leading entry, with a neutral tail for all remaining rows.
 //! The full legend remains virtualised and every directory remains navigable.
 use super::{MapFolder, format_bytes, t};
-use crate::Core::{spacemap::kinds::Kind, threads};
+use crate::Core::{
+    spacemap::{kinds::Kind, purpose::Purpose},
+    threads,
+};
 use slint::{Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer};
 use std::f32::consts::TAU;
 
@@ -38,6 +41,20 @@ pub(super) fn kind_colour(kind: Kind) -> Color {
         Kind::Temporary => 0xe66976,
         Kind::System => 0x4f6d72,
         Kind::Other => REST,
+    })
+}
+
+/// The same colour as the kind of file that is most like it.
+pub(super) fn purpose_colour(purpose: Purpose) -> Color {
+    kind_colour(match purpose {
+        Purpose::Games => Kind::Game,
+        Purpose::Videos => Kind::Video,
+        Purpose::Photos => Kind::Picture,
+        Purpose::Music => Kind::Music,
+        Purpose::Documents => Kind::Document,
+        Purpose::Apps => Kind::Program,
+        Purpose::System => Kind::System,
+        Purpose::Other => Kind::Other,
     })
 }
 

@@ -946,6 +946,12 @@ axondoc{
   map: {
     treemap: "Bản đồ cây"
     treemap_hint: "Mỗi khối là một tệp. Chọn một khối để xem các tệp trong thư mục của nó."
+    categories: "Danh mục"
+    categories_hint: "Mỗi khối là một danh mục. Chọn một khối để xem các tệp trong đó."
+    share: "{} dung lượng"
+    photos: "Ảnh"
+    music: "Nhạc"
+    other: "Khác"
   }
 
   duplicates: {

@@ -4,6 +4,14 @@
 
 These notes cover development from 0.14 to 0.50. Recorded versions describe the project’s history and do not imply that a signed installer or release is available.
 
+## 0.50.6
+
+**Treemap** has a second view. Choose **Categories** under **View** to see one large box each for games, videos, photos, music, documents, apps, Windows itself and everything else, with its size and its share of the drive. Select a box to list its files. SpaceClarity remembers which of the two views you chose.
+
+## 0.50.5
+
+**Tests.** A test of identical folders failed on a PC that made two folders too quickly for the clock of Windows. That one and five others no longer depend on it. SpaceClarity itself works as in 0.50.4.
+
 ## 0.50.4
 
 **Tabs.** A thin line between the tabs shows where one ends and the next one begins, and every name has the same space on both sides.

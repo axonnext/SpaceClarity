@@ -1,5 +1,6 @@
 //! Drive exploration. The only paths eligible for scanning come from the drive
 //! chooser. A report can populate the lists but cannot grant shell access.
+mod boxes;
 mod chart;
 pub(super) mod choice;
 mod find;
@@ -21,6 +22,7 @@ use crate::Core::{
     spacemap::{
         self, BigFile, EXCLUDED, MapNote, SpaceMap,
         kinds::{FileTypes, Kind, kind_of},
+        purpose::Purpose,
     },
     storage::{self, Report},
     threads as workers,
@@ -62,6 +64,8 @@ enum Wanted {
     /// A kind of file or an extension. The number is that of the extension,
     /// or -1.
     Type(String, i32),
+    /// A box of the treemap.
+    Purpose(Purpose),
     Search,
 }
 
@@ -136,8 +140,11 @@ pub(super) struct MapState {
     kind: Option<Kind>,
     /// The sums of the folder on display, until another one is opened.
     tally: Option<(usize, Rc<types::Tally>)>,
-    /// The blocks on display, and the room that the page has for them.
+    /// The blocks or boxes on display, and the room that the page has for them.
     tree: Option<tree::Tree>,
+    boxes: Option<boxes::Boxes>,
+    /// What the files on the list are for, if they are those of one box.
+    chosen: Option<Purpose>,
     canvas: tree::Canvas,
     look: tree::Look,
     picking: Option<Picking>,
@@ -187,6 +194,8 @@ impl MapState {
             kind: None,
             tally: None,
             tree: None,
+            boxes: None,
+            chosen: None,
             canvas: Default::default(),
             look,
             picking: None,
@@ -310,6 +319,7 @@ impl MapState {
         self.legend = Legend::default();
         self.saved = false;
         self.close_blocks(w);
+        self.close_boxes(w);
         let ui = w.global::<MapData>();
         ui.set_files(Default::default());
         ui.set_folders(Default::default());
@@ -606,12 +616,17 @@ impl MapState {
         w.global::<MapData>().set_view(self.view as i32);
         if self.view != View::Blocks {
             self.close_blocks(w);
+            self.close_boxes(w);
         }
         match self.view {
             View::Folders => self.show_folder(w),
             View::Types => self.show_types(w),
             View::Blocks => {
-                self.legend = Legend::Kinds;
+                self.legend = if self.look.categories {
+                    Legend::Purposes
+                } else {
+                    Legend::Kinds
+                };
                 self.show_blocks(w);
             }
         }
@@ -1046,6 +1061,11 @@ impl MapState {
                 ui.set_type_chosen(*entry);
                 ui.set_file_heading(heading.as_str().into());
             }
+            Wanted::Purpose(purpose) => {
+                self.reset_files(w, true);
+                self.chosen = Some(*purpose);
+                ui.set_file_heading(t(purpose.label()).into());
+            }
             Wanted::Search => self.clear_files(w, true),
         }
         let (mut folders, mut files, mut bytes) = (0u128, 0u64, 0u64);
@@ -1187,6 +1207,7 @@ impl MapState {
             task.stop.store(true, Ordering::Relaxed);
         }
         self.picking = None;
+        self.chosen = None;
         self.direct = direct.then(|| FileList::direct(Arc::default()));
         let ui = w.global::<MapData>();
         ui.set_direct(direct);
@@ -2324,6 +2345,14 @@ pub(super) fn bind(
     blocks.on_choose(move |x, y| {
         if let Some(w) = weak.upgrade() {
             s.borrow_mut().choose_block(&w, x, y);
+        }
+    });
+    let s = state.clone();
+    blocks.on_box_at(move |_, x, y| s.try_borrow().map_or(-1, |s| s.box_at(x, y)));
+    let (s, weak) = (state.clone(), w.as_weak());
+    blocks.on_choose_box(move |entry| {
+        if let Some(w) = weak.upgrade() {
+            s.borrow_mut().choose_box(&w, entry);
         }
     });
     let (s, weak) = (state.clone(), w.as_weak());

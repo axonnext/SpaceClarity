@@ -941,6 +941,12 @@ axondoc{
   map: {
     treemap: "Treemap"
     treemap_hint: "Each block is a file. Select one to see its folder’s files."
+    categories: "Categories"
+    categories_hint: "Each block is a category. Select one to see its files."
+    share: "{} of storage"
+    photos: "Photos"
+    music: "Music"
+    other: "Other"
   }
 
   duplicates: {

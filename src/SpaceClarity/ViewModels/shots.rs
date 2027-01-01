@@ -439,6 +439,9 @@ pub(super) fn capture(app: &mut App, w: &MainWindow, dir: &Path) -> Result<(), S
     labels(1);
     snap("05k-treemap-labels")?;
     labels(0);
+    blocks.invoke_change("treemap-categories".into(), 1);
+    snap("05n-treemap-categories")?;
+    blocks.invoke_change("treemap-categories".into(), 0);
     map.invoke_show_view(0);
     for file in [1, 2, 4] {
         map.invoke_mark(file);

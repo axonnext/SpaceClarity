@@ -670,9 +670,16 @@ fn edit(s: &mut Settings, action: &str, value: i32) {
                 s.theme = (*theme).into();
             }
         }
+        "treemap-categories" => s.treemap_categories = value != 0,
         "treemap-layout" => {
-            if let Some(layout) = Settings::LAYOUTS.get(value as usize) {
-                s.treemap_layout = (*layout).into();
+            if let Some(&layout) = Settings::LAYOUTS.get(value as usize) {
+                // Files and categories each keep their own.
+                let chosen = if s.treemap_categories {
+                    &mut s.treemap_categories_layout
+                } else {
+                    &mut s.treemap_layout
+                };
+                *chosen = layout.into();
             }
         }
         "treemap-types" => s.treemap_types = !s.treemap_types,

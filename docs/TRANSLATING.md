@@ -40,14 +40,15 @@ axondoc{
 
 Save as UTF-8 without a byte order mark. Check that the filename ends with `.axn2` rather than `.axn2.txt`. Exit the app from the tray, close report windows and start the app again. Choose **Settings → Application → Language → Nederlands**. The Home button should now read **Mijn pc scannen**. Untranslated labels still appear in English.
 
-The practice file supplies 7 of the 1,375 required entries in SpaceClarity 0.50.4. That leaves 1,368 entries. The percentage still reads 0% because the app rounds down.
+The practice file supplies 7 of the 1,381 required entries in SpaceClarity 0.50.6. That leaves 1,374 entries. The percentage still reads 0% because the app rounds down.
 
-## Updating a translation for 0.50.4
+## Updating a translation for 0.50.6
 
-The eleven bundled dictionaries now contain 1,375 entries each, 75 more than in 0.50.0 and 230 more than in 0.19.2. Compare your file with [en.axn2](../Languages/en.axn2) and open **Translation Details** to find missing keys.
+The eleven bundled dictionaries now contain 1,381 entries each, 81 more than in 0.50.0 and 236 more than in 0.19.2. Compare your file with [en.axn2](../Languages/en.axn2) and open **Translation Details** to find missing keys.
 
 * In `categories`, `cleanup` and `settings`, check Project Build Files, Developer Caches, AI Models, Your Rules and Excluded Folders. Preserve literal folder names, patterns such as `*.bak`, the `*` and `?` wildcards and the MiB unit.
 * In `disk_atlas`, check the texts for moving files and folders to the Recycle Bin. A hard link is one of several names for the same file.
+* In `map`, use short names for the categories of the treemap. They are headings in large boxes, in capital letters. `{}` stands for a percentage.
 * In `compare`, an older scan is compared with a newer one of the same drive or folder. Check that Grew and Shrank go well with an amount such as +5 GiB.
 * In `system`, use the names that Windows itself has for its entries in the right-click menu, such as Give Access To, and for the parts of the list of startup items, such as Task Scheduler.
 * In `reports`, check that Cleanup History distinguishes a command-line cleanup from a desktop cleanup. Keep terminal switches such as `--clean --preview` unchanged.

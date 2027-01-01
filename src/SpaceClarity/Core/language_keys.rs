@@ -1374,4 +1374,10 @@
     ("Preview", "system.preview"),
     ("Print", "system.print"),
     ("Applies everywhere", "system.applies_everywhere"),
+    ("Categories", "map.categories"),
+    ("Each block is a category. Select one to see its files.", "map.categories_hint"),
+    ("{} of storage", "map.share"),
+    ("Photos", "map.photos"),
+    ("Music", "map.music"),
+    ("Other", "map.other"),
 ]

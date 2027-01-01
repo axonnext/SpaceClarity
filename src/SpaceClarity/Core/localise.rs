@@ -659,6 +659,18 @@ pub fn t(key: &str) -> String {
 pub(crate) fn language() -> String {
     normalise(&catalogue().packs[ACTIVE.read().unwrap().index].code)
 }
+/// A text in capital letters, for a heading.
+pub(crate) fn capitals(text: &str) -> String {
+    capitals_in(text, &language())
+}
+fn capitals_in(text: &str, language: &str) -> String {
+    if language == "tr" {
+        // Turkish has two of this letter, one with a dot and one without.
+        text.replace('i', "İ").to_uppercase()
+    } else {
+        text.to_uppercase()
+    }
+}
 /// The font that Windows itself uses for the language shown, if the usual one
 /// doesn't have its characters. Japanese and Chinese write many of the same
 /// characters differently, so they can't share a substitute.

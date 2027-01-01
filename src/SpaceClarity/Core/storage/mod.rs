@@ -210,7 +210,10 @@ pub struct Settings {
     pub snooze_until: u64,
     pub language: String,
     pub theme: String,
-    /// How the treemap in Disk Atlas is drawn, and what is named in it.
+    /// Whether the treemap in Disk Atlas shows categories in place of files,
+    /// how each of the two is drawn, and what is named among the files.
+    pub treemap_categories: bool,
+    pub treemap_categories_layout: String,
     pub treemap_layout: String,
     pub treemap_types: bool,
     pub treemap_folders: bool,
@@ -240,6 +243,8 @@ impl Default for Settings {
             snooze_until: 0,
             language: "auto".into(),
             theme: "light".into(),
+            treemap_categories: false,
+            treemap_categories_layout: Self::LAYOUTS[1].into(),
             treemap_layout: Self::LAYOUTS[0].into(),
             treemap_types: false,
             treemap_folders: false,
@@ -267,8 +272,10 @@ impl Settings {
         if !matches!(self.theme.as_str(), "light" | "dark") {
             return Err(invalid("expected a light or dark theme"));
         }
-        if !Self::LAYOUTS.contains(&self.treemap_layout.as_str()) {
-            return Err(invalid("expected a known treemap layout"));
+        for layout in [&self.treemap_layout, &self.treemap_categories_layout] {
+            if !Self::LAYOUTS.contains(&layout.as_str()) {
+                return Err(invalid("expected a known treemap layout"));
+            }
         }
         if !matches!(self.interval_minutes, 30 | 60) || !(1..=500).contains(&self.threshold_gb) {
             return Err(invalid(
@@ -851,6 +858,8 @@ fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
         snooze_until: _,
         language: _,
         theme: _,
+        treemap_categories: _,
+        treemap_categories_layout: _,
         treemap_layout: _,
         treemap_types: _,
         treemap_folders: _,
@@ -884,6 +893,8 @@ fn recovered_settings(recovered: Settings, provisional: &Settings) -> Settings {
         snooze_until,
         language,
         theme,
+        treemap_categories,
+        treemap_categories_layout,
         treemap_layout,
         treemap_types,
         treemap_folders

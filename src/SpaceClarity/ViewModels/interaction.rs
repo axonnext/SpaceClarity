@@ -2419,16 +2419,16 @@ fn check() {
     assert!(before.shown && blocks.get_layout() == 0);
     assert!(blocks.get_types().row_count() == 0 && blocks.get_folders().row_count() == 0);
     click(590., 264.);
-    click(495., 363.);
+    click(495., 408.);
     assert_eq!(
         (blocks.get_layout(), settings().treemap_layout.as_str()),
         (1, "squarified")
     );
     assert_ne!(place(&before), place(&blocks.get_marked()));
-    click(495., 491.);
+    click(495., 537.);
     assert!(blocks.get_show_types() && settings().treemap_types);
     assert!(blocks.get_types().iter().any(|label| label.title == ".mkv"));
-    click(495., 522.);
+    click(495., 567.);
     assert!(blocks.get_show_folders() && settings().treemap_folders);
     let heading = blocks
         .get_folders()
@@ -2462,6 +2462,7 @@ fn check() {
     blocks.invoke_change("treemap-folders".into(), 0);
     assert_eq!(place(&before), place(&blocks.get_marked()));
     assert!(blocks.get_types().row_count() == 0 && blocks.get_folders().row_count() == 0);
+    categories(&app, &w);
     map.invoke_show_view(0);
     assert!(picture().width == 0 && map.get_total().is_empty());
     render();
@@ -3051,4 +3052,86 @@ fn check_settings_fit(w: &MainWindow, app: &mut App) {
             );
         }
     }
+}
+
+/// The treemap with one box for all games, all videos and so on.
+fn categories(app: &App, w: &MainWindow) {
+    let (map, blocks) = (w.global::<MapData>(), w.global::<BlockData>());
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            w.window().dispatch_event(event);
+        }
+        shots::snapshot(w).unwrap();
+    };
+    let settings = || app.prefs.borrow().settings.clone();
+    let boxes = || blocks.get_boxes().iter().collect::<Vec<MapBox>>();
+    let chosen = || {
+        let chosen = usize::try_from(blocks.get_marked_box()).ok()?;
+        Some(boxes()[chosen].title.to_string())
+    };
+    assert!(!blocks.get_categories() && boxes().is_empty());
+    click(590., 264.);
+    click(570., 310.);
+    assert!(blocks.get_categories() && settings().treemap_categories);
+    click(12., 790.);
+    shots::snapshot(w).unwrap();
+    // The boxes take the place of the blocks.
+    assert_eq!(blocks.get_picture().size().width, 0);
+    let all = boxes();
+    assert_eq!(all.len(), 8);
+    assert_eq!((all[0].title.as_str(), all[0].heading.as_str()), ("Apps", "APPS"));
+    assert!(all.iter().all(|found| found.width > 30. && found.height > 15.));
+    assert_eq!(chosen(), None);
+    // The files on the right have the colours of the boxes.
+    let video = all.iter().find(|found| found.title == "Videos").unwrap();
+    let first = map.get_files().row_data(0).unwrap();
+    assert_eq!((first.title.as_str(), first.tint), ("Lake footage.mkv", video.tint));
+    // A click lists what is in a box, and another one brings all files back.
+    let games = all.iter().find(|found| found.title == "Games").unwrap();
+    let at = (games.x + games.width / 2., games.y + games.height / 2.);
+    let (number, biggest) = (blocks.invoke_box_at(0, at.0, at.1), map.get_files().row_count());
+    assert_eq!(all[number as usize].title, "Games");
+    click(42. + at.0, 286. + at.1);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !map.get_file_details().starts_with(games.detail.as_str()) {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        app.map.borrow_mut().tick(w, &app.history);
+    }
+    assert_eq!((chosen().as_deref(), map.get_file_heading().as_str()), (Some("Games"), "Games"));
+    assert!(map.get_files().iter().take(50).all(|file| file.tint == games.tint));
+    click(42. + at.0, 286. + at.1);
+    assert!(chosen().is_none() && !map.get_direct());
+    assert_eq!(map.get_files().row_count(), biggest);
+    // Files and categories each keep their own layout.
+    assert_eq!(blocks.get_layout(), 1);
+    blocks.invoke_change("treemap-layout".into(), 0);
+    let layouts = |settings: crate::Core::storage::Settings| {
+        (settings.treemap_layout, settings.treemap_categories_layout)
+    };
+    assert_eq!(layouts(settings()), ("rows".into(), "rows".into()));
+    assert_ne!(boxes()[0].width, all[0].width);
+    blocks.invoke_change("treemap-layout".into(), 1);
+    assert_eq!(layouts(settings()), ("rows".into(), "squarified".into()));
+    assert_eq!(boxes()[0].width, all[0].width);
+    // A folder has boxes for what is in it, and its own total.
+    map.invoke_show_view(0);
+    assert!(boxes().is_empty());
+    map.invoke_browse(map.get_folders().row_data(0).unwrap().entry);
+    map.invoke_show_view(2);
+    assert!(boxes().len() < 8 && boxes()[0].title == "Videos");
+    assert!(boxes().iter().all(|found| found.share == found.portion));
+    shots::snapshot(w).unwrap();
+    map.invoke_browse(-1);
+    assert!(map.get_at_root() && boxes().len() == 8);
+    blocks.invoke_change("treemap-categories".into(), 0);
+    assert!(boxes().is_empty() && blocks.get_layout() == 0);
+    shots::snapshot(w).unwrap();
+    assert!(blocks.get_picture().size().width > 600);
 }

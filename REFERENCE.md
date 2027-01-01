@@ -1,4 +1,4 @@
-# SpaceClarity 0.50.4 reference and development history
+# SpaceClarity 0.50.6 reference and development history
 
 [Project overview](README.md) · [Cleanup](#review-a-cleanup) · [Projects](#project-build-files-and-developer-caches) · [Reports](#read-reports) · [Storage](#storage-and-privacy) · [System](#right-click-menu-and-startup-items) · [Settings](#settings-and-background-checks) · [Command line](#command-line) · [Verification](#verification)
 
@@ -12,7 +12,7 @@ Choose **Settings → Open Help** to open the [illustrated guide](SpaceClarity-H
 
 A native 64-bit helper checks the installation folder’s ownership, permissions and path during installation, repair and removal. A reused folder must also protect the files it passes rights on to, and standard users must be able to open it and read and run its files. After copying, Setup gives every installed file its own protected permissions: only Administrators and Windows can change it, and every user can read and run it. An update first checks anything it would keep, such as an extra dictionary. Setup displays the reason for a rejected folder in the setup language. A folder that still holds SpaceClarity’s own files after Windows stopped listing it in **Settings → Apps** is reinstalled in place: Setup replaces those files, protects them and registers SpaceClarity again. Anything else in it apart from `Data` and `Languages` still stops Setup. If an update is interrupted, for example by a power cut, run Setup again: it puts the earlier files back and then installs its own version. Setup preserves user-added language files on reinstall when they are ordinary .axn2 files with names distinct from the bundled dictionaries and only administrators can change them. Only one SpaceClarity Setup or uninstaller runs on a PC at a time, in any session. Each reads the registered installation again just before it changes a file, and stops without changing anything if another program installed, updated or removed SpaceClarity while its window was open. The uninstaller also checks again that SpaceClarity isn’t running.
 
-Run `SpaceClarity-0.50.4-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
+Run `SpaceClarity-0.50.6-Windows-x64-Setup.exe` and approve the administrator prompt. A new installation uses `%ProgramFiles%\SpaceClarity`. Setup creates the shared desktop shortcut and Start menu entries for the program, offline Help and uninstaller. Updates and repairs restore missing shortcuts. Setup leaves unrelated shortcuts in place. The **Open SpaceClarity** box on the last page starts unchecked. [Installation instructions and downloads](README.md#install-on-windows).
 
 Run the installer again for the installed version to repair the program and Help, check the installed files, restore shortcuts or remove SpaceClarity. Setup checks file permissions and compares SHA-256 digests for the program, seventeen bundled resources and the uninstaller. It generates a fresh copy of the uninstaller in a temporary folder for comparison. Setup copies the results to the clipboard only when you choose **Copy details**.
 
@@ -33,6 +33,16 @@ This build uses Slint under its GPL-3.0-only option. The [third-party notices](T
 ## Version numbering
 
 SpaceClarity uses **major.minor.bugfix**. See the [change log](CHANGELOG.md) for the release history.
+
+## What changed in 0.50.6
+
+**Treemap.** Files are [sorted into categories](#the-categories-of-the-treemap) by their folder first, and then by their type.
+
+**Languages.** The bundled languages have 1,381 entries each. That is 6 more than in 0.50.4. The new ones are in `map`.
+
+## What changed in 0.50.5
+
+**Tests.** Duplicates keeps the folder that Windows made first. Six tests made two folders in a row and only set the modification date. Windows can give both the same creation date, and then the path decides which one stays. The tests now set the creation date as well.
 
 ## What changed in 0.50.4
 
@@ -645,7 +655,7 @@ Select a bar to see the free space at that moment and the signed change. A white
 
 * [Disk Atlas](docs/05-space-map.png) shows how folders share the space in a drive or directory. Hover over a coloured segment to read its name and size. Select a folder segment or row to explore it. The eight largest entries get individual colours. **Other Entries** groups the remainder, with each folder still available in the list. **Biggest Files** compares each file to the largest file in the scan and gives it the colour of the folder on the left that it is in. A grey file is in another folder, or in one without a colour of its own.
 * [File Types](docs/05h-file-types.png) shows what the current folder and everything inside it consists of. Select a type to see its extensions and files, and an extension to see only its files. Each file has the colour of its type, or of its extension once a type is open. SpaceClarity goes by the extension and never opens a file for this. A saved report without its full file list counts the rest under **Files Without Recorded Names**.
-* [Treemap](docs/05j-treemap.png) draws every file of the drive or folder as a block that is as large as its share of the space. Point to a block to read its path and size. Select it to see its folder’s files in the right panel. Under **View**, choose a [layout and labels](docs/05k-treemap-labels.png). Every folder is a rectangle, and the layout decides how its files and folders fill it. **Rows** puts them in rows along the longer side. **Squarified** makes blocks as square as possible, which are easier to compare. **Hilbert** and **Moore** follow a curve that keeps neighbours in the order of size together. **Zoom In** goes one folder closer to the selected block, **Zoom Out** goes back a folder and **Reset Zoom** shows everything. SpaceClarity saves the layout and the labels in `settings.axn2`.
+* [Treemap](docs/05j-treemap.png) draws every file of the drive or folder as a block that is as large as its share of the space. Point to a block to read its path and size. Select it to see its folder’s files in the right panel. Under **View**, choose a [layout and labels](docs/05k-treemap-labels.png). Every folder is a rectangle, and the layout decides how its files and folders fill it. **Rows** puts them in rows along the longer side. **Squarified** makes blocks as square as possible, which are easier to compare. **Hilbert** and **Moore** follow a curve that keeps neighbours in the order of size together. **Zoom In** goes one folder closer to the selected block, **Zoom Out** goes back a folder and **Reset Zoom** shows everything. [Categories](docs/05n-treemap-categories.png), also under **View**, draws one large box for all games, one for all videos and so on. See [which files are in which category](#the-categories-of-the-treemap). SpaceClarity saves the view, its layout and the labels in `settings.axn2`. **All Files** and **Categories** each have a layout of their own.
 * [Search](docs/05i-search.png) opens with the magnifier beside **Biggest Files** and looks through the whole map. A name finds everything that contains it. With `*` or `?`, the whole name has to match, and with a `\` or `/`, the whole path is searched. The `.*` button turns on [regular expressions](https://docs.rs/regex/1.13.2/regex/#syntax). Capital letters make no difference. Narrow the results by type, by smallest and largest size, and by **Owner**, which takes an account’s name or part of it. The first search by owner asks Windows about every file that fits otherwise, so it takes longer than the next ones. A saved map can come from another computer, so it can’t be searched by owner.
 * Select [Files in This Folder](docs/05b-folder-files.png) in the list or click its coloured segment. The right panel shows the files stored directly in the current folder, largest first. Files in subfolders are excluded. Select **Biggest Files** to return to the drive-wide list.
 * A live map reads the folder when you select it, so the list can differ from the scan. Saved maps use only the paths recorded in the report. Opening a saved map never reads the original folder on your computer.
@@ -653,6 +663,20 @@ Select a bar to see the free space at that moment and the signed change. A white
 * **What stays where it is** has no box that you can use, and its right-click menu doesn’t offer **Move to Recycle Bin**: Windows, installed programs, SpaceClarity itself, the folders that Windows needs at the top of a drive, folders with one of your [Excluded Folders](#excluded-folders) in them, and the account’s own folders such as Documents. What is in Documents can go, but not the folder itself. Saved maps are read-only.
 * Select **View as Text** to read the current map inside SpaceClarity. **Back to Map** returns to the chart. To revisit a completed live map later, open **Reports → Saved Reports**, select its automatically saved report and choose **Browse Saved Disk Atlas**.
 * [Reports](docs/09-scan-reports.png) opens documents in Plain Text and keeps the searchable tables. **Close Report** clears the open report, filters and any saved map you were exploring. You can immediately open another document in the same window. Closing a report leaves the file intact.
+
+### The categories of the treemap
+
+Select a box to list its files on the right, and select it again to return to **Biggest Files**. Every file is in one category. Windows, programs and games have folders of their own, and everything in there belongs to them, also a video or a picture. Anywhere else, the type of the file decides.
+
+| Category | What it has |
+| --- | --- |
+| Games | Files in the folders of launchers and games, such as `steamapps`, `Epic Games`, `XboxGames`, `Games` and `Saved Games`. Elsewhere, files of the types that games use. In the folder of another program, only those of 64 MiB or more, because browsers and many apps have smaller ones |
+| Videos, Photos, Music, Documents | Files of these types in all other folders |
+| Apps | `Program Files`, `ProgramData`, `AppData`, folders such as `.nuget` in your profile, and programs and setup files in all other folders |
+| System | `Windows`, `Windows.old` and the other folders of Windows at the top of a drive, and the files for paging and hibernation |
+| Other | Archives, disk images, source code, data and everything else, and what is in the Recycle Bin |
+
+The percentage is the share of everything on the map. With a folder open, it is the share of that folder. A saved report without its full file list counts the rest under **Files Without Recorded Names**.
 
 ## Track a third-party installation
 
@@ -1320,7 +1344,7 @@ Open the installation’s `Languages` folder. Settings and reports are kept sepa
 3. If a translation should be identical to the English text, list its full key in `language.same_as_english`. See [fr-CA.axn2](Languages/fr-CA.axn2) for examples such as `"common.total"`. Leave English text that still needs translating off this list.
 4. Save as UTF-8. Exit the app completely, including its tray icon, and close any standalone report windows. Reopen SpaceClarity, choose the language and select the progress line under **Settings → Application → Language**. **Translation Details** lists problems by key so you can find the relevant section in your editor.
 
-SpaceClarity checks the files directly inside `Languages` at startup. A file can be up to 1 MiB. The eleven supplied files each contain 1,375 entries. A larger file is skipped without being read in full and listed in **Translation Details**, and every other language loads as usual. The filename must match the language code. Use one file per code. For example, `fr_CA.axn2` and `fr-CA.axn2` conflict. If the language you selected becomes unavailable, SpaceClarity uses English and retains your saved choice. Restore the file and restart to use it again.
+SpaceClarity checks the files directly inside `Languages` at startup. A file can be up to 1 MiB. The eleven supplied files each contain 1,381 entries. A larger file is skipped without being read in full and listed in **Translation Details**, and every other language loads as usual. The filename must match the language code. Use one file per code. For example, `fr_CA.axn2` and `fr-CA.axn2` conflict. If the language you selected becomes unavailable, SpaceClarity uses English and retains your saved choice. Restore the file and restart to use it again.
 
 The progress total comes from the English entries built into this version. Missing or blank text, invalid values, incorrect placeholders and unmarked copies of English do not count towards completion. Extra keys cannot raise the percentage. For an unusable entry, SpaceClarity tries the local English text and then its built-in English copy. A complete translation still needs a human review for meaning and fit.
 
@@ -1399,7 +1423,7 @@ cargo run --locked -- --shots new-screenshots
 
 ### Build the Windows installer
 
-Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.50.4-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
+Follow [Build from source](README.md#build-from-source) to prepare NSIS with the amd64 Unicode stubs and plug-ins. The resulting `target\installer\SpaceClarity-0.50.6-Windows-x64-Setup.exe` includes the application, native setup helper, help pages, bundled report, languages and licence files. See [Build and signing notes](packaging/SIGNING.md) and [Dependency history](DEPENDENCIES.md).
 
 ## Verification
 
