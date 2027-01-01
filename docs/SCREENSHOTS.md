@@ -2,13 +2,13 @@
 
 [Project overview](../README.md) · [Using Insights](../INSIGHTS.md) · [Translate SpaceClarity](TRANSLATING.md)
 
-These images use fictional data from the demo. Select any screenshot to open the full-size PNG.
+These 78 images use fictional data from the demo. Select any screenshot to open the full-size PNG.
 
-[Home and scanning](#home-and-scanning) · [Cleanup](#cleanup) · [Disk Atlas](#disk-atlas) · [Reports](#reports) · [Planning and history](#planning-and-history) · [Duplicates](#duplicates) · [Applications and activity](#applications-and-activity) · [Settings and About](#settings-and-about)
+[Home and scanning](#home-and-scanning) · [Cleanup](#cleanup) · [Disk Atlas](#disk-atlas) · [Reports](#reports) · [Planning and history](#planning-and-history) · [Duplicates](#duplicates) · [Applications and activity](#applications-and-activity) · [System](#system) · [Settings and About](#settings-and-about)
 
 ## Home and scanning
 
-Start a scan, watch the categories finish and review the totals before opening the results.
+Start a scan, watch the 16 categories finish in two columns of eight and review the totals before opening the results.
 
 | Home | Drive history |
 | --- | --- |
@@ -33,6 +33,14 @@ Expand a category to change individual selections. The confirmation screen lists
 | Windows Leftovers | Old Installers |
 | --- | --- |
 | [![Windows Leftovers expanded with Windows Temporary Files and Archived Error Reports selected.](03c-windows-leftovers.png)](03c-windows-leftovers.png) | [![Old Installers expanded with three checked installers and several unchecked entries.](04-review.png)](04-review.png) |
+
+| Project Build Files | Developer Caches |
+| --- | --- |
+| [![A Rust project with its debug build listed for review.](03d-project-build-files.png)](03d-project-build-files.png) | [![The npm cache listed separately from App Caches.](03e-developer-caches.png)](03e-developer-caches.png) |
+
+| AI Models | Your Rules |
+| --- | --- |
+| [![A local model listed for manual review.](03f-ai-models.png)](03f-ai-models.png) | [![Files matching a saved backup rule in the Exports folder.](03g-your-rules.png)](03g-your-rules.png) |
 
 | Leftover App Folders | Review Cleanup |
 | --- | --- |
@@ -72,6 +80,10 @@ Follow a folder down to individual files, see what kinds of files take up the sp
 | --- | --- |
 | [![The treemap with a heading for each large folder and the extensions of the largest files.](05k-treemap-labels.png)](05k-treemap-labels.png) | [![Search results in Disk Atlas for files found by name, with fields for the type, owner, smallest and largest size.](05i-search.png)](05i-search.png) |
 
+| Remove files from the map | Review the selection |
+| --- | --- |
+| [![Disk Atlas with three of the biggest files checked and their total above the buttons Review Selection and Clear Selection.](05l-disk-atlas-marked.png)](05l-disk-atlas-marked.png) | [![The review of three files with their paths and sizes before they go to the Recycle Bin.](05m-review-marked.png)](05m-review-marked.png) |
+
 | Scan Details | Unreadable Entries |
 | --- | --- |
 | [![Disk Atlas scan details with coverage counts and reasons for individual entries.](05c-scan-details.png)](05c-scan-details.png) | [![Unreadable Entries showing the affected paths, a selected location and the reason it could not be measured.](05d-unreadable.png)](05d-unreadable.png) |
@@ -90,6 +102,8 @@ The bundled report contains fictional cleanup findings and a drive map. You can 
 | --- | --- |
 | [![View Reports showing the Document tab for a demo scan. The Open Report button is disabled in a demo session.](09-scan-reports.png)](09-scan-reports.png) | [![View Reports showing the contents of settings.axn2 without markup.](09b-document.png)](09b-document.png) |
 
+[![Cleanup History includes desktop and command-line runs, with the amount of space freed.](09d-cleanup-history.png)](09d-cleanup-history.png)
+
 [![Saved Reports shows the space used by each report, the files selected for removal and the Select All button.](09c-saved-reports.png)](09c-saved-reports.png)
 
 [Back to top](#spaceclarity-screenshots)
@@ -97,6 +111,10 @@ The bundled report contains fictional cleanup findings and a drive map. You can 
 ## Planning and history
 
 Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup, compress games and programs or try a hypothetical transfer.
+
+| Compare | Changes in a folder |
+| --- | --- |
+| [![Compare shows that drive C: grew by 11.6 GiB between two scans, with the folders that changed most.](21-compare.png)](21-compare.png) | [![Compare inside a folder, with Downloads and Videos larger than a month earlier and AppData smaller.](21b-compare-folder.png)](21b-compare-folder.png) |
 
 | Space Rewind | Make Room |
 | --- | --- |
@@ -110,6 +128,12 @@ Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup, compress gam
 | --- | --- |
 | [![Storage Simulator compares current and projected capacity for two drives after a simulated transfer.](14-simulator.png)](14-simulator.png) | [![Regrowth shows 58% retained with a breakdown of space still clear and space that returned.](15-regrowth.png)](15-regrowth.png) |
 
+[![Rewind shows changes in subfolders of a mapped folder.](12b-rewind-folders.png)](12b-rewind-folders.png)
+
+| Drive Health for an SSD | Drive Health for a hard disk |
+| --- | --- |
+| [![Drive Health with the SMART status, temperature, write totals and an SSD endurance estimate.](17c-drive-health.png)](17c-drive-health.png) | [![Drive Health with the tab HDD Endurance, the SMART status Warning and the number of replaced sectors.](17e-hard-disk.png)](17e-hard-disk.png) |
+
 ### Storage Forecast
 
 [![Storage Forecast shows a projected 21 days until full, alongside three daily growth estimates.](16-forecast.png)](16-forecast.png)
@@ -118,11 +142,13 @@ Compare measurements with [Rewind](../INSIGHTS.md), plan a cleanup, compress gam
 
 ## Duplicates
 
-Find files with the same contents and choose what happens to the extra copies.
+Find files and folders with the same contents and choose what happens to the extra copies.
 
 | Duplicate files | Review the copies |
 | --- | --- |
-| [![Groups of equal files with their folders and dates, a checkbox for each copy and the space the extra copies take up.](20-duplicate-files.png)](20-duplicate-files.png) | [![The review of the selected copies with their folders and sizes, Cancel and Simulate.](20b-review-copies.png)](20b-review-copies.png) |
+| [![Groups of equal folders and files with their places and dates, a checkbox for each copy and the space the extra copies take up.](20-duplicate-files.png)](20-duplicate-files.png) | [![The review of the selected copies with their folders and sizes, Cancel and Simulate.](20b-review-copies.png)](20b-review-copies.png) |
+
+[![Symbolic links review showing each selected copy and the original it will point to.](20d-symbolic-links.png)](20d-symbolic-links.png)
 
 [![Duplicate files with hard links chosen for the selected copies and a note on what that means.](20c-hard-links.png)](20c-hard-links.png)
 
@@ -135,6 +161,12 @@ Check what belongs to an application and inspect gaps in the measurements before
 | Application Storage Footprint | Skipped entries |
 | --- | --- |
 | [![An app selected in the inventory with a colour breakdown for essential files, Workshop content, caches and user data.](17-app-footprint.png)](17-app-footprint.png) | [![Skipped Entries with a searchable list of locations and reasons, and details for the selected entry.](17b-skipped-entries.png)](17b-skipped-entries.png) |
+
+[![The list of apps with two boxes checked and the button Uninstall (2).](17b-apps-marked.png)](17b-apps-marked.png)
+
+| Uninstall | Review leftovers |
+| --- | --- |
+| [![The page that starts the uninstallers of two apps, one after the other.](17c-uninstall.png)](17c-uninstall.png) | [![The caches, logs and settings of both apps, available for review after uninstalling them.](17d-app-leftovers.png)](17d-app-leftovers.png) |
 
 | Choose an installer | Track setup |
 | --- | --- |
@@ -150,6 +182,16 @@ Check what belongs to an application and inspect gaps in the measurements before
 
 [Back to top](#spaceclarity-screenshots)
 
+## System
+
+Turn off entries in File Explorer’s menu and programs that start with Windows. Nothing is deleted.
+
+| Right-Click Menu | Startup Items |
+| --- | --- |
+| [![Right-Click Menu lists entries by app with the places where they appear and a switch for each.](22-right-click-menu.png)](22-right-click-menu.png) | [![Startup Items lists programs that open at sign-in with their makers, commands and a switch for each.](22b-startup-items.png)](22b-startup-items.png) |
+
+[Back to top](#spaceclarity-screenshots)
+
 ## Settings and About
 
 Compare the light and dark themes and see how SpaceClarity handles a folder where it cannot save settings.
@@ -162,10 +204,16 @@ Compare the light and dark themes and see how SpaceClarity handles a folder wher
 | --- | --- |
 | [![Settings with the Protect Existing Files option available.](10a-settings-data.png)](10a-settings-data.png) | [![An amber notice in Settings says changes last until exit and asks you to check write access to the SpaceClarity folder, named by its full path.](10b-settings-session.png)](10b-settings-session.png) |
 
-[![Settings indicates that the weekly cache check will retry when the computer is idle.](10c-weekly-delayed.png)](10c-weekly-delayed.png)
+| Weekly check | Project Folders |
+| --- | --- |
+| [![Settings indicates that the weekly cache check will retry when the computer is idle.](10c-weekly-delayed.png)](10c-weekly-delayed.png) | [![Project Folders shows the default search locations and controls for adding local development folders.](10d-project-folders.png)](10d-project-folders.png) |
+
+| Your Rules | Excluded Folders |
+| --- | --- |
+| [![Your Rules in Settings with a folder, filename pattern, minimum size, age and the switch for subfolders.](10e-your-rules.png)](10e-your-rules.png) | [![Excluded Folders in Settings with two folders and the button Add Folder.](10f-excluded-folders.png)](10f-excluded-folders.png) |
 
 | About in light mode | About in dark mode |
 | --- | --- |
-| [![SpaceClarity 0.19.2 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.19.2, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
+| [![SpaceClarity 0.50.4 About screen with the version, the licence, the red GNU GPLv3 logo, boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about.png)](11-about.png) | [![Dark About screen showing 0.50.4, the GPLv3 logo, the boxes for Rust, Slint and AXON Next, and the button Read GPLv3.](11-about-dark.png)](11-about-dark.png) |
 
 [Back to top](#spaceclarity-screenshots)
